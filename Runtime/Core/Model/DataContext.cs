@@ -214,6 +214,21 @@ namespace AroAro.DataCore.Model
             get { ThrowIfDisposed(); if (_assets == null) lock (_lazy) _assets ??= new AroAro.DataCore.Models.AssetStore(this); return _assets; }
         }
 
+        private AroAro.DataCore.Quality.ProfileStore _profiles;
+        private AroAro.DataCore.Quality.ValidationService _validation;
+
+        /// <summary>Data profiles (SPEC §13.1), per dataset version.</summary>
+        public AroAro.DataCore.Quality.ProfileStore Profiles
+        {
+            get { ThrowIfDisposed(); if (_profiles == null) lock (_lazy) _profiles ??= new AroAro.DataCore.Quality.ProfileStore(this); return _profiles; }
+        }
+
+        /// <summary>Data validation (SPEC §13.2); results are a queryable dataset.</summary>
+        public AroAro.DataCore.Quality.ValidationService Validation
+        {
+            get { ThrowIfDisposed(); if (_validation == null) lock (_lazy) _validation ??= new AroAro.DataCore.Quality.ValidationService(this); return _validation; }
+        }
+
         private SampleDatasetCatalog _samples;
 
         /// <summary>Sample datasets, built-in and registered (SPEC §20 extension through the same registry).</summary>
@@ -474,6 +489,7 @@ namespace AroAro.DataCore.Model
                     if (newSchema != null) schemaChanged.Add(s.Dataset);
                     s.Dataset.Version = s.BaseVersion + 1;
                     s.Dataset.Stamp = DataStamp.Next();
+                    s.Dataset.LastModified = now;
                     var op = s.Operations.Count == 1 ? s.Operations.First() : ChangeOperation.Mixed;
                     changeSets.Add(new DataChangeSet(s.Dataset.Id, s.Dataset.Name, s.BaseVersion, s.Dataset.Version, op, changes,
                         s.EventTime ?? now, now, s.Source, newSchema, tx.Id));

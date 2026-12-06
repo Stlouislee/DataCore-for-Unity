@@ -1,3 +1,35 @@
+## 0.14.0 (P7 — more data models, profiling, validation)
+
+### New Features
+- **Spatial** (`AroAro.DataCore.Models`): a built-in `Geometry` type (points, lines, polygons with
+  holes, multi-geometries; GeoJSON and WKT; bounds; CRS), `st_*` functions (point, distance in metres
+  for EPSG:4326, intersects, within, contains, dwithin, area, length, centroid, bounds, transform),
+  spatial joins through ordinary joins, CRS reprojection (EPSG:4326 ↔ 3857 built in, others
+  registrable) with mismatched coordinate systems refused rather than mixed, spatial selections
+  (`selection.SetSpatial(area)`), GeoJSON files as spatial datasets.
+- **Documents**: `json_get`/`json_number`/`json_length`, the `explode` plan node (lists or JSON arrays),
+  `flatten_json`, text search (`text_match`, `text_score`).
+- **Vectors**: `cosine_similarity`, `l2_distance`, `dot_product`; Top-K via ordering and limit.
+- **Tensors**: a built-in `tensor` type (shape, dtype, axes; slicing, indexing, reductions, element-wise
+  ops, matmul) and `tensor_*` functions.
+- **Assets**: `context.Assets` describes, opens (streaming) and reads `BlobRef`s through the platform;
+  DataCore never decodes media.
+- **Data models** (`context.Models`, `IDataModelProvider`): time series, spatial, document, tensor and asset
+  readings of tables; `TimeSeries` helper (ranges, windows, latest).
+- **Operators**: time series (`smooth`, `trend`, `anomaly_detection`, `forecast`, `asof_join`), spatial
+  (`spatial_cluster`, `grid_aggregate`, `nearest`), cross-model (`table_to_graph`, `graph_to_table`),
+  machine learning (`kmeans`, `logistic_regression`, `predict` with registered `IInferenceModel`s,
+  `embed` with `IEmbeddingProvider`s), optimization (`linear_program`; built-in simplex, `ILinearSolver`).
+- **Cross-model entities**: `context.Entity(type, id)` gathers an entity's attributes, related graph
+  nodes, history and locations through explicit identity mappings; `context.EntityJoin`.
+- **Profiling** (`context.Profiles`, `DataProfile`, `IDataProfiler`): numeric, categorical, text,
+  temporal, spatial and graph profiles; exact or sampled (flagged); cached per version.
+- **Validation** (`context.Validation`, `IDataValidator`): schema constraints, foreign keys, rules (not
+  null, unique, range, pattern, allowed values, cross-field expressions), unit and CRS consistency;
+  issues written to a queryable `_validation` table. Agent tools `get_profile` (full) and `validate_data`.
+- **Sampling**: `Query.Sample(n, seed)` / `SampleFraction` (reproducible with a seed).
+- `Dataset.LastModified`; list literals infer their element type.
+
 ## 0.13.0 (P6 — connectors and live data)
 
 ### New Features

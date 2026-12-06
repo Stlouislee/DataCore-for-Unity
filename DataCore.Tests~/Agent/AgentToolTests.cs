@@ -90,7 +90,7 @@ public class AgentToolTests : IDisposable
         var profile = tb.Invoke("get_profile", J("{\"name\":\"readings\",\"fields\":[\"temperature\"]}"));
         var t = profile["fields"].Items.Single();
         Assert.Equal(31L, t["count"].AsInt64());
-        Assert.Equal(98.0, t["max"].AsDouble());
+        Assert.Equal(98.0, t["metrics"]["max"].AsDouble());
         var rel = tb.Invoke("get_relationships", J("{\"name\":\"machines\"}"));
         Assert.Equal("readings", rel["referenced_by"].Items.Single()["from"].AsString());
         Assert.Equal("feeds", tb.Invoke("get_relationships", J("{\"name\":\"links\"}"))["graph"]["edge_types"].Items.Single().AsString());

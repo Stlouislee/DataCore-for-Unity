@@ -318,6 +318,12 @@ namespace AroAro.DataCore.Plan
                 case ExtensionOperatorNode x: return Extension(x, env, path);
                 case ComputeNode cn: return ComputeOperator(cn, env, path);
                 case ExplodeNode ex: return Explode(ex, env, path);
+                case SampleNode sn:
+                    {
+                        var input = CompileNode(sn.Input, env, path + "/input");
+                        if (!sn.Seed.HasValue) env.NonDeterministic = true;
+                        return new GeneratorOp("sample", input.Fields, (e, _) => SampleRows(input.Run(e), sn), sn.Count.HasValue ? $"sample {sn.Count} rows" : $"sample {sn.Fraction:P0}", "managed", input);
+                    }
                 default: throw new CapabilityNotSupportedException("plan-operator:" + plan.Operator, "no engine can run it.");
             }
         }
@@ -785,6 +791,21 @@ namespace AroAro.DataCore.Plan
                     }
                 }
             }
+        }
+
+        private static IEnumerable<object[]> SampleRows(IEnumerable<object[]> rows, SampleNode n)
+        {
+            var rng = n.Seed.HasValue ? new Random(n.Seed.Value) : new Random();
+            if (n.Fraction.HasValue) return rows.Where(_ => rng.NextDouble() < n.Fraction.Value);
+            var reservoir = new List<object[]>();
+            long seen = 0, k = n.Count.Value;
+            foreach (var r in rows)
+            {
+                seen++;
+                if (reservoir.Count < k) reservoir.Add(r);
+                else { long j = (long)(rng.NextDouble() * seen); if (j < k) reservoir[(int)j] = r; }
+            }
+            return reservoir;
         }
 
         private static object ParamValue(JsonNode v)

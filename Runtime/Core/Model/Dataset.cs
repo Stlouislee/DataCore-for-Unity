@@ -48,6 +48,9 @@ namespace AroAro.DataCore.Model
         /// <summary>Global stamp of the last committed change (see <see cref="DataStamp"/>).</summary>
         public long Stamp { get; internal set; } = DataStamp.Next();
 
+        /// <summary>When the last change was committed (or the dataset was opened/created) in this process.</summary>
+        public DateTimeOffset LastModified { get; internal set; } = DateTimeOffset.UtcNow;
+
         public string Description { get; internal set; }
 
         /// <summary>Free-form metadata, persisted with the dataset.</summary>
