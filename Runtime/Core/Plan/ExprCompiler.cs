@@ -59,8 +59,17 @@ namespace AroAro.DataCore.Plan
 
         public IReadOnlyList<QueryField> Fields { get; }
 
+        /// <summary>Stands for the field with the event-time role (SPEC §5.3), so time filters need not name it.</summary>
+        public const string EventTime = "$event_time";
+
         public int Resolve(string name, string path)
         {
+            if (name == EventTime)
+            {
+                var roles = Enumerable.Range(0, Fields.Count).Where(i => Fields[i].Source != null && Fields[i].Source.HasRole(FieldRoles.EventTime)).ToList();
+                if (roles.Count == 1) return roles[0];
+                throw new QueryValidationException(roles.Count == 0 ? "No field has the event_time role; name the time field." : "Several fields have the event_time role; name the time field.", path);
+            }
             int exact = -1;
             for (int i = 0; i < Fields.Count; i++)
                 if (Fields[i].Name == name) { if (exact >= 0) throw Ambiguous(name, path); exact = i; }

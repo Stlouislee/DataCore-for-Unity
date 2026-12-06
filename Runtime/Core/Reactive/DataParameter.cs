@@ -73,6 +73,7 @@ namespace AroAro.DataCore.Reactive
         /// <returns>True if the value changed.</returns>
         public bool Set(object value, string source = null)
         {
+            if (value is Streaming.TimeRange tr) value = tr.ToString();
             var normalized = Validate(value);
             ParameterChange change;
             lock (_sync)
@@ -176,6 +177,7 @@ namespace AroAro.DataCore.Reactive
         {
             if (string.IsNullOrEmpty(name)) throw new ArgumentException("A parameter needs a name.", nameof(name));
             if (_context.Selections.TryGet(name, out _)) throw new InvalidOperationException($"'{name}' is already a selection; parameters and selections share one namespace in queries.");
+            if (initial is Streaming.TimeRange tr) initial = tr.ToString();   // time ranges are stored as their ISO text
             type ??= initial != null ? LiteralExpr.InferType(initial) : throw new ArgumentException("Give a type for a parameter that starts empty.", nameof(type));
             var p = new DataParameter(_context, name, type, initial, description);
             p.Changed += (x, _) => AnyChanged?.Invoke(x);

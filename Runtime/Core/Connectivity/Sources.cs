@@ -379,6 +379,8 @@ namespace AroAro.DataCore.Connectivity
             IEnumerable<IDictionary<string, object>> Records(Schema s) => rows.Select(r => (IDictionary<string, object>)schema.Fields.Select((f, i) => (f.Name, r[i])).Where(x => s.Contains(x.Name)).ToDictionary(x => x.Name, x => x.Item2));
             if (!ctx.Datasets.TryGet(target, out var existing))
             {
+                // Live sources may not know their schema until data arrives: create the table with the first rows.
+                if (schema.Fields.Count == 0 || (rows.Count == 0 && src.Options.Key != null && src.Options.Key.Any(k => !schema.Contains(k)))) return;
                 var b = Schema.Builder();
                 foreach (var f in schema.Fields) b.Add(src.Options.Key != null && src.Options.Key.Contains(f.Name) ? new Field(f.Name, f.Type, false) : new Field(f.Name, f.Type));
                 if (src.Options.Key != null) b.PrimaryKey(src.Options.Key.ToArray());

@@ -280,6 +280,8 @@ namespace AroAro.DataCore.Connectivity
             Register("http", () => new HttpConnector());
             Register("gateway", () => new GatewayConnector());
             Register("sql", () => throw new InvalidOperationException("The SQL connector needs a connection factory: new SqlConnector(factory)."));
+            Register("messages", () => new MessageConnector(context.Transports));
+            Register("arrays", () => new ArrayConnector());
         }
 
         /// <summary>Registers a connector type by name; each source gets its own instance.</summary>
