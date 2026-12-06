@@ -390,7 +390,26 @@ namespace AroAro.DataCore.Compute
                 d.Domain != null ? new[] { d.Domain } : null, new Dictionary<string, string> { ["descriptor"] = d.ToJson().ToString() }));
         }
 
-        public bool TryGet(string name, out IDataOperator op) { lock (_ops) return _ops.TryGetValue(name ?? "", out op); }
+        private readonly Dictionary<string, string> _aliases = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["community-detection"] = "label_propagation",
+            ["centrality"] = "pagerank",
+            ["components"] = "connected_components",
+            ["regression"] = "linear_regression"
+        };
+
+        /// <summary>Another name for an operator (task-level names such as <c>community-detection</c>).</summary>
+        public void Alias(string alias, string operatorName)
+        {
+            if (!TryGet(operatorName, out _)) throw new ResourceNotFoundException("operator", operatorName);
+            lock (_ops) _aliases[alias] = operatorName;
+        }
+
+        public bool TryGet(string name, out IDataOperator op)
+        {
+            lock (_ops)
+                return _ops.TryGetValue(name ?? "", out op) || (_aliases.TryGetValue(name ?? "", out var real) && _ops.TryGetValue(real, out op));
+        }
 
         public IDataOperator this[string name] => TryGet(name, out var op) ? op : throw new ResourceNotFoundException("operator", name);
 

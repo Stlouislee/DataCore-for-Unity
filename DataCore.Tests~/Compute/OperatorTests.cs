@@ -324,4 +324,48 @@ public class OperatorTests : IDisposable
         var r = _ctx.Jobs.RunAndWait("legacy.MinMaxNormalize", In(("input", Query.From("m").Select("id", "y"))), P(("columns", new[] { "y" })));
         Assert.Equal(new object[] { 0.0, 0.25, 0.5, 0.75, 1.0 }, r.Table("output").Column("y"));
     }
+
+    // ── SPEC §17.2 example, as written (17.2-06) ─────────────────
+
+    [Fact]
+    public async Task Spec_17_2_Example_Runs()
+    {
+        var graph = _ctx.Datasets.GetGraph("net");
+        var result = await _ctx.Compute.ExecuteAsync(
+            operatorId: "community-detection",
+            input: graph,
+            options: new ExecutionOptions
+            {
+                PreferredBackend = BackendPreference.Auto,
+                MemoryBudgetMB = 256,
+                AllowRemoteExecution = false
+            }
+        );
+        Assert.Equal(5, result.Table("communities").Count);
+        await Assert.ThrowsAsync<CapabilityNotSupportedException>(() => _ctx.Compute.ExecuteAsync("pagerank", graph,
+            new ExecutionOptions { PreferredBackend = BackendPreference.Gpu }));
+        var multi = await _ctx.Compute.ExecuteAsync("correlation", Query.From("m"), parameters: P(("fields", new[] { "x", "y" })));
+        Assert.Equal(3, multi.Table("output").Count);
+        _ctx.Operators.Alias("rank", "pagerank");
+        Assert.Same(_ctx.Operators["pagerank"], _ctx.Operators["rank"]);
+    }
+
+    [Fact]
+    public void Sample_Datasets_Load_Through_The_Extension_Registry()
+    {
+        Assert.Contains(_ctx.Extensions.For(ExtensionPoints.SampleDataset), e => e.Descriptor.Name == "anscombe");
+        var a = (DataTable)_ctx.Samples.Load("anscombe").Single();
+        Assert.Equal(44, a.Count);
+        // Same regression line for every series: y ≈ 3 + 0.5 x
+        var reg = _ctx.Jobs.RunAndWait("linear_regression", In(("input", Query.From("anscombe").Where("series", CompareOp.Equal, "IV"))),
+            P(("target", "y"), ("features", new[] { "x" })));
+        Assert.Equal(3.0, (double)reg.Table("coefficients")[0, "coefficient"], 2);
+        Assert.Equal(0.5, (double)reg.Table("coefficients")[1, "coefficient"], 2);
+        Assert.Throws<InvalidOperationException>(() => _ctx.Samples.Load("anscombe"));
+
+        var net = _ctx.Samples.Load("sensor-network");
+        Assert.Equal(3, net.Count);
+        Assert.Equal(12 * 7 * 24, ((DataTable)_ctx.Datasets["sample_readings"]).Count);
+        Assert.Equal(1L, _ctx.Jobs.RunAndWait("connected_components", In(("graph", "sample_feeds"))).Metrics["count"]); // M03→M08 joins the two lines
+    }
 }

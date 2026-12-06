@@ -67,6 +67,8 @@ namespace AroAro.DataCore.Model
             try
             {
                 ctx.Open();
+                _ = ctx.Operators; // built-in operators and samples are discoverable from the start
+                _ = ctx.Samples;
                 return ctx;
             }
             catch
@@ -108,6 +110,22 @@ namespace AroAro.DataCore.Model
         public AroAro.DataCore.Compute.OperatorRegistry Operators
         {
             get { ThrowIfDisposed(); if (_operators == null) lock (_lazy) _operators ??= new AroAro.DataCore.Compute.OperatorRegistry(this); return _operators; }
+        }
+
+        private AroAro.DataCore.Compute.ComputeFacade _compute;
+
+        /// <summary>One-call operator execution (SPEC §17.2 <c>context.Compute.ExecuteAsync</c>).</summary>
+        public AroAro.DataCore.Compute.ComputeFacade Compute
+        {
+            get { ThrowIfDisposed(); if (_compute == null) lock (_lazy) _compute ??= new AroAro.DataCore.Compute.ComputeFacade(this); return _compute; }
+        }
+
+        private SampleDatasetCatalog _samples;
+
+        /// <summary>Sample datasets, built-in and registered (SPEC §20 extension through the same registry).</summary>
+        public SampleDatasetCatalog Samples
+        {
+            get { ThrowIfDisposed(); if (_samples == null) lock (_lazy) _samples ??= new SampleDatasetCatalog(this); return _samples; }
         }
 
         /// <summary>Operator runs (SPEC §4 DataJob).</summary>
