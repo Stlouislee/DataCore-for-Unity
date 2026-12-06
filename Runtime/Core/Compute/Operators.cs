@@ -368,11 +368,16 @@ namespace AroAro.DataCore.Compute
         private readonly DataContext _context;
         private readonly Dictionary<string, IDataOperator> _ops = new Dictionary<string, IDataOperator>(StringComparer.Ordinal);
 
+        private readonly HashSet<string> _builtIn = new HashSet<string>(StringComparer.Ordinal);
+
         internal OperatorRegistry(DataContext context)
         {
             _context = context;
-            foreach (var op in BuiltInOperators.All()) Register(op);
+            foreach (var op in BuiltInOperators.All()) { Register(op); _builtIn.Add(op.Descriptor.Name); }
         }
+
+        /// <summary>Operators registered by applications (not built in).</summary>
+        public IReadOnlyList<IDataOperator> Custom { get { lock (_ops) return _ops.Values.Where(o => !_builtIn.Contains(o.Descriptor.Name)).ToList(); } }
 
         public void Register(IDataOperator op)
         {

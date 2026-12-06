@@ -120,6 +120,21 @@ namespace AroAro.DataCore.Model
             get { ThrowIfDisposed(); if (_compute == null) lock (_lazy) _compute ??= new AroAro.DataCore.Compute.ComputeFacade(this); return _compute; }
         }
 
+        private AroAro.DataCore.Workspaces.WorkspaceManager _workspaces;
+        private AroAro.DataCore.Workspaces.SessionCollection _sessions;
+
+        /// <summary>Workspaces forked from this context (SPEC §11.2).</summary>
+        public AroAro.DataCore.Workspaces.WorkspaceManager Workspaces
+        {
+            get { ThrowIfDisposed(); if (_workspaces == null) lock (_lazy) _workspaces ??= new AroAro.DataCore.Workspaces.WorkspaceManager(this); return _workspaces; }
+        }
+
+        /// <summary>Live sessions (users, app instances, agents) working with this context (SPEC §11.1).</summary>
+        public AroAro.DataCore.Workspaces.SessionCollection Sessions
+        {
+            get { ThrowIfDisposed(); if (_sessions == null) lock (_lazy) _sessions ??= new AroAro.DataCore.Workspaces.SessionCollection(this); return _sessions; }
+        }
+
         private SampleDatasetCatalog _samples;
 
         /// <summary>Sample datasets, built-in and registered (SPEC §20 extension through the same registry).</summary>
@@ -507,6 +522,8 @@ namespace AroAro.DataCore.Model
         public void Dispose()
         {
             if (_disposed) return;
+            _sessions?.EndAll();
+            _workspaces?.Dispose();
             _disposed = true;
             _views?.Dispose();
             Changes.Dispose();
