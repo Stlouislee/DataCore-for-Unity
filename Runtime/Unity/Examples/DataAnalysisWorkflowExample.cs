@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // legacy API (obsolete since 0.12.0) used by legacy code
 using UnityEngine;
 using System;
 using System.Collections.Generic;
@@ -65,8 +66,8 @@ namespace AroAro.DataCore.Examples
             Debug.Log("选择需要持久化的分析结果...");
             
             // 通常只持久化最终的分析结果，而不是中间数据
-            // PersistDataset is not yet implemented — see DATACORE_V2_Roadmap.md
-            Debug.Log("ℹ️ PersistDataset is planned for a future release. See DATACORE_V2_Roadmap.md.");
+            // session.PersistDataset("Result") copies a session dataset into the store; new code uses Workspaces.
+            Debug.Log("PersistDataset copies session datasets to the store; new code: context.Workspaces.Fork + MergeIntoBase.");
 
             // 9. 清理会话中的临时数据
             session.Clear();

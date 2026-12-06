@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // legacy API (obsolete since 0.12.0) used by legacy code
 using System;
 using System.Collections.Generic;
 using AroAro.DataCore.Events;
@@ -8,6 +9,7 @@ namespace AroAro.DataCore.Session
     /// <summary>
     /// 会话接口，用于管理临时数据集和操作
     /// </summary>
+    [System.Obsolete("Use DataSession (context.Sessions.Start) and Workspace (context.Workspaces.Fork) instead. See CHANGELOG 0.12.0 migration notes.")]
     public interface ISession : ISessionInfo, IDisposable
     {
 

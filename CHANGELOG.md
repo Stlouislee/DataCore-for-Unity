@@ -1,3 +1,51 @@
+## 0.12.0 (P5 — workspaces, projects, versions, lineage)
+
+### New Features
+- **Workspaces** (`context.Workspaces`, `AroAro.DataCore.Workspaces`): fork the data (or another
+  workspace) into an isolated `DataContext`. Records and indexes are shared copy-on-write, so a
+  fork costs no record copies; nothing a workspace does reaches the base until merged. Create,
+  import, copy and drop datasets; checkpoints and rollback (as new versions, so views update);
+  compare (per dataset, record and field); three-way merge with field-level conflict detection and
+  a `ConflictPolicy` (`Fail`, `PreferSource`, `PreferTarget`, `Custom`); controlled publication
+  with an approval hook; an operation history.
+- **Sessions** (`context.Sessions.Start(user, kind)`): users, app instances or agents; open several
+  workspaces, hold variables and jobs; ending a session cancels its jobs, workspaces stay.
+- **DataProject** (`.dcproject`): an open, versioned directory of JSON files — manifest, schemas,
+  datasets, named queries, dataflows (views), parameters, selections, entity mappings, sources,
+  workspaces (with fork points and checkpoints, so they can still be merged after reopening),
+  pinned versions, lineage and artifacts. Format migrations run on open; newer formats are refused.
+  No Unity scene or UI state is stored.
+- **FileStorageProvider**: plain JSON files through the platform `IFileSystem`; a commit switches
+  the catalog last, so a crash leaves the previous state. Passes the storage contract suite.
+- **Lineage** (`context.Lineage`): every operator run and materialization records sources and
+  versions, query or operator (with version), parameters, times, seed, backend and environment;
+  record-level mapping where an operator provides it (`deduplicate`); upstream/downstream;
+  `Check` marks results that cannot be reproduced exactly (source version gone, unseeded
+  non-determinism, external services). `context.Queries.Materialize` records query lineage.
+- **Version pinning** (`context.Versions.Pin`): keep a dataset version; query it as `name@vN`.
+- **Artifacts** (`context.Artifacts`): reports, exports, files, models and dataset references,
+  kept apart from datasets, with lineage.
+- **Schema migrations** (`SchemaMigration`, `DataTable.Migrate`): rename, add, drop, convert,
+  compute — atomic, recorded on the dataset, serializable.
+- **Simulation**: `SimulationOperator` base (scenarios → steps → trajectory) and the built-in
+  `sir_epidemic` (RK4).
+- **Agent tools**: workspaces (`create_workspace`, `compare_workspaces`, `merge_workspace`,
+  checkpoints), provenance (`get_lineage`, `get_versions`, `pin_version`, `execution_history`),
+  artifacts; every data tool takes an optional `workspace`.
+- **Unity**: `DataWorkspaceComponent` — components below it work in a workspace.
+
+### Deprecated — migration from the legacy API
+The legacy API is marked `[Obsolete]` and will be removed in a later major version:
+
+| Legacy | Use instead |
+| --- | --- |
+| `DataCoreStore`, `IDataStore` | `DataContext.Create(new DataContextOptions { Storage = new LiteDbStorageProvider(path) })`; `context.Datasets` |
+| `ITabularDataset` | `DataTable` (`context.Datasets.CreateTable(name, schema)`), `Query.From(name)` |
+| `IGraphDataset` | `DataGraph` (`context.Datasets.CreateGraph`), `Query.Neighbors`, `ShortestPath`, graph operators |
+| `ISession` (`CreateSession`, `PersistDataset`) | `context.Sessions.Start(...)` for runtime state; `context.Workspaces.Fork(...)` for isolated changes, then `MergeIntoBase()` to persist them |
+| static `DataCoreEventManager` | `context.Changes.Subscribe(...)` — scoped to a context or workspace, disposable |
+| `IAlgorithm` pipelines | still supported; wrap with `LegacyAlgorithmOperator` to use them as operators |
+
 ## 0.11.0 (P4 — operators, agent interface, Unity integration)
 
 ### New Features

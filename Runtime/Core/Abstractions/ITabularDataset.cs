@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // legacy API (obsolete since 0.12.0) used by legacy code
 using System;
 using System.Collections.Generic;
 using System.Threading;
@@ -18,6 +19,7 @@ namespace AroAro.DataCore
     /// var result = await dataset.ExecuteRawAsync("SELECT * FROM data", Array.Empty&lt;object&gt;());
     /// </code>
     /// </remarks>
+    [System.Obsolete("Use DataTable (context.Datasets.CreateTable) and Query instead. See CHANGELOG 0.12.0 migration notes.")]
     public interface ITabularDataset : IDataSet
     {
         #region 属性
