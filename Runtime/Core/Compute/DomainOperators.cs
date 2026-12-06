@@ -23,7 +23,10 @@ namespace AroAro.DataCore.Compute
         private static OperatorParameter P(string name, DataType type, string description, bool required = false, object def = null, params object[] allowed)
             => new OperatorParameter(name, type, description, required, def, allowed.Length > 0 ? allowed : null);
 
-        /// <summary>Rows of one series, ordered by time.</summary>
+        /// <summary>Rows without a time: column-adding operators keep them, with nulls in the new columns.</summary>
+        private static IEnumerable<object[]> Untimed(RowSet t, int ti, params object[] added) => t.Rows.Where(r => r[ti] == null).Select(r => r.Concat(added).ToArray());
+
+        /// <summary>Rows of one series, ordered by time (rows without a time are not part of any series).</summary>
         private static IEnumerable<(object Key, List<object[]> Rows)> Series(RowSet t, int ti, int si)
             => t.Rows.Where(r => r[ti] != null).GroupBy(r => si < 0 ? null : r[si], ValueEqualityComparer.Instance)
                 .Select(g => (g.Key, g.OrderBy(r => r[ti], Comparer<object>.Create(DataValues.Compare)).ToList()));
@@ -67,6 +70,7 @@ namespace AroAro.DataCore.Compute
                         rows.Add(r.Concat(new object[] { sm }).ToArray());
                     }
                 }
+                rows.AddRange(Untimed(t, ti, (object)null));
                 return OperatorResult.Single("output", new RowSet(OutputSchema("output", new Dictionary<string, Schema> { ["input"] = t.Schema }, c.Parameters), rows));
             }
         }
@@ -99,6 +103,9 @@ namespace AroAro.DataCore.Compute
                 return OperatorResult.Single("output", RowSet.Build(Out, rows));
             }
         }
+
+        /// <summary>a − b in seconds for timestamps; in the field's own units for numeric times.</summary>
+        internal static double Seconds(object a, object b) => a is DateTimeOffset x && b is DateTimeOffset y ? (x - y).TotalSeconds : TypeRules.ToDouble(a) - TypeRules.ToDouble(b);
 
         internal static double Days(object time) => time is DateTimeOffset d ? d.UtcTicks / (double)TimeSpan.TicksPerDay : TypeRules.ToDouble(time);
 
@@ -145,6 +152,7 @@ namespace AroAro.DataCore.Compute
                         rows.Add(series[i].Concat(new object[] { score.HasValue && double.IsInfinity(score.Value) ? double.MaxValue : score, flag }).ToArray());
                     }
                 }
+                rows.AddRange(Untimed(t, ti, null, false));
                 return OperatorResult.Single("output", new RowSet(OutputSchema("output", new Dictionary<string, Schema> { ["input"] = t.Schema }, c.Parameters), rows),
                     new Dictionary<string, object> { ["anomalies"] = anomalies });
             }
@@ -197,7 +205,7 @@ namespace AroAro.DataCore.Compute
                 Name = "asof_join", Domain = "time-series", Description = "For each left row, the latest right row with time ≤ the left time (same key; within tolerance seconds if given).",
                 Inputs = new[] { TableIn("left"), TableIn("right") }, Outputs = new[] { TableOut() },
                 Parameters = new[] { P("left_time", DataType.String, "Left time field", true), P("right_time", DataType.String, "Right time field", true),
-                    P("by", DataType.String, "Key field present in both"), P("tolerance_seconds", DataType.Float64, "Maximum age of the matched right row") }
+                    P("by", DataType.String, "Key field present in both"), P("tolerance_seconds", DataType.Float64, "Maximum age of the matched right row (seconds for timestamps, the field's units for numeric times)") }
             };
             protected override IEnumerable<string> ValidateMore(IReadOnlyDictionary<string, OperatorValue> i, IReadOnlyDictionary<string, object> p)
                 => MissingFields(i, "left", ParamFields(p, "left_time", "by")).Concat(MissingFields(i, "right", ParamFields(p, "right_time", "by")));
@@ -225,7 +233,7 @@ namespace AroAro.DataCore.Compute
                     {
                         int lo = 0, hi = cand.Count - 1, best = -1;
                         while (lo <= hi) { int mid = (lo + hi) / 2; if (DataValues.Compare(cand[mid][rt], row[lt]) <= 0) { best = mid; lo = mid + 1; } else hi = mid - 1; }
-                        if (best >= 0 && (!tol.HasValue || (Days(row[lt]) - Days(cand[best][rt])) * 86400 <= tol.Value)) match = cand[best];
+                        if (best >= 0 && (!tol.HasValue || Seconds(row[lt], cand[best][rt]) <= tol.Value)) match = cand[best];
                     }
                     rows.Add(row.Concat(keep.Select(i => match?[i])).ToArray());
                 }
@@ -371,6 +379,9 @@ namespace AroAro.DataCore.Compute
                 var types = names.ToDictionary(n => n, n => Connectivity.Infer.TypeOfValues(flat.Select(d => d.TryGetValue(n, out var v) ? v : null)));
                 var b = Schema.Builder();
                 foreach (var f in t.Schema.Fields.Where((_, i) => i != fi)) b.Add(f);
+                var taken = new HashSet<string>(t.Schema.Fields.Where((_, i) => i != fi).Select(f => f.Name), StringComparer.Ordinal);
+                foreach (var n in names)
+                    if (!taken.Add(prefix + n)) throw new OperatorException($"flatten_json: the column '{prefix + n}' already exists; set a 'prefix'.");
                 foreach (var n in names) b.Add(prefix + n, types[n]);
                 var schema = b.Build();
                 var rows = t.Rows.Select((r, i) => r.Where((_, j) => j != fi).Concat(names.Select(n => flat[i].TryGetValue(n, out var v) ? DataValues.Normalize(v is long l && types[n].Equals(DataType.Float64) ? (double)l : v, types[n]) : null)).ToArray()).ToList();
@@ -625,6 +636,8 @@ namespace AroAro.DataCore.Compute
                 var provider = InferenceModels.Embeddings(c.Context, c.Param<string>("provider"));
                 var texts = t.Rows.Select(r => r[fi] as string).ToList();
                 var vectors = provider.Embed(texts.Select(x => x ?? "").ToList(), ct);
+                if (vectors == null || vectors.Count != texts.Count)
+                    throw new OperatorException($"Embedding provider '{provider.Name}' returned {vectors?.Count ?? 0} vectors for {texts.Count} texts.");
                 var rows = t.Rows.Select((r, i) => r.Concat(new object[] { texts[i] == null ? null : vectors[i].Select(v => (object)(double)v).ToList().AsReadOnly() }).ToArray()).ToList();
                 return OperatorResult.Single("output", new RowSet(OutputSchema("output", new Dictionary<string, Schema> { ["input"] = t.Schema }, c.Parameters), rows));
             }
@@ -648,8 +661,15 @@ namespace AroAro.DataCore.Compute
                 foreach (var r in c.Table("objective").Rows) lp.Objective[(string)r[0]] = TypeRules.ToDouble(r[1]);
                 foreach (var g in c.Table("constraints").Rows.GroupBy(r => DataValues.ToCanonicalString(r[0])))
                 {
+                    // One row per term; the operator and right-hand side must agree across a constraint's rows; repeated variables add up.
                     var first = g.First();
-                    lp.Constraints.Add(new LinearConstraint(g.ToDictionary(r => (string)r[1], r => TypeRules.ToDouble(r[2])), (string)first[3], TypeRules.ToDouble(first[4])));
+                    if (g.Any(r => (string)r[3] != (string)first[3] || TypeRules.ToDouble(r[4]) != TypeRules.ToDouble(first[4])))
+                        throw new OperatorException($"Constraint '{g.Key}' has rows with different operators or right-hand sides.");
+                    if ((string)first[3] != "<=" && (string)first[3] != ">=" && (string)first[3] != "=")
+                        throw new OperatorException($"Constraint '{g.Key}': unknown operator '{first[3]}' (use <=, >= or =).");
+                    var coef = new Dictionary<string, double>(StringComparer.Ordinal);
+                    foreach (var r in g) { var v = (string)r[1]; coef[v] = (coef.TryGetValue(v, out var x) ? x : 0) + TypeRules.ToDouble(r[2]); }
+                    lp.Constraints.Add(new LinearConstraint(coef, (string)first[3], TypeRules.ToDouble(first[4])));
                 }
                 var solver = c.Param<string>("solver") is string s ? InferenceModels.Solver(c.Context, s) : new SimplexSolver();
                 var sol = solver.Solve(lp, ct);
@@ -750,34 +770,54 @@ namespace AroAro.DataCore.Compute
                 for (int i = 0; i < m; i++) if (artificial.Contains(basis[i])) for (int j = 0; j <= cols; j++) T[m, j] -= T[i, j];
                 if (!Run(T, basis, m, cols, ct)) return new LinearSolution("unbounded", double.NaN, new Dictionary<string, double>());
                 if (-T[m, cols] > 1e-9) return new LinearSolution("infeasible", double.NaN, new Dictionary<string, double>());
+                // Artificials still basic (at zero, degenerate) are pivoted out on any real column; a row with
+                // none is redundant and stays inert. Left in, Phase 2 would relax their constraints.
+                int firstArt = n + slack;
+                for (int i = 0; i < m; i++)
+                {
+                    if (basis[i] < firstArt) continue;
+                    for (int j = 0; j < firstArt; j++)
+                    {
+                        if (Math.Abs(T[i, j]) <= 1e-9) continue;
+                        Pivot(T, basis, m, cols, i, j);
+                        break;
+                    }
+                    if (basis[i] >= firstArt) T[i, cols] = 0;
+                }
                 foreach (var a in artificial) for (int i = 0; i <= m; i++) T[i, a] = 0;
             }
             // Phase 2: the objective (as minimization).
             for (int j = 0; j <= cols; j++) T[m, j] = 0;
             for (int j = 0; j < n; j++) T[m, j] = (p.Maximize ? -1 : 1) * (p.Objective.TryGetValue(vars[j], out var cj) ? cj : 0);
             for (int i = 0; i < m; i++) { double f = T[m, basis[i]]; if (f != 0) for (int j = 0; j <= cols; j++) T[m, j] -= f * T[i, j]; }
-            if (!Run(T, basis, m, cols, ct)) return new LinearSolution("unbounded", double.NaN, new Dictionary<string, double>());
+            if (!Run(T, basis, m, cols, ct, n + slack)) return new LinearSolution("unbounded", double.NaN, new Dictionary<string, double>());   // artificials never re-enter
             var values = vars.ToDictionary(v => v, v => 0.0, StringComparer.Ordinal);
             for (int i = 0; i < m; i++) if (basis[i] < n) values[vars[basis[i]]] = T[i, cols];
             double obj = p.Objective.Sum(kv => kv.Value * values[kv.Key]);
             return new LinearSolution("optimal", obj, values);
         }
 
-        private static bool Run(double[,] T, int[] basis, int m, int cols, CancellationToken ct)
+        private static void Pivot(double[,] T, int[] basis, int m, int cols, int pr, int pc)
         {
+            double piv = T[pr, pc];
+            for (int j = 0; j <= cols; j++) T[pr, j] /= piv;
+            for (int i = 0; i <= m; i++) if (i != pr && T[i, pc] != 0) { double f = T[i, pc]; for (int j = 0; j <= cols; j++) T[i, j] -= f * T[pr, j]; }
+            basis[pr] = pc;
+        }
+
+        private static bool Run(double[,] T, int[] basis, int m, int cols, CancellationToken ct, int enter = -1)
+        {
+            if (enter < 0) enter = cols;
             for (int iter = 0; iter < 10_000; iter++)
             {
                 ct.ThrowIfCancellationRequested();
                 int pc = -1;
-                for (int j = 0; j < cols; j++) if (T[m, j] < -1e-12) { pc = j; break; }   // Bland: smallest index
+                for (int j = 0; j < enter; j++) if (T[m, j] < -1e-12) { pc = j; break; }   // Bland: smallest index
                 if (pc < 0) return true;
                 int pr = -1; double best = double.MaxValue;
                 for (int i = 0; i < m; i++) if (T[i, pc] > 1e-12) { double r = T[i, cols] / T[i, pc]; if (r < best - 1e-12 || (Math.Abs(r - best) <= 1e-12 && basis[i] < basis[pr])) { best = r; pr = i; } }
                 if (pr < 0) return false;
-                double piv = T[pr, pc];
-                for (int j = 0; j <= cols; j++) T[pr, j] /= piv;
-                for (int i = 0; i <= m; i++) if (i != pr && T[i, pc] != 0) { double f = T[i, pc]; for (int j = 0; j <= cols; j++) T[i, j] -= f * T[pr, j]; }
-                basis[pr] = pc;
+                Pivot(T, basis, m, cols, pr, pc);
             }
             throw new OperatorException("The simplex did not converge.");
         }

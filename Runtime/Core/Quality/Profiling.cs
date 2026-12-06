@@ -34,6 +34,7 @@ namespace AroAro.DataCore.Quality
         public long Missing { get; internal set; }
         public double MissingRate => Count == 0 ? 0 : (double)Missing / Count;
         public long Distinct { get; internal set; }
+        /// <summary>No repeated value among the profiled rows (for a sampled profile: within the sample only).</summary>
         public bool IsUnique { get; internal set; }
 
         /// <summary>Kind-specific metrics: mean, quantiles, histogram, outliers; top values; lengths, patterns; range, interval, gaps; bounds, crs …</summary>
@@ -158,7 +159,7 @@ namespace AroAro.DataCore.Quality
             fp.Count = (long)Math.Round(values.Count * scale);
             fp.Missing = (long)Math.Round((values.Count - present.Count) * scale);
             var distinct = present.Distinct(ValueEqualityComparer.Instance).Count();
-            fp.Distinct = scale == 1 ? distinct : (long)Math.Round(EstimateDistinct(distinct, present.Count, values.Count * scale));
+            fp.Distinct = scale == 1 ? distinct : (long)Math.Round(EstimateDistinct(present, values.Count * scale));
             fp.IsUnique = present.Count > 0 && distinct == present.Count;
             switch (kind)
             {
@@ -173,8 +174,11 @@ namespace AroAro.DataCore.Quality
                     if (distinct <= Math.Max(20, present.Count / 10)) Top(fp, present, o, scale);
                     break;
                 case "temporal":
-                    var ts = present.Select(v => v is DateTimeOffset d ? d : DateTimeOffset.MinValue).Where(d => d != DateTimeOffset.MinValue).OrderBy(d => d).ToList();
-                    if (ts.Count > 0) { fp.Metrics["min"] = ts[0]; fp.Metrics["max"] = ts[ts.Count - 1]; fp.Metrics["span_seconds"] = (ts[ts.Count - 1] - ts[0]).TotalSeconds; }
+                    // Timestamps and dates (dates as UTC midnight); min/max keep the field's own type.
+                    var timed = present.Select(v => (V: v, T: v is DateTimeOffset d ? d : v is DcDate dd ? new DateTimeOffset(1970, 1, 1, 0, 0, 0, TimeSpan.Zero).AddDays(dd.DaysSinceEpoch)
+                        : v is DateTime dt ? new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc)) : (DateTimeOffset?)null)).Where(x => x.T.HasValue).OrderBy(x => x.T.Value).ToList();
+                    var ts = timed.Select(x => x.T.Value).ToList();
+                    if (ts.Count > 0) { fp.Metrics["min"] = timed[0].V; fp.Metrics["max"] = timed[timed.Count - 1].V; fp.Metrics["span_seconds"] = (ts[ts.Count - 1] - ts[0]).TotalSeconds; }
                     if (ts.Count > 2)
                     {
                         var gaps = ts.Zip(ts.Skip(1), (a, b) => (b - a).TotalSeconds).ToList();
@@ -185,7 +189,7 @@ namespace AroAro.DataCore.Quality
                         if (missing.Count > 0)
                         {
                             var big = missing.OrderByDescending(x => x.g).First();
-                            fp.Metrics["largest_gap_from"] = ts[big.i]; fp.Metrics["largest_gap_to"] = ts[big.i + 1];
+                            fp.Metrics["largest_gap_from"] = timed[big.i].V; fp.Metrics["largest_gap_to"] = timed[big.i + 1].V;
                         }
                     }
                     break;
@@ -209,9 +213,18 @@ namespace AroAro.DataCore.Quality
 
         private static double DomainMedian(List<double> xs) { var s = xs.OrderBy(x => x).ToList(); return s.Count == 0 ? 0 : s.Count % 2 == 1 ? s[s.Count / 2] : (s[s.Count / 2 - 1] + s[s.Count / 2]) / 2; }
 
-        /// <summary>Distinct count of the population from a sample (Chao-style: values seen once suggest unseen ones).</summary>
-        private static double EstimateDistinct(int distinctInSample, int sampleSize, double population)
-            => sampleSize == 0 ? 0 : Math.Min(population, distinctInSample * Math.Max(1, Math.Sqrt(population / sampleSize)));
+        /// <summary>
+        /// Distinct count of the population from a sample: the GEE estimator (Charikar et al. 2000) —
+        /// values seen once stand for √(N/n) values each, values seen more often for themselves. A field
+        /// with few, repeated values is not inflated.
+        /// </summary>
+        private static double EstimateDistinct(List<object> sample, double population)
+        {
+            if (sample.Count == 0) return 0;
+            var freq = sample.GroupBy(v => v, ValueEqualityComparer.Instance).Select(g => g.Count()).ToList();
+            int f1 = freq.Count(c => c == 1), more = freq.Count(c => c > 1);
+            return Math.Min(population, Math.Sqrt(population / sample.Count) * f1 + more);
+        }
 
         private static void Numeric(FieldProfile fp, List<double> xs, ProfileOptions o)
         {

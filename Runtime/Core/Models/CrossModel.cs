@@ -80,7 +80,11 @@ namespace AroAro.DataCore.Models
                 var records = t.FindBy(m.Field, wanted).ToList();
                 if (records.Count == 0) continue;
                 string model = "tabular";
-                if (models.TryGetValue("time-series", out var ts) && records.Count > 1)
+                // A dataset keyed by the entity holds its attributes; one with an event time where the entity repeats holds its history
+                // (decided by the dataset's shape, not by how many rows this entity happens to have).
+                var mf = t.Schema[m.Field];
+                bool keyed = mf.Unique || (t.Schema.PrimaryKey.Count == 1 && t.Schema.PrimaryKey[0] == m.Field);
+                if (models.TryGetValue("time-series", out var ts) && !keyed)
                 {
                     model = "time-series";
                     var time = ts.Roles["time"];

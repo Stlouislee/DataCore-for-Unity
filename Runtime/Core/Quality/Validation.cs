@@ -57,7 +57,8 @@ namespace AroAro.DataCore.Quality
 
         public static ValidationRule Pattern(string dataset, string field, string regex)
         {
-            var re = new Regex(regex, RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+            // The whole value must match (a pattern describes a value, not something inside it).
+            var re = new Regex(@"\A(?:" + regex + @")\z", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
             return new Lambda(dataset, $"pattern({field})", (c, t) => t.Records.Where(r => r[field] is string s && !re.IsMatch(s)).Select(r => (r, field, r[field], $"'{r[field]}' does not match {regex}")));
         }
 
@@ -74,7 +75,8 @@ namespace AroAro.DataCore.Quality
             {
                 var failing = c.Queries.Execute(Query.From(t.Name).Where(new UnaryExpr(UnaryOperator.Not, condition)).Plan);
                 var keys = t.Schema.PrimaryKey;
-                return failing.ToDictionaries().Select(d => (keys.Count > 0 ? t.Find(keys.Select(k => d[k]).ToArray()) : null, (string)null, (object)null, $"fails {name}"));
+                return failing.ToDictionaries().Select(d => (keys.Count > 0 ? t.Find(keys.Select(k => d[k]).ToArray()) : null, (string)null, (object)null,
+                    keys.Count > 0 ? $"fails {name}" : $"fails {name}: {string.Join(", ", d.Select(kv => kv.Key + "=" + DataValues.ToCanonicalString(kv.Value)))}"));
             });
 
         private sealed class Lambda : ValidationRule
@@ -92,7 +94,7 @@ namespace AroAro.DataCore.Quality
             public override IEnumerable<ValidationIssue> Validate(DataContext context, Dataset dataset)
             {
                 if (!(dataset is DataTable t)) yield break;
-                foreach (var g in t.Records.GroupBy(r => new ValuesKey(_fields.Select(f => r[f]).ToArray())).Where(g => g.Count() > 1 && g.First()[_fields[0]] != null))
+                foreach (var g in t.Records.GroupBy(r => new ValuesKey(_fields.Select(f => r[f]).ToArray())).Where(g => g.Count() > 1 && _fields.All(f => g.First()[f] != null)))   // like SQL: rows with a null in the key are not duplicates
                     foreach (var r in g.Skip(1)) yield return Issue(r, string.Join(",", _fields), _fields.Length == 1 ? r[_fields[0]] : null, $"duplicates {g.First().Key}");
             }
         }
@@ -177,6 +179,12 @@ namespace AroAro.DataCore.Quality
                     continue;
                 }
                 var refFields = fk.ReferencedFields ?? parent.Schema.PrimaryKey;
+                if (refFields.Count != fk.Fields.Count)
+                {
+                    yield return new ValidationIssue("schema.foreign_key", t.Name, null, string.Join(",", fk.Fields), fk.ReferencedDataset,
+                        $"'{fk.ReferencedDataset}' has no key matching {string.Join(",", fk.Fields)}; name the referenced fields");
+                    continue;
+                }
                 var existing = new HashSet<ValuesKey>(parent.Records.Select(p => new ValuesKey(refFields.Select(x => p[x]).ToArray())));
                 foreach (var r in t.Records)
                 {

@@ -149,9 +149,10 @@ namespace AroAro.DataCore.Models
         }
 
         public override string ToString() => (Crs != null ? "SRID=" + Crs + ";" : "") + ToWkt();
-        public bool Equals(Geometry o) => o != null && Kind == o.Kind && Crs == o.Crs && Coordinates.SequenceEqual(o.Coordinates);
+        public bool Equals(Geometry o) => o != null && Kind == o.Kind && CrsTransforms.Norm(Crs) == CrsTransforms.Norm(o.Crs) && Parts.Count == o.Parts.Count
+            && Parts.Zip(o.Parts, (p, q) => p.Count == q.Count && p.Zip(q, (r1, r2) => r1.SequenceEqual(r2)).All(x => x)).All(x => x);
         public override bool Equals(object obj) => obj is Geometry g && Equals(g);
-        public override int GetHashCode() => HashCode.Combine(Kind, Crs, Bounds);
+        public override int GetHashCode() => HashCode.Combine(Kind, CrsTransforms.Norm(Crs), Bounds);
     }
 
     /// <summary>Coordinate reference system transforms (SPEC §7.1 重投影). EPSG:4326 ↔ EPSG:3857 built in; register others.</summary>
@@ -169,7 +170,20 @@ namespace AroAro.DataCore.Models
             lock (Transforms) Transforms[(Norm(from), Norm(to))] = transform ?? throw new ArgumentNullException(nameof(transform));
         }
 
-        public static string Norm(string crs) => crs == null ? null : crs.Trim().ToUpperInvariant().Replace("CRS84", "EPSG:4326").Replace("WGS84", "EPSG:4326");
+        /// <summary>
+        /// Canonical spelling: <c>EPSG:n</c> for EPSG codes in any common form (<c>epsg:4326</c>,
+        /// <c>urn:ogc:def:crs:EPSG::4326</c>, <c>http://www.opengis.net/def/crs/EPSG/0/4326</c>), and
+        /// OGC CRS84 / WGS84 as EPSG:4326 (same datum; DataCore orders coordinates x = longitude).
+        /// </summary>
+        public static string Norm(string crs)
+        {
+            if (crs == null) return null;
+            var u = crs.Trim().ToUpperInvariant();
+            if (u.EndsWith("CRS84") || u == "WGS84" || u == "WGS 84") return "EPSG:4326";
+            var m = System.Text.RegularExpressions.Regex.Match(u, @"EPSG(?::+|/0/|/)(\d+)$");
+            if (m.Success) return "EPSG:" + m.Groups[1].Value;
+            return u == "EPSG:900913" ? "EPSG:3857" : u;
+        }
 
         public static Geometry Transform(Geometry g, string to)
         {
@@ -206,14 +220,84 @@ namespace AroAro.DataCore.Models
             return a.Coordinates.Any(c => b.Coordinates.Any(d => c.X == d.X && c.Y == d.Y)) || PointsOn(a, sb) || PointsOn(b, sa);
         }
 
-        /// <summary>True when every point of <paramref name="a"/> is inside <paramref name="b"/> (polygons) — boundary counts as inside.</summary>
+        /// <summary>
+        /// True when every point of <paramref name="a"/> lies in <paramref name="b"/> (its boundary counts as
+        /// inside): vertices, every stretch of every edge between crossings of b's boundary, and — for
+        /// polygons — no hole of b inside a.
+        /// </summary>
         public static bool Within(Geometry a, Geometry b)
         {
             RequireSameCrs(a, b);
             if (!b.Bounds.Contains(a.Bounds)) return false;
             var polys = Polygons(b).ToList();
-            if (polys.Count == 0) return a.Coordinates.All(c => b.Coordinates.Any(d => d.X == c.X && d.Y == c.Y));
-            return a.Coordinates.All(c => polys.Any(p => InPolygon(c, p)));
+            var bSegs = Segments(b).ToList();
+            if (polys.Count == 0 && bSegs.Count == 0) return a.Coordinates.All(c => b.Coordinates.Any(d => d.X == c.X && d.Y == c.Y));
+            Func<Coordinate, bool> inB = polys.Count > 0
+                ? (Func<Coordinate, bool>)(c => polys.Any(p => InPolygon(c, p)))
+                : c => bSegs.Any(s => PointSegment(c, s.A, s.B, false) < 1e-9);
+            if (!a.Coordinates.All(inB)) return false;
+            // Edges: split each at every place b's boundary (or b's vertices) meets it; each piece's midpoint must be in b.
+            foreach (var (p, q) in Segments(a))
+            {
+                var ts = new List<double> { 0, 1 };
+                foreach (var (c, d) in bSegs)
+                {
+                    foreach (var t in Crossings(p, q, c, d)) ts.Add(t);
+                }
+                ts.Sort();
+                for (int i = 0; i + 1 < ts.Count; i++)
+                {
+                    if (ts[i + 1] - ts[i] < 1e-12) continue;
+                    double m = (ts[i] + ts[i + 1]) / 2;
+                    if (!inB(new Coordinate(p.X + m * (q.X - p.X), p.Y + m * (q.Y - p.Y)))) return false;
+                }
+            }
+            // A polygon that covers a hole of b is not within b (its edges can all be in b while the hole is inside it).
+            var aPolys = Polygons(a).ToList();
+            if (aPolys.Count > 0)
+                foreach (var hole in polys.SelectMany(pg => pg.Skip(1)))
+                {
+                    var probe = InteriorPoint(hole);
+                    if (probe.HasValue && aPolys.Any(pg => InPolygon(probe.Value, pg))) return false;
+                }
+            return true;
+        }
+
+        /// <summary>Parameters along p→q where segment c→d touches it (crossing points and overlapping end points).</summary>
+        private static IEnumerable<double> Crossings(Coordinate p, Coordinate q, Coordinate c, Coordinate d)
+        {
+            double rx = q.X - p.X, ry = q.Y - p.Y, sx = d.X - c.X, sy = d.Y - c.Y;
+            double den = rx * sy - ry * sx, len2 = rx * rx + ry * ry;
+            if (len2 == 0) yield break;
+            if (Math.Abs(den) > 1e-15)
+            {
+                double t = ((c.X - p.X) * sy - (c.Y - p.Y) * sx) / den, u = ((c.X - p.X) * ry - (c.Y - p.Y) * rx) / den;
+                if (t >= -1e-12 && t <= 1 + 1e-12 && u >= -1e-12 && u <= 1 + 1e-12) yield return Math.Max(0, Math.Min(1, t));
+                yield break;
+            }
+            // Parallel: where the other segment's ends project, if collinear.
+            foreach (var e in new[] { c, d })
+            {
+                if (PointSegment(e, p, q, false) > 1e-12) continue;
+                yield return Math.Max(0, Math.Min(1, ((e.X - p.X) * rx + (e.Y - p.Y) * ry) / len2));
+            }
+        }
+
+        /// <summary>A point strictly inside a ring (scan line through the middle of its height).</summary>
+        private static Coordinate? InteriorPoint(IReadOnlyList<Coordinate> ring)
+        {
+            var ys = ring.Select(c => c.Y).Distinct().OrderBy(y => y).ToList();
+            if (ys.Count < 2) return null;
+            int k = 0; for (int i = 1; i + 1 < ys.Count; i++) if (ys[i + 1] - ys[i] > ys[k + 1] - ys[k]) k = i;
+            double y = (ys[k] + ys[k + 1]) / 2;
+            var xs = new List<double>();
+            for (int i = 0; i + 1 < ring.Count; i++)
+            {
+                var a = ring[i]; var b = ring[i + 1];
+                if ((a.Y > y) != (b.Y > y)) xs.Add(a.X + (y - a.Y) * (b.X - a.X) / (b.Y - a.Y));
+            }
+            xs.Sort();
+            return xs.Count >= 2 ? new Coordinate((xs[0] + xs[1]) / 2, y) : (Coordinate?)null;
         }
 
         /// <summary>Distance: planar units for projected/unspecified CRS, metres (haversine) for EPSG:4326.</summary>
@@ -229,17 +313,45 @@ namespace AroAro.DataCore.Models
             return best;
         }
 
+        /// <summary>Area: planar units² for projected/unspecified CRS, square metres (spherical) for EPSG:4326 — like <see cref="Length"/> and <see cref="Distance"/>.</summary>
         public static double Area(Geometry g)
         {
+            Func<IReadOnlyList<Coordinate>, double> ring = CrsTransforms.IsGeographic(g.Crs) ? (Func<IReadOnlyList<Coordinate>, double>)SphericalRing : Ring;
             double sum = 0;
-            foreach (var p in Polygons(g)) sum += Math.Abs(Ring(p[0])) - p.Skip(1).Sum(h => Math.Abs(Ring(h)));
+            foreach (var p in Polygons(g)) sum += Math.Abs(ring(p[0])) - p.Skip(1).Sum(h => Math.Abs(ring(h)));
             return sum;
+        }
+
+        /// <summary>Signed area of a lon/lat ring on the sphere (m²), R²/2·Σ(λ₂−λ₁)(2+sinφ₁+sinφ₂).</summary>
+        private static double SphericalRing(IReadOnlyList<Coordinate> r)
+        {
+            const double R = 6371008.8, rad = Math.PI / 180;
+            double s = 0;
+            for (int i = 0; i + 1 < r.Count; i++) s += (r[i + 1].X - r[i].X) * rad * (2 + Math.Sin(r[i].Y * rad) + Math.Sin(r[i + 1].Y * rad));
+            return s * R * R / 2;
         }
 
         public static double Length(Geometry g) => Segments(g).Sum(s => D(s.A, s.B, CrsTransforms.IsGeographic(g.Crs)));
 
+        /// <summary>Centre of mass: area-weighted for polygons (holes subtracted), length-weighted for lines, the mean for points.</summary>
         public static Coordinate Centroid(Geometry g)
         {
+            double ax = 0, ay = 0, area = 0;
+            foreach (var p in Polygons(g))
+                for (int k = 0; k < p.Count; k++)
+                {
+                    var r = p[k];
+                    double ra = Ring(r), sign = (k == 0 ? 1 : -1) * Math.Sign(ra);   // shell adds, holes subtract, whatever the winding
+                    if (ra == 0) continue;
+                    double cx = 0, cy = 0;
+                    for (int i = 0; i + 1 < r.Count; i++) { double f = r[i].X * r[i + 1].Y - r[i + 1].X * r[i].Y; cx += (r[i].X + r[i + 1].X) * f; cy += (r[i].Y + r[i + 1].Y) * f; }
+                    // cx/(6·ra) is the ring's centroid; weight by its (signed) area.
+                    ax += sign * cx / 6; ay += sign * cy / 6; area += sign * ra;
+                }
+            if (Math.Abs(area) > 0) return new Coordinate(ax / area, ay / area);
+            double lx = 0, ly = 0, len = 0;
+            foreach (var (a, b) in Segments(g)) { double l = Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y)); lx += l * (a.X + b.X) / 2; ly += l * (a.Y + b.Y) / 2; len += l; }
+            if (len > 0) return new Coordinate(lx / len, ly / len);
             var cs = g.Coordinates.ToList();
             return new Coordinate(cs.Average(c => c.X), cs.Average(c => c.Y));
         }

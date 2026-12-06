@@ -47,7 +47,7 @@ public class ModelTests : IDisposable
         Assert.InRange(d, 120_000, 130_000);                                            // metres (haversine) to the nearest corner (11, 60)
         Assert.Equal(111_195, (double)Ev(F("st_distance", F("st_point", L(0.0), L(0.0), L("EPSG:4326")), F("st_point", L(1.0), L(0.0), L("EPSG:4326")))), 0);
         Assert.True((bool)Ev(F("st_intersects", L(square), F("st_makebox", L(10.9), L(59.9), L(12.0), L(61.0), L("EPSG:4326")))));
-        Assert.Equal(1.0, (double)Ev(F("st_area", L(square))), 9);
+        Assert.Equal(6_275_300_211.7, (double)Ev(F("st_area", L(square))), 0);                // m² on the sphere (R = 6371008.8), like st_length/st_distance
         Assert.Equal("POINT (10.5 59.5)", Ev(F("st_astext", F("st_point", L(10.5), L(59.5)))));
 
         // Different coordinate systems are never mixed silently; transform explicitly (EPSG:4326 ↔ 3857).

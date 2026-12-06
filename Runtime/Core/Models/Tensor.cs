@@ -83,8 +83,13 @@ namespace AroAro.DataCore.Models
         public Tensor Reshape(params int[] shape)
         {
             int unknown = Array.IndexOf(shape, -1);
-            if (unknown >= 0) { var s = (int[])shape.Clone(); s[unknown] = Size / shape.Where(x => x != -1).Aggregate(1, (a, b) => a * b); shape = s; }
-            return new Tensor(shape, _data, DType);
+            if (unknown >= 0)
+            {
+                int known = shape.Where(x => x != -1).Aggregate(1, (a, b) => a * b);
+                if (known == 0 || Size % known != 0) throw new ArgumentException($"Cannot reshape [{string.Join(",", Shape)}] to [{string.Join(",", shape)}].");
+                var s = (int[])shape.Clone(); s[unknown] = Size / known; shape = s;
+            }
+            return new Tensor(shape, _data, DType, shape.Length == Rank ? Axes : null);
         }
 
         /// <summary>Sum over an axis (rank − 1 result), or over everything when <paramref name="axis"/> is null.</summary>
@@ -96,7 +101,8 @@ namespace AroAro.DataCore.Models
         private Tensor Reduce(int? axis, Func<IEnumerable<double>, double> f)
         {
             if (axis == null) return new Tensor(Array.Empty<int>(), new[] { f(_data) }, Float(DType));
-            int a = axis.Value;
+            int a = axis.Value < 0 ? axis.Value + Rank : axis.Value;                  // -1 = last axis, as in NumPy
+            if (a < 0 || a >= Rank) throw new ArgumentOutOfRangeException(nameof(axis), $"Axis {axis} is out of range for rank {Rank}.");
             int outer = Shape.Take(a).Aggregate(1, (x, y) => x * y), n = Shape[a], inner = Shape.Skip(a + 1).Aggregate(1, (x, y) => x * y);
             var data = new double[outer * inner];
             for (int o = 0; o < outer; o++)
@@ -106,7 +112,10 @@ namespace AroAro.DataCore.Models
 
         private static string Float(string dtype) => dtype.StartsWith("int") ? "float64" : dtype;
 
-        public Tensor Map(Func<double, double> f) => new Tensor(Shape.ToArray(), _data.Select(f).ToArray(), DType, Axes);
+        public Tensor Map(Func<double, double> f) { var d = _data.Select(f).ToArray(); return new Tensor(Shape.ToArray(), d, Keep(DType, d), Axes); }
+
+        /// <summary>Integer dtypes survive an operation only while every value stays integral; otherwise the result is float64 (no silent truncation).</summary>
+        private static string Keep(string dtype, double[] data) => dtype.StartsWith("int") && data.Any(v => v != Math.Floor(v) || double.IsInfinity(v)) ? "float64" : dtype;
 
         /// <summary>Element-wise with broadcasting of scalars (rank-0) and equal shapes.</summary>
         public static Tensor Zip(Tensor a, Tensor b, Func<double, double, double> f)
@@ -114,7 +123,8 @@ namespace AroAro.DataCore.Models
             if (b.Rank == 0) return a.Map(x => f(x, b._data[0]));
             if (a.Rank == 0) return b.Map(x => f(a._data[0], x));
             if (!a.Shape.SequenceEqual(b.Shape)) throw new ArgumentException($"Shapes [{string.Join(",", a.Shape)}] and [{string.Join(",", b.Shape)}] differ.");
-            return new Tensor(a.Shape.ToArray(), a._data.Zip(b._data, f).ToArray(), a.DType == b.DType ? a.DType : "float64", a.Axes);
+            var d = a._data.Zip(b._data, f).ToArray();
+            return new Tensor(a.Shape.ToArray(), d, Keep(a.DType == b.DType ? a.DType : "float64", d), a.Axes);
         }
 
         public static Tensor operator +(Tensor a, Tensor b) => Zip(a, b, (x, y) => x + y);

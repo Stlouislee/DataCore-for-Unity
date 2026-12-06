@@ -54,7 +54,8 @@ namespace AroAro.DataCore.Models
         public void Register(IDataModelProvider model)
         {
             lock (_models) { _models.RemoveAll(m => m.Name == model.Name); _models.Add(model); }
-            _context.Extensions.Register(new ExtensionDescriptor(ExtensionPoints.DataModel, model.Name + "#" + Guid.NewGuid().ToString("N").Substring(0, 6), "1.0.0", model.Description), model);
+            _context.Extensions.Unregister(ExtensionPoints.DataModel, model.Name);          // replacing a model replaces its registration
+            _context.Extensions.Register(new ExtensionDescriptor(ExtensionPoints.DataModel, model.Name, "1.0.0", model.Description), model);
         }
 
         public IReadOnlyList<IDataModelProvider> All { get { lock (_models) return _models.ToList(); } }

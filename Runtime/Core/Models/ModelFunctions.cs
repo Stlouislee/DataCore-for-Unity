@@ -84,7 +84,9 @@ namespace AroAro.DataCore.Models
             // ── Documents (SPEC §7.1 文档) ──
             r.Register(new ModelFunction("json_get", Sig(DataType.String, "json_get(json text, path) — path like $.a.b[0]", Text, Text), a => JsonPath.Get((string)a[0], (string)a[1]) is JsonNode n ? (n.Kind == JsonKind.String ? n.AsString() : n.IsNull ? null : n.ToJson()) : null));
             r.Register(new ModelFunction("json_number", Sig(DataType.Float64, "json_number(json text, path)", Text, Text), a => JsonPath.Get((string)a[0], (string)a[1]) is JsonNode n && n.Kind == JsonKind.Number ? n.AsDouble() : (object)null));
-            r.Register(new ModelFunction("json_length", Sig(DataType.Int64, "json_length(json text[, path])", Text), a => { var n = JsonNode.Parse((string)a[0]); return n.Kind == JsonKind.Array ? (long)n.Items.Count : n.Kind == JsonKind.Object ? (long)n.Members.Count : (object)null; }));
+            r.Register(new ModelFunction("json_length", t => (DataType.Int64, (t.Count == 1 || t.Count == 2) && t.All(Text) ? null : "json_length(json text[, path])"),
+                a => JsonPath.Get((string)a[0], a.Count > 1 ? (string)a[1] ?? "$" : "$") is JsonNode n
+                    ? (n.Kind == JsonKind.Array ? (long)n.Items.Count : n.Kind == JsonKind.Object ? (long)n.Members.Count : (object)null) : null));   // invalid JSON → null, like json_get
             r.Register(new ModelFunction("text_match", Sig(DataType.Bool, "text_match(text, query) — every query word occurs (case-insensitive)", Text, Text), a => TextSearch.Score((string)a[0], (string)a[1]) >= 1));
             r.Register(new ModelFunction("text_score", Sig(DataType.Float64, "text_score(text, query) — share of query words found, weighted by frequency", Text, Text), a => TextSearch.Score((string)a[0], (string)a[1])));
         }
