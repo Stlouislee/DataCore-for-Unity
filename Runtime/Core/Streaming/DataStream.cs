@@ -61,6 +61,12 @@ namespace AroAro.DataCore.Streaming
         public long Coalesced;
         public long Dropped;
         public long Rejected;
+
+        /// <summary>Events that could not be stored (wrong types, constraint violations); the rest of their batch is kept.</summary>
+        public long Invalid;
+
+        /// <summary>Keyed events older (by event time) than the state already stored; not applied.</summary>
+        public long Superseded;
         public long Expired;
         public int Pending;
         public DateTimeOffset? Watermark;
@@ -143,12 +149,25 @@ namespace AroAro.DataCore.Streaming
         private IDataScheduler Scheduler => _context.Platform.Scheduler;
 
         /// <summary>Receives an event; false when refused (only with <see cref="OverflowPolicy.Backpressure"/> and a full buffer).</summary>
-        public bool TryAppend(IDictionary<string, object> record, DateTimeOffset? eventTime = null)
+        public bool TryAppend(IDictionary<string, object> record, DateTimeOffset? eventTime = null) => Append(record, eventTime, countRejection: true);
+
+        private bool Append(IDictionary<string, object> record, DateTimeOffset? eventTime, bool countRejection)
         {
             if (record == null) throw new ArgumentNullException(nameof(record));
             var now = DateTimeOffset.UtcNow;
             var row = new Dictionary<string, object>(record, StringComparer.Ordinal);
-            var t = eventTime ?? (row.TryGetValue(Options.EventTimeField, out var v) && v is DateTimeOffset dto ? dto : now);
+            DateTimeOffset t = now;
+            if (eventTime.HasValue) t = eventTime.Value;
+            else if (row.TryGetValue(Options.EventTimeField, out var v) && v != null)
+            {
+                // The event's own time, in whatever form it came (text from JSON included); never replaced by "now".
+                try
+                {
+                    t = v is string text ? (DateTimeOffset)DataValues.Cast(text, DataType.Timestamp)
+                        : (DateTimeOffset)DataValues.Normalize(v is DateTime dt ? new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc)) : v, DataType.Timestamp);
+                }
+                catch (Exception ex) when (ex is DataTypeMismatchException || ex is FormatException || ex is InvalidCastException) { lock (_sync) { _stats.Received++; _stats.Invalid++; } return false; }
+            }
             row[Options.EventTimeField] = t;
             row[ReceivedAtField] = now;
             lock (_sync)
@@ -167,7 +186,7 @@ namespace AroAro.DataCore.Streaming
                 {
                     switch (Options.Overflow)
                     {
-                        case OverflowPolicy.Backpressure: _stats.Rejected++; return false;
+                        case OverflowPolicy.Backpressure: if (countRejection) _stats.Rejected++; else _stats.Received--; return false;
                         case OverflowPolicy.DropOldest:
                             var first = _pending.First;
                             RemovePending(first);
@@ -185,8 +204,10 @@ namespace AroAro.DataCore.Streaming
         /// <summary>Receives an event, waiting for buffer space under backpressure.</summary>
         public async Task AppendAsync(IDictionary<string, object> record, DateTimeOffset? eventTime = null, CancellationToken ct = default)
         {
-            while (!TryAppend(record, eventTime))
+            bool first = true;
+            while (!Append(record, eventTime, countRejection: first))
             {
+                first = false;
                 var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 lock (_sync) { if (_pending.Count < Options.Capacity) continue; _waiting.Add(tcs); }
                 using (ct.Register(() => tcs.TrySetCanceled())) await tcs.Task.ConfigureAwait(false);
@@ -213,7 +234,15 @@ namespace AroAro.DataCore.Streaming
         }
 
         /// <summary>Applies pending events now (the compute step; also runs on its own cadence).</summary>
+        private readonly object _processLock = new object();
+
         public void Process()
+        {
+            // One batch at a time, in order: an earlier batch can never land after a later one.
+            lock (_processLock) ProcessBatch();
+        }
+
+        private void ProcessBatch()
         {
             List<(Dictionary<string, object> Row, DateTimeOffset EventTime, DateTimeOffset ReceivedAt)> batch;
             List<TaskCompletionSource<bool>> release;
@@ -234,7 +263,7 @@ namespace AroAro.DataCore.Streaming
             lock (_sync)
             {
                 latest = _stats.LatestEventTime;
-                foreach (var e in batch.OrderBy(e => e.ReceivedAt))
+                foreach (var e in batch.OrderBy(e => e.ReceivedAt))   // arrival order drives the watermark (late = older than it)
                 {
                     if (Options.EventIdField != null && e.Row.TryGetValue(Options.EventIdField, out var id) && id != null)
                     {
@@ -253,12 +282,41 @@ namespace AroAro.DataCore.Streaming
                     foreach (var old in _seenIds.Where(kv => kv.Value < latest.Value - Options.DedupWindow).Select(kv => kv.Key).ToList()) _seenIds.Remove(old);
             }
             var options = new WriteOptions { Source = "stream:" + Name, EventTime = latest };
+            long invalid = 0, superseded = 0;
             if (keep.Count > 0)
             {
-                // Within one batch, the last event per key wins (in event order).
+                List<Dictionary<string, object>> write;
                 if (Options.KeyField != null)
-                    Table.UpsertMany(keep.GroupBy(r => r[Options.KeyField], ValueEqualityComparer.Instance).Select(g => (IDictionary<string, object>)g.Last()), options);
-                else Table.InsertMany(keep.Select(r => (IDictionary<string, object>)r), options);
+                {
+                    // Per key, the latest event time wins — within the batch and against the stored state (late events never roll state back).
+                    write = new List<Dictionary<string, object>>();
+                    foreach (var g in keep.GroupBy(r => r.TryGetValue(Options.KeyField, out var k) ? k : null, ValueEqualityComparer.Instance))
+                    {
+                        var newest = g.OrderBy(r => (DateTimeOffset)r[Options.EventTimeField]).Last();
+                        superseded += g.Count() - 1;
+                        var stored = g.Key == null ? null : Table.Find(g.Key);
+                        if (stored != null && stored[Options.EventTimeField] is DateTimeOffset st && st > (DateTimeOffset)newest[Options.EventTimeField]) { superseded++; continue; }
+                        write.Add(newest);
+                    }
+                }
+                else write = keep;
+                try
+                {
+                    if (Options.KeyField != null) Table.UpsertMany(write.Select(r => (IDictionary<string, object>)r), options);
+                    else Table.InsertMany(write.Select(r => (IDictionary<string, object>)r), options);
+                }
+                catch (DataCoreException)
+                {
+                    // One bad event must not lose the valid ones (SPEC §10): write one by one, count the bad.
+                    foreach (var r in write)
+                    {
+                        try
+                        {
+                            if (Options.KeyField != null) Table.Upsert(r, options); else Table.Insert(r, options);
+                        }
+                        catch (DataCoreException ex) { invalid++; _context.Diagnostics.Record("stream", "event rejected: " + ex.Message, Name); }
+                    }
+                }
             }
             long expired = 0;
             if (Options.Retention.HasValue && latest.HasValue)
@@ -273,7 +331,9 @@ namespace AroAro.DataCore.Streaming
             }
             lock (_sync)
             {
-                _stats.Applied += keep.Count;
+                _stats.Applied += keep.Count - invalid - superseded;
+                _stats.Invalid += invalid;
+                _stats.Superseded += superseded;
                 _stats.Expired += expired;
                 _stats.LastProcessed = DateTimeOffset.UtcNow;
             }
@@ -317,7 +377,7 @@ namespace AroAro.DataCore.Streaming
         private static StreamStats Copy(StreamStats s) => new StreamStats
         {
             Received = s.Received, Applied = s.Applied, Duplicates = s.Duplicates, Late = s.Late, Coalesced = s.Coalesced, Dropped = s.Dropped,
-            Rejected = s.Rejected, Expired = s.Expired, Pending = s.Pending, Watermark = s.Watermark, LatestEventTime = s.LatestEventTime, LastProcessed = s.LastProcessed
+            Rejected = s.Rejected, Invalid = s.Invalid, Superseded = s.Superseded, Expired = s.Expired, Pending = s.Pending, Watermark = s.Watermark, LatestEventTime = s.LatestEventTime, LastProcessed = s.LastProcessed
         };
 
         public void Dispose()

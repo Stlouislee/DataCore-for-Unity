@@ -135,7 +135,7 @@ namespace AroAro.DataCore.Connectivity
         /// <summary>Reads the whole dataset from the source into the local target.</summary>
         public async Task RefreshAsync(ImportConflict ifExists = ImportConflict.Replace, CancellationToken ct = default)
         {
-            if (Mode == SourceMode.Reference || Mode == SourceMode.CachedReference) { _querySource.Invalidate(); Updated?.Invoke(this); return; }
+            if (Mode == SourceMode.Reference || Mode == SourceMode.CachedReference) { _querySource.Expire(); Updated?.Invoke(this); return; }
             try
             {
                 if (Connector is FileConnector fc && fc.ReadFile(Ref) is FormatResult fr && fr.IsGraph)
@@ -173,6 +173,11 @@ namespace AroAro.DataCore.Connectivity
         private void Apply(ChangeBatch batch)
         {
             if (_disposed) return;
+            if (batch.Operation == ChangeOperation.Delete && Options.Key == null)
+            {
+                Context.Diagnostics.Record("source", "deletes need key fields (SourceOptions.Key); batch ignored", Name);
+                return;
+            }
             try
             {
                 _owner.Write(this, batch.Schema, batch.Rows, Options.Key != null ? ImportConflict.Upsert : ImportConflict.Append, batch.Operation,
@@ -231,6 +236,9 @@ namespace AroAro.DataCore.Connectivity
             public Schema Schema => _schema ??= Cached ? Fill().Schema : Async.Wait(_src.Connector.GetSchemaAsync(_src.Ref, CancellationToken.None));
 
             public void Invalidate() { _cache = default; _schema = null; }
+
+            /// <summary>Reads the source again on next use, keeping the old cache for offline fallback.</summary>
+            public void Expire() { if (_cache.Rows != null) _cache = (DateTimeOffset.MinValue, _cache.Rows, _cache.Schema); }
 
             private (DateTimeOffset At, List<object[]> Rows, Schema Schema) Fill()
             {
@@ -302,13 +310,19 @@ namespace AroAro.DataCore.Connectivity
             bool Ok(PlanNode p)
             {
                 if (p is ScanNode s) { if (s.Dataset != _src.Name) return false; any = true; return true; }
-                if (p is ComputeNode || p is ExtensionOperatorNode) return false;
-                return p.Inputs.All(Ok);
+                if (p is ComputeNode || p is ExtensionOperatorNode || false) return false;
+                return p.Expressions.All(LocalFree) && p.Inputs.All(Ok);
             }
-            return Ok(plan) && any && !(plan is ScanNode) && !Json(plan).Contains("\"expr\":\"parameter\"") && !Json(plan).Contains("\"expr\":\"selection\"");
+            return Ok(plan) && any && !(plan is ScanNode);
         }
 
-        private static string Json(PlanNode p) => p.ToJsonText();
+        /// <summary>
+        /// Expressions that do not depend on local state: parameters, list parameters, selections and
+        /// subqueries (which may read local data) stay local — the plan then runs here (SPEC §17.2: no
+        /// silent change of where data goes, and remote results must mean the same thing).
+        /// </summary>
+        private static bool LocalFree(ScalarExpr e)
+            => !(e is ParameterExpr || e is SelectionExpr || e is InSubqueryExpr || e is ExistsExpr || (e is InExpr i && i.ListParameter != null)) && e.Children.All(LocalFree);
 
         public IEnumerable<object[]> Execute(PlanNode plan, IReadOnlyList<QueryField> fields, ParameterValues parameters, CancellationToken ct)
         {

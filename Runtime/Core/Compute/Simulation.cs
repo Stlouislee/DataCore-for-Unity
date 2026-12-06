@@ -207,7 +207,7 @@ namespace AroAro.DataCore.Compute
                             if (values[a].V[j] != null) continue;
                             int lo = a - 1, hi = a + 1;
                             while (hi < values.Count && values[hi].V[j] == null) hi++;
-                            if (lo < 0 || hi >= values.Count) continue;
+                            if (lo < 0 || hi >= values.Count) { a = hi - 1; continue; }   // leading/trailing gaps stay empty
                             double y0 = values[lo].V[j].Value, y1 = values[hi].V[j].Value;
                             for (int m = a; m < hi; m++) values[m].V[j] = y0 + (y1 - y0) * (m - lo) / (hi - lo);
                             a = hi;

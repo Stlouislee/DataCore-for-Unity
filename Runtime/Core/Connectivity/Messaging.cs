@@ -182,10 +182,12 @@ namespace AroAro.DataCore.Connectivity
                     {
                         var endpoint = _c.Options["endpoint"] ?? throw new ArgumentException("The message connector needs an 'endpoint'.");
                         var conn = await _c._transports.For(endpoint).ConnectAsync(endpoint, _c.Options.Properties, _stop.Token).ConfigureAwait(false);
+                        try { await conn.SubscribeAsync(_r.Dataset.Path, _stop.Token).ConfigureAwait(false); }
+                        catch { conn.Dispose(); throw; }
+                        var old = Interlocked.Exchange(ref _conn, conn);
+                        old?.Dispose();   // never two live connections
                         conn.Message += OnMessage;
-                        conn.Closed += e => { if (!_stop.IsCancellationRequested) _ = ConnectLoop(first: false); };
-                        await conn.SubscribeAsync(_r.Dataset.Path, _stop.Token).ConfigureAwait(false);
-                        _conn = conn;
+                        conn.Closed += e => { if (!_stop.IsCancellationRequested && Interlocked.CompareExchange(ref _conn, null, conn) == conn) { conn.Dispose(); _ = ConnectLoop(first: false); } };
                         Set(ConnectionState.Connected);
                         return;
                     }
@@ -201,13 +203,26 @@ namespace AroAro.DataCore.Connectivity
 
             private void OnMessage(string topic, byte[] payload)
             {
-                JsonNode n;
-                try { n = JsonNode.Parse(Encoding.UTF8.GetString(payload)); }
-                catch (FormatException) { return; }   // not data
-                var objects = n.Kind == JsonKind.Array ? n.Items : new[] { n };
-                var r = Infer.FromObjects(objects.ToList(), new FormatOptions { Schema = _schema });
-                _schema ??= r.Schema;
-                Changed?.Invoke(new ChangeBatch(r.Schema, ChangeOperation.Upsert, r.Rows));
+                // A bad message must never reach the publisher or stop delivery: it is reported and skipped.
+                try
+                {
+                    var n = JsonNode.Parse(Encoding.UTF8.GetString(payload));
+                    var objects = n.Kind == JsonKind.Array ? n.Items : new[] { n };
+                    var r = Infer.FromObjects(objects.ToList(), new FormatOptions { Schema = _schema });
+                    if (_schema == null)
+                    {
+                        // Undeclared feeds: JSON numbers are float64 (a later 1.5 after a 1 must still fit).
+                        var b = Schema.Builder();
+                        foreach (var f in r.Schema.Fields) b.Add(f.Type.Equals(DataType.Int64) ? new Field(f.Name, DataType.Float64) : f);
+                        _schema = b.Build();
+                        r = Infer.FromObjects(objects.ToList(), new FormatOptions { Schema = _schema });
+                    }
+                    Changed?.Invoke(new ChangeBatch(r.Schema, ChangeOperation.Upsert, r.Rows));
+                }
+                catch (Exception ex)
+                {
+                    StatusChanged?.Invoke(new ConnectionStatus(Status.State, "message skipped: " + ex.Message));
+                }
             }
 
             public void Dispose()

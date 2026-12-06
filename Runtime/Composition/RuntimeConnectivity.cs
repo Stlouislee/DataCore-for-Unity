@@ -247,6 +247,7 @@ namespace AroAro.DataCore
             private readonly IReadOnlyDictionary<string, string> _headers;
             private readonly CancellationTokenSource _stop = new CancellationTokenSource();
             private readonly HashSet<string> _topics = new HashSet<string>(StringComparer.Ordinal);
+            private Stream _stream;
 
             public Connection(string url, IReadOnlyDictionary<string, string> headers) { _url = url; _headers = headers; }
             public event Action<string, byte[]> Message;
@@ -267,8 +268,15 @@ namespace AroAro.DataCore
                         resp.EnsureSuccessStatusCode();
                         using (var s = await resp.Content.ReadAsStreamAsync().ConfigureAwait(false))
                         using (var reader = new StreamReader(s, Encoding.UTF8))
+                        {
+                            _stream = s;   // disposing it ends a blocked read (Dispose)
                             foreach (var (ev, data) in Parse(reader))
-                                if (_topics.Contains("*") || _topics.Contains(ev)) Message?.Invoke(ev, Encoding.UTF8.GetBytes(data));
+                            {
+                                bool wanted;
+                                lock (_topics) wanted = _topics.Contains("*") || _topics.Contains(ev);
+                                if (wanted) Message?.Invoke(ev, Encoding.UTF8.GetBytes(data));
+                            }
+                        }
                     }
                     if (!_stop.IsCancellationRequested) Closed?.Invoke(null);
                 }
@@ -278,7 +286,11 @@ namespace AroAro.DataCore
 
             public Task SubscribeAsync(string topic, CancellationToken ct) { lock (_topics) _topics.Add(topic); return Task.CompletedTask; }
             public Task SendAsync(string topic, byte[] payload, CancellationToken ct) => throw new NotSupportedException("SSE is one-way.");
-            public void Dispose() => _stop.Cancel();
+            public void Dispose()
+            {
+                _stop.Cancel();
+                try { _stream?.Dispose(); } catch (Exception) { }
+            }
         }
     }
 }

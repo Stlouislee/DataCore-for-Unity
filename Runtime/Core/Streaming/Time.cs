@@ -36,7 +36,7 @@ namespace AroAro.DataCore.Streaming
         public bool Contains(DateTimeOffset t, DateTimeOffset now)
         {
             var (f, to) = Resolve(now);
-            return (!f.HasValue || t >= f.Value) && (!to.HasValue || t < to.Value || (IsRelative && t <= to.Value));
+            return (!f.HasValue || t >= f.Value) && (!to.HasValue || t < to.Value);   // [from, to) for both kinds
         }
 
         /// <summary><c>last PT1H</c>, <c>2024-01-01T00:00:00Z/2024-01-02T00:00:00Z</c>, <c>2024-01-01T00:00:00Z/</c>.</summary>
@@ -97,9 +97,11 @@ namespace AroAro.DataCore.Streaming
                 if (a[0] == null || a[1] == null) return null;
                 long size = (long)(TypeRules.ToDouble(a[1]) * TimeSpan.TicksPerSecond);
                 if (size <= 0) throw new QueryExecutionException("time_bucket needs a positive size.");
-                var t = (DateTimeOffset)a[0];
-                long ticks = t.UtcTicks - (t.UtcTicks % size);
-                return new DateTimeOffset(ticks, TimeSpan.Zero);
+                // Buckets are aligned to the Unix epoch (like most time-series systems).
+                long epoch = new DateTimeOffset(1970, 1, 1, 0, 0, 0, TimeSpan.Zero).UtcTicks;
+                long rel = ((DateTimeOffset)a[0]).UtcTicks - epoch;
+                long start = rel - ((rel % size) + size) % size;
+                return new DateTimeOffset(epoch + start, TimeSpan.Zero);
             }
         }
     }

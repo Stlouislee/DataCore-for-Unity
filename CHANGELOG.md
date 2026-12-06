@@ -35,6 +35,26 @@
   `workspace.SaveAsync()`; the example runs as written. Workspaces read their base's reference sources.
 - **Unity**: `DataSourceComponent`, `DataStreamComponent`.
 
+### Review fixes (PR #175)
+- Remote execution never ships plans that depend on local state (parameters, list parameters,
+  selections, subqueries); they run locally instead.
+- Gateway: `limit` means rows still wanted on both sides; limit 0 and bad tokens are handled (400s,
+  no endless paging). HTTP paging stops on repeated tokens and after `max_pages`.
+- Incremental cursors take the field's real maximum (numbers as numbers); SQL incremental reads are
+  not split into pages (no rows lost between equal cursor values); the cursor is bound with the field's
+  type; paged SQL reads have a stable order; string range filters are not pushed down (collation);
+  SQL writes accept appends only.
+- Cached references keep the cache as offline fallback after a refresh request.
+- Messages: a bad message is skipped and reported, never thrown at the publisher; undeclared
+  numbers are float64; reconnects never leave two live connections. SSE connections close on dispose.
+- Streams: keyed state follows the latest event time (late events do not roll it back; counted as
+  `Superseded`); a bad event is counted `Invalid` while the rest of its batch is stored; text event
+  times are parsed, never replaced by now; batches are applied one at a time, in order; waiting
+  producers are not counted twice as rejected.
+- `resample` linear fill handles leading gaps; `time_bucket` aligns to the Unix epoch; time ranges are
+  `[from, to)` for absolute and relative ranges; xlsx cells without references are read in order;
+  CSV columns with leading zeros stay text. `DataSourceComponent` cleans up if disabled while connecting.
+
 ## 0.12.0 (P5 — workspaces, projects, versions, lineage)
 
 ### New Features

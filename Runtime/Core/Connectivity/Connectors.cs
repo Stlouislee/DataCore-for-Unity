@@ -135,8 +135,12 @@ namespace AroAro.DataCore.Connectivity
             var all = new List<JsonNode>();
             string token = request.PageToken;
             string url = null;
+            int maxPages = int.TryParse(Options["max_pages"], out var mp) ? mp : 10_000;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
             for (int page = 0; ; page++)
             {
+                if (page >= maxPages) throw new ConnectorException(Options["url"], null, $"more than {maxPages} pages; stopping (set 'max_pages').");
+                if (token != null && !seen.Add(token)) throw new ConnectorException(Options["url"], null, $"the server returned the same page token '{token}' twice; stopping.");
                 url = PageUrl(request, paging, pageSize, token);
                 var body = await GetJson(url, ct).ConfigureAwait(false);
                 var items = (body.Kind == JsonKind.Array ? body : body["rows"] ?? body["data"] ?? body["items"] ?? body["results"])?.Items
@@ -151,7 +155,9 @@ namespace AroAro.DataCore.Connectivity
             if (Options["cursor_field"] is string cf && result.Schema.Contains(cf))
             {
                 int i = result.Schema.IndexOf(cf);
-                cursor = result.Rows.Select(r => r[i]).Where(v => v != null).Select(DataValues.ToCanonicalString).DefaultIfEmpty(request.Since).OrderBy(x => x, StringComparer.Ordinal).LastOrDefault();
+                // The largest value by the field's own ordering (numbers as numbers, not text).
+                var max = result.Rows.Select(r => r[i]).Where(v => v != null).OrderBy(v => v, Comparer<object>.Create(DataValues.Compare)).LastOrDefault();
+                cursor = max == null ? request.Since : DataValues.ToCanonicalString(max);
             }
             return new DataResult(result.Schema, result.Rows, request.PageToken != null ? token : null, cursor ?? request.Since);
         }
@@ -376,17 +382,24 @@ namespace AroAro.DataCore.Connectivity
                 {
                     var a = string.IsNullOrWhiteSpace(body) ? JsonNode.Object() : JsonNode.Parse(body);
                     long offset = a.Has("page_token") ? long.Parse(a.GetString("page_token"), CultureInfo.InvariantCulture) : 0;
+                    if (offset < 0) throw new ArgumentException("page_token must not be negative.");
+                    // 'limit' is the number of rows still wanted from this position (the client sends what it still needs).
+                    long? limit = a.Has("limit") ? a.GetInt64("limit") : (long?)null;
+                    if (limit < 0) throw new ArgumentException("limit must not be negative.");
                     var q = Plan.Query.From(parts[1]);
                     if (a.Has("filter")) q = q.Where(ScalarExpr.FromJson(a["filter"]));
-                    long take = Math.Min(a.Has("limit") ? a.GetInt64("limit") - offset : long.MaxValue, PageSize);
-                    var r = _context.Queries.Execute(new LimitNode(q.Plan, take == long.MaxValue ? (long?)null : take + 1, offset));
-                    var rows = r.Rows.Take((int)take).ToList();
-                    var reply = Result(r.Schema, rows);
-                    if (r.Count > take) reply.Set("next_page_token", (offset + take).ToString(CultureInfo.InvariantCulture));
+                    long take = Math.Min(limit ?? long.MaxValue, PageSize);
+                    var r = take == 0 ? null : _context.Queries.Execute(new LimitNode(q.Plan, take + 1, offset));
+                    var schema = r?.Schema ?? _context.Queries.Validate(q.Plan);
+                    var rows = r == null ? new List<object[]>() : r.Rows.Take((int)take).ToList();
+                    var reply = Result(schema, rows);
+                    bool more = r != null && r.Count > take && (!limit.HasValue || take < limit.Value);
+                    if (more) reply.Set("next_page_token", (offset + take).ToString(CultureInfo.InvariantCulture));
                     return (200, reply.ToJson());
                 }
                 if (method == "POST" && parts.Length == 1 && parts[0] == "query")
                 {
+                    if (string.IsNullOrWhiteSpace(body)) throw new FormatException("A 'plan' is required.");
                     var r = _context.Queries.Execute(PlanNode.FromJson(JsonNode.Parse(body).Required("plan")));
                     return (200, Result(r.Schema, r.Rows).ToJson());
                 }
@@ -395,6 +408,8 @@ namespace AroAro.DataCore.Connectivity
             catch (ResourceNotFoundException ex) { return (404, Error("not_found", ex.Message)); }
             catch (QueryValidationException ex) { return (400, Error("invalid_query", ex.Message)); }
             catch (FormatException ex) { return (400, Error("invalid_request", ex.Message)); }
+            catch (ArgumentException ex) { return (400, Error("invalid_request", ex.Message)); }
+            catch (KeyNotFoundException ex) { return (400, Error("invalid_request", ex.Message)); }
             catch (DataCoreException ex) { return (400, Error(ex.Code, ex.Message)); }
         }
 
@@ -537,6 +552,8 @@ namespace AroAro.DataCore.Connectivity
                     }
                     // Only column-vs-literal comparisons (and AND/OR of translatable parts): no type coercion surprises.
                     if (op != "AND" && op != "OR" && !(b.Left is ColumnExpr && b.Right is LiteralExpr || b.Left is LiteralExpr && b.Right is ColumnExpr)) return null;
+                    // String ordering follows the database collation, not DataCore's ordinal order: only equality is pushed.
+                    if ((op == "<" || op == "<=" || op == ">" || op == ">=") && (b.Left is LiteralExpr ll && ll.Value is string || b.Right is LiteralExpr rl && rl.Value is string)) return null;
                     var l2 = Translate(b.Left, args);
                     var r2 = Translate(b.Right, args);
                     return l2 == null || r2 == null ? null : $"({l2} {op} {r2})";
@@ -556,17 +573,26 @@ namespace AroAro.DataCore.Connectivity
                 string where = request.Filter != null ? Translate(request.Filter, args) : null;
                 var clauses = new List<string>();
                 if (where != null) clauses.Add(where);
-                if (request.Since != null && Options["cursor_field"] is string cf) clauses.Add($"{_dialect.Quote(cf)} > {_dialect.ParameterPrefix}p{args.Count}");
-                if (request.Since != null && Options["cursor_field"] != null) args.Add(request.Since);
+                if (request.Since != null && Options["cursor_field"] is string cf)
+                {
+                    clauses.Add($"{_dialect.Quote(cf)} > {_dialect.ParameterPrefix}p{args.Count}");
+                    // Bind the cursor with the field's type (a text cursor against a number column fails on strict databases).
+                    var cfType = GetSchemaAsync(request.Dataset, ct).Result is Schema ss && ss.Contains(cf) ? ss[cf].Type : DataType.String;
+                    var typed = DataValues.Cast(request.Since, cfType);
+                    args.Add(typed is DateTimeOffset dto0 ? (object)dto0.UtcDateTime : typed);
+                }
+                bool incremental = request.Since != null;
                 long offset = request.PageToken != null ? long.Parse(request.PageToken, CultureInfo.InvariantCulture) : 0;
                 int pageSize = int.TryParse(Options["page_size"], out var ps) ? ps : int.MaxValue;
-                long take = Math.Min(request.Limit ?? long.MaxValue, request.PageToken != null || Options["page_size"] != null ? pageSize : long.MaxValue);
+                // Incremental reads take everything after the cursor: a page boundary inside equal cursor values would lose rows.
+                long take = Math.Min(request.Limit ?? long.MaxValue, !incremental && (request.PageToken != null || Options["page_size"] != null) ? pageSize : long.MaxValue);
                 string cols = request.Fields == null ? "*" : string.Join(", ", request.Fields.Select(_dialect.Quote));
                 string sql = $"SELECT {cols} FROM {_dialect.Quote(request.Dataset.Path)}" + (clauses.Count > 0 ? " WHERE " + string.Join(" AND ", clauses) : "");
                 if (Options["cursor_field"] is string order) sql += $" ORDER BY {_dialect.Quote(order)}";
+                else if (take != long.MaxValue || offset > 0) sql += " ORDER BY 1";   // paging needs a stable order
                 if (take != long.MaxValue || offset > 0)
                     sql += _dialect.LimitStyle == "top"
-                        ? (Options["cursor_field"] == null ? " ORDER BY (SELECT NULL)" : "") + $" OFFSET {offset} ROWS" + (take != long.MaxValue ? $" FETCH NEXT {take + 1} ROWS ONLY" : "")
+                        ? $" OFFSET {offset} ROWS" + (take != long.MaxValue ? $" FETCH NEXT {take + 1} ROWS ONLY" : "")
                         : (take != long.MaxValue ? $" LIMIT {take + 1}" : " LIMIT -1") + (offset > 0 ? $" OFFSET {offset}" : "");
                 cmd.CommandText = sql;
                 for (int i = 0; i < args.Count; i++)
@@ -598,7 +624,7 @@ namespace AroAro.DataCore.Connectivity
                     var last = rows.Select(x => x[ci]).Where(x => x != null).LastOrDefault();
                     if (last != null) cursor = DataValues.ToCanonicalString(last);
                 }
-                return Task.FromResult(new DataResult(schema, rows, request.PageToken != null || Options["page_size"] != null ? next : null, cursor, filterApplied: where != null || request.Filter == null));
+                return Task.FromResult(new DataResult(schema, rows, !incremental && (request.PageToken != null || Options["page_size"] != null) ? next : null, cursor, filterApplied: where != null || request.Filter == null));
             }
         }
 
@@ -606,8 +632,8 @@ namespace AroAro.DataCore.Connectivity
 
         public override Task<WriteResult> WriteAsync(WriteRequest request, CancellationToken ct)
         {
-            if (request.Operation != ChangeOperation.Append && request.Operation != ChangeOperation.Upsert)
-                throw new CapabilityNotSupportedException("sql-write:" + request.Operation, "SQL sources accept appends.");
+            if (request.Operation != ChangeOperation.Append)
+                throw new CapabilityNotSupportedException("sql-write:" + request.Operation, "SQL sources accept appends (INSERT); updates need the database's own tools.");
             using (var c = Open())
             using (var tx = c.BeginTransaction())
             {

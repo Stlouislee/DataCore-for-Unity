@@ -54,6 +54,7 @@ namespace AroAro.DataCore.UnityIntegration
             try
             {
                 Source = await ctx.Sources.RegisterAsync(SourceName, ctx.Connectors.Create(connector), options);
+                if (!this || !isActiveAndEnabled) { ctx.Sources.Remove(SourceName); Source = null; return; }   // disabled while connecting
                 Source.Updated += _ => Reactive.DataCoreFrameLoop.Post(() => { if (this) onUpdated.Invoke(); });
                 Source.StatusChanged += s => Reactive.DataCoreFrameLoop.Post(() => { if (this) onStatus.Invoke(s.State.ToString()); });
                 onStatus.Invoke(Source.Status.State.ToString());

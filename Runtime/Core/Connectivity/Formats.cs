@@ -108,6 +108,8 @@ namespace AroAro.DataCore.Connectivity
         public static DataType TypeOf(IReadOnlyList<string> sample)
         {
             if (sample.Count == 0) return DataType.String;
+            // Leading zeros (postcodes, ids) mean text, not numbers.
+            if (sample.Any(v => v.Length > 1 && v[0] == '0' && char.IsDigit(v[1]))) return DataType.String;
             if (sample.All(v => long.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))) return DataType.Int64;
             if (sample.All(v => double.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out _))) return DataType.Float64;
             if (sample.All(v => v == "true" || v == "false" || v == "True" || v == "False" || v == "TRUE" || v == "FALSE")) return DataType.Bool;
@@ -441,9 +443,12 @@ namespace AroAro.DataCore.Connectivity
                 foreach (XmlElement row in ws.SelectNodes("//m:sheetData/m:row", ns))
                 {
                     var cells = new SortedDictionary<int, string>();
+                    int previous = -1;
                     foreach (XmlElement c in row.SelectNodes("m:c", ns))
                     {
-                        int col = Column(c.GetAttribute("r"));
+                        // 'r' is optional: without it a cell is the one after the previous cell.
+                        int col = c.HasAttribute("r") ? Column(c.GetAttribute("r")) : previous + 1;
+                        previous = col;
                         string type = c.GetAttribute("t"), v = c.SelectSingleNode("m:v", ns)?.InnerText;
                         cells[col] = type == "s" && v != null ? shared[int.Parse(v, CultureInfo.InvariantCulture)]
                             : type == "inlineStr" ? c.SelectSingleNode(".//m:t", ns)?.InnerText
