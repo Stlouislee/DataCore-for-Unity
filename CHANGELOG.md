@@ -1,3 +1,58 @@
+## 0.10.0 (P3 — reactive runtime)
+
+Views that stay up to date, parameters and selections that drive them, in
+`AroAro.DataCore.Reactive` (Core).
+
+### New Features
+- **`DataParameter`** (`context.Parameters`): typed, validated (allowed values, bounds,
+  nullability), versioned, with change history and source. Queries reference them by name or
+  by passing the parameter object (`Where("region", Equal, regionParameter)`).
+- **`DataSelection`** (`context.Selections`): point, predicate, range, graph and composite
+  (union/intersect/difference) selections over stable ids or conditions, with version, change
+  history and source; JSON save/restore. In queries: `WhereIn(field, selection)`, `FilterBy`,
+  `ExcludeBy`, `HighlightBy`, `CompareBy`, `Query.ExpandBy` (graph), `Query.DrillThrough` and
+  `Query.DrillDown`. An empty selection matches everything (cross-filter default).
+- **`EntityIdentity`** (`context.Identity`): entity mappings declared by schemas (field role
+  `entity_id` + semantic type) or registered (`Map`, with key conversion); never inferred from
+  equal values. Entity-typed selections apply through the mapping; `Resolve` finds an entity
+  across datasets.
+- **`DataView`** (`context.Views.Define/Create`): a stable, continuously updated query result.
+  Dependencies are discovered from each run (datasets, parameters, selections, upstream views);
+  changes invalidate dependents; identical definitions share one computation; views without
+  subscribers compute lazily; a new computation cancels the running one and an older result
+  never overwrites a newer one; the previous result stays available while stale. Refresh
+  policies: auto (with debounce and throttle), manual, interval, on demand, TTL; `Views.Batch()`
+  updates once after a group of commits. Views can read views; cycles are rejected —
+  feedback uses `Dataflow.Iterate`.
+- **Scheduling**: background computation where threads exist; cooperative, frame-sliced
+  computation where they do not (WebGL). `DataCoreFrameLoop` delivers main-thread updates
+  within a per-frame budget (default 2 ms); the Unity integration pumps it every frame.
+- **Cache**: results count against `Views.MemoryBudgetBytes`; unsubscribed results are released
+  least-recently-used first and recomputed on demand.
+- **`DataDiagnostics`** (`context.Diagnostics`): query counters, view states, cache size and a
+  bounded log of structured events.
+- `table.Query()` returns a query bound to its context (`await query.ExecuteAsync()`); the
+  `extend` and `alias` plan nodes; untyped `NULL`.
+
+### Review fixes (PR #172)
+- Every reactive input now carries a global, never-reused stamp (`DataStamp`): datasets,
+  parameters, selections, entity mappings and view results. Views record the stamp of what they
+  actually read (a view read as a source is captured together with its stamp), so a removed and
+  re-created parameter or view of the same name, or an upstream change during a computation,
+  always invalidates. `ViewUpdate.InputVersions` holds these stamps; `ViewUpdate.Sequence` orders updates.
+- Invalidation flows down view chains: a subscribed view over an unsubscribed view sees data changes.
+- View cycles are rejected when a view is defined (`A → B → A`), not only when they recompute on one thread.
+- A view whose computation failed recomputes on any later change (its inputs are unknown).
+- `MinInterval` is a trailing throttle (no starvation, no blocked thread, honoured cooperatively too).
+- Shared computations are keyed by query options as well; `Define` and `Constrain` are atomic.
+- Disposed views never compute or deliver again (debounce, batch end, `Refresh`, queued main-thread callbacks).
+- Interval views without subscribers stay lazy; subscribed auto views with a TTL recompute when it expires.
+- `Subscribe(Action<QueryResult>)` delivers every new result once, also one that is stale on arrival.
+- Selections: empty operands are the identity of intersection (an unbrushed chart no longer clears
+  every other chart); graph selections keep node and edge ids apart and `ExpandBy` starts only from
+  nodes; entity-typed selections work on aliased scans; mapping changes invalidate views; parameter
+  and selection names may not collide.
+
 ## 0.9.0 (P2 — portable queries)
 
 A serializable query IR with a planner, a managed reference engine and pushdown, in

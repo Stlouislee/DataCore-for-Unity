@@ -130,6 +130,7 @@ namespace AroAro.DataCore.Plan
                     return new CaseExpr(n.Required("when").Items.Select(w => (FromJson(w.Required("if")), FromJson(w.Required("then")))).ToArray(),
                         n.Has("else") ? FromJson(n["else"]) : null);
                 case "cast": return new CastExpr(FromJson(n.Required("operand")), DataType.FromJson(n.Required("type")));
+                case "selection": return new SelectionExpr(n.Required("name").AsString(), n.GetString("field"), n.GetBoolean("empty_matches", true));
                 default: throw new FormatException($"Unknown expression kind '{n["expr"].AsString()}'.");
             }
         }
@@ -418,5 +419,33 @@ namespace AroAro.DataCore.Plan
         public override IEnumerable<ScalarExpr> Children => new[] { Operand };
         public override ScalarExpr WithChildren(IReadOnlyList<ScalarExpr> c) => new CastExpr(c[0], Type);
         public override JsonNode ToJson() => JsonNode.Object().Set("expr", "cast").Set("operand", Operand.ToJson()).Set("type", Type.ToJson());
+    }
+
+    /// <summary>
+    /// True for rows in a context selection (SPEC §9.2 cross-filtering). <see cref="Field"/> names
+    /// the row's identifying field for id-based selections; when omitted, an entity-typed selection
+    /// uses the identity mapping of the scanned dataset. An empty selection matches every row
+    /// (<see cref="EmptyMatches"/> = true, the usual cross-filter behaviour) or none.
+    /// </summary>
+    public sealed class SelectionExpr : ScalarExpr
+    {
+        public SelectionExpr(string selection, string field = null, bool emptyMatches = true)
+        {
+            Selection = string.IsNullOrEmpty(selection) ? throw new ArgumentException("A selection reference needs a name.", nameof(selection)) : selection;
+            Field = field;
+            EmptyMatches = emptyMatches;
+        }
+
+        public string Selection { get; }
+        public string Field { get; }
+        public bool EmptyMatches { get; }
+        public override string Kind => "selection";
+
+        public override JsonNode ToJson()
+        {
+            var o = JsonNode.Object().Set("expr", "selection").Set("name", Selection).SetIf("field", Field);
+            if (!EmptyMatches) o.Set("empty_matches", false);
+            return o;
+        }
     }
 }

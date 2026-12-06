@@ -53,6 +53,7 @@ namespace AroAro.DataCore.Plan
             if (!(ds is DataGraph g)) throw new QueryValidationException($"'{name}' is not a graph.", path);
             env.DatasetsRead.Add(name);
             env.VersionsRead[name] = g.Version;
+            env.Stamps["dataset:" + name] = g.Stamp;
             return g;
         }
 
@@ -60,10 +61,12 @@ namespace AroAro.DataCore.Plan
         private static List<string> Ids(ScalarExpr e, QueryEnvironment env, ExprCompiler exprs, string path)
         {
             object v;
-            if (e is ParameterExpr p && env.Parameters.TryGet(p.Name, out var raw, out _, out var has))
+            if (e is ParameterExpr p)
             {
-                if (!has && env.ValidateOnly) return new List<string>();
-                v = raw;
+                // A list parameter, a context parameter or a selection's ids.
+                if (env.ValidateOnly && !env.Parameters.TryGet(p.Name, out _, out _, out _) && !env.Context.Parameters.TryGet(p.Name, out _) && !env.Context.Selections.TryGet(p.Name, out _))
+                    return new List<string>();
+                v = env.Parameter(p.Name, path, list: true).Value;
             }
             else v = exprs.Compile(e, new Scope(Array.Empty<QueryField>()), path).Eval(null);
             if (v == null) return new List<string>();

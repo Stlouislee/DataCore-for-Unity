@@ -45,6 +45,9 @@ namespace AroAro.DataCore.Model
         /// <summary>Committed version. Starts at 0 when created and increases by one per commit that changes it.</summary>
         public long Version { get; internal set; }
 
+        /// <summary>Global stamp of the last committed change (see <see cref="DataStamp"/>).</summary>
+        public long Stamp { get; internal set; } = DataStamp.Next();
+
         public string Description { get; internal set; }
 
         /// <summary>Free-form metadata, persisted with the dataset.</summary>

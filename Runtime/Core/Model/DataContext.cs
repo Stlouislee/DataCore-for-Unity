@@ -48,6 +48,10 @@ namespace AroAro.DataCore.Model
             Catalog = new DataCatalog(this);
             Extensions = new ExtensionRegistry();
             Datasets = new DatasetCollection(this);
+            Diagnostics = new AroAro.DataCore.Reactive.DataDiagnostics(this);
+            Parameters = new AroAro.DataCore.Reactive.ParameterCollection(this);
+            Selections = new AroAro.DataCore.Reactive.SelectionCollection(this);
+            Identity = new AroAro.DataCore.Reactive.EntityIdentity(this);
             _storage = options.Storage ?? new InMemoryStorageProvider();
             Extensions.Register(new ExtensionDescriptor(ExtensionPoints.Storage, _storage.Info.Name, _storage.Info.Version,
                 capabilities: _storage.Info.Capabilities.ToString().Split(new[] { ", " }, StringSplitOptions.RemoveEmptyEntries),
@@ -85,6 +89,31 @@ namespace AroAro.DataCore.Model
         public ExtensionRegistry Extensions { get; }
 
         private AroAro.DataCore.Plan.QueryEngine _queries;
+        private AroAro.DataCore.Reactive.ViewCollection _views;
+        private readonly object _lazy = new object();
+
+        /// <summary>Reactive parameters (SPEC §8).</summary>
+        public AroAro.DataCore.Reactive.ParameterCollection Parameters { get; private set; }
+
+        /// <summary>Shared selections (SPEC §9).</summary>
+        public AroAro.DataCore.Reactive.SelectionCollection Selections { get; private set; }
+
+        /// <summary>Entity identity mappings across datasets (SPEC §5.4).</summary>
+        public AroAro.DataCore.Reactive.EntityIdentity Identity { get; private set; }
+
+        /// <summary>Counters, view states and structured events (SPEC §3 Observability).</summary>
+        public AroAro.DataCore.Reactive.DataDiagnostics Diagnostics { get; private set; }
+
+        /// <summary>Continuously updated query results and their dataflow (SPEC §8).</summary>
+        public AroAro.DataCore.Reactive.ViewCollection Views
+        {
+            get
+            {
+                ThrowIfDisposed();
+                if (_views == null) lock (_lazy) _views ??= new AroAro.DataCore.Reactive.ViewCollection(this);
+                return _views;
+            }
+        }
 
         /// <summary>Compiles and runs portable query plans over this context's datasets and sources (SPEC §7).</summary>
         public AroAro.DataCore.Plan.QueryEngine Queries
@@ -317,6 +346,7 @@ namespace AroAro.DataCore.Model
                     }
                     if (newSchema != null) schemaChanged.Add(s.Dataset);
                     s.Dataset.Version = s.BaseVersion + 1;
+                    s.Dataset.Stamp = DataStamp.Next();
                     var op = s.Operations.Count == 1 ? s.Operations.First() : ChangeOperation.Mixed;
                     changeSets.Add(new DataChangeSet(s.Dataset.Id, s.Dataset.Name, s.BaseVersion, s.Dataset.Version, op, changes,
                         s.EventTime ?? now, now, s.Source, newSchema, tx.Id));
@@ -445,6 +475,7 @@ namespace AroAro.DataCore.Model
         {
             if (_disposed) return;
             _disposed = true;
+            _views?.Dispose();
             Changes.Dispose();
             lock (_commitLock)
             {

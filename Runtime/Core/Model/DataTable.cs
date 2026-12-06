@@ -39,6 +39,9 @@ namespace AroAro.DataCore.Model
             }
         }
 
+        /// <summary>A query over this table, bound to its context (SPEC §4: <c>orders.Query().Where(…)</c>).</summary>
+        public AroAro.DataCore.Plan.Query Query() => AroAro.DataCore.Plan.Query.From(Name).Bind(Context);
+
         // ── Reads ──────────────────────────────────────────────────
 
         /// <summary>Record with the given key (primary-key values in key order), or <c>null</c>.</summary>
