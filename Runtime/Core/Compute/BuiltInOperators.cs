@@ -19,6 +19,7 @@ namespace AroAro.DataCore.Compute
             new Deduplicate(), new FillMissing(), new Normalize(), new OneHot(), new CleanText(),
             new Describe(), new Correlation(), new LinearRegression(), new TTest(),
             new PageRank(), new DegreeCentrality(), new Betweenness(), new ConnectedComponents(), new LabelPropagation(), new SingleSourceDistances(),
+            new SirSimulation(),
         };
 
         internal static PortDescriptor TableIn(string name = "input") => new PortDescriptor(name, PortKind.Table, "Input table");
