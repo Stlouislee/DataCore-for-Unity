@@ -318,7 +318,12 @@ namespace AroAro.DataCore.Model
         public SchemaBuilder Add(string name, DataType type, bool nullable = true) => Add(new Field(name, type, nullable));
 
         /// <summary>Adds a non-null field and makes it the (single) primary key.</summary>
-        public SchemaBuilder Key(string name, DataType type) { Add(new Field(name, type, nullable: false).WithRole(FieldRoles.PrimaryKey)); return PrimaryKey(name); }
+        /// <summary>Adds a key field; calling it again adds another part (a composite key, in call order).</summary>
+        public SchemaBuilder Key(string name, DataType type)
+        {
+            Add(new Field(name, type, nullable: false).WithRole(FieldRoles.PrimaryKey));
+            return PrimaryKey((_primaryKey ?? Array.Empty<string>()).Concat(new[] { name }).ToArray());
+        }
 
         public SchemaBuilder Replace(Field field)
         {

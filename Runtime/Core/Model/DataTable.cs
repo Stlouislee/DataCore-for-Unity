@@ -203,6 +203,20 @@ namespace AroAro.DataCore.Model
             return removed;
         }
 
+        /// <summary>Removes the record with the key, tagging the change (e.g. its source). Returns false if there was none.</summary>
+        internal bool DeleteWith(object[] key, WriteOptions options)
+        {
+            bool removed = false;
+            Context.Write(this, ChangeOperation.Delete, options, scope =>
+            {
+                removed = false;
+                var view = scope.View(RowsCollection);
+                var k = RecordFactory.NormalizeKey(view.Schema, key, Context.Types);
+                if (view.TryGet(k, out _)) { view.Delete(k); removed = true; }
+            });
+            return removed;
+        }
+
         /// <summary>Removes every record matching <paramref name="predicate"/>; returns how many.</summary>
         public int DeleteWhere(Func<DataRecord, bool> predicate, WriteOptions options = null)
         {

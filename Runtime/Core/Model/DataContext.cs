@@ -229,6 +229,14 @@ namespace AroAro.DataCore.Model
             get { ThrowIfDisposed(); if (_validation == null) lock (_lazy) _validation ??= new AroAro.DataCore.Quality.ValidationService(this); return _validation; }
         }
 
+        private AroAro.DataCore.Sync.DataSync _sync;
+
+        /// <summary>Cross-device synchronization through <see cref="AroAro.DataCore.Sync.ISyncProvider"/>s (SPEC §12.3).</summary>
+        public AroAro.DataCore.Sync.DataSync Sync
+        {
+            get { ThrowIfDisposed(); if (_sync == null) lock (_lazy) _sync ??= new AroAro.DataCore.Sync.DataSync(this); return _sync; }
+        }
+
         private AroAro.DataCore.Security.DataSecurity _security;
 
         /// <summary>Principals, policies, sensitive-field masking and the audit log (SPEC §19).</summary>
@@ -633,6 +641,7 @@ namespace AroAro.DataCore.Model
         public void Dispose()
         {
             if (_disposed) return;
+            _sync?.Dispose();
             _sources?.Dispose();
             _streams?.Dispose();
             _sessions?.EndAll();
