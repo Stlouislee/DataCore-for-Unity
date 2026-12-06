@@ -852,9 +852,8 @@ namespace AroAro.DataCore.Plan
 
         private protected override IEnumerable<object[]> Produce(QueryEnvironment env)
         {
-            // Inputs are materialized for generators; most take none.
-            var inputs = Children.Count == 0 ? (IReadOnlyList<object[]>)Array.Empty<object[]>() : Children[0].Run(env).ToList();
-            return _produce(env, inputs);
+            // Generators that take inputs run them themselves (compute nodes); children are listed for EXPLAIN.
+            return _produce(env, Array.Empty<object[]>());
         }
     }
 }

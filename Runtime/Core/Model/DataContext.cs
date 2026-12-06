@@ -101,6 +101,21 @@ namespace AroAro.DataCore.Model
         /// <summary>Entity identity mappings across datasets (SPEC §5.4).</summary>
         public AroAro.DataCore.Reactive.EntityIdentity Identity { get; private set; }
 
+        private AroAro.DataCore.Compute.OperatorRegistry _operators;
+        private AroAro.DataCore.Compute.JobManager _jobs;
+
+        /// <summary>Registered data operators (SPEC §7.3).</summary>
+        public AroAro.DataCore.Compute.OperatorRegistry Operators
+        {
+            get { ThrowIfDisposed(); if (_operators == null) lock (_lazy) _operators ??= new AroAro.DataCore.Compute.OperatorRegistry(this); return _operators; }
+        }
+
+        /// <summary>Operator runs (SPEC §4 DataJob).</summary>
+        public AroAro.DataCore.Compute.JobManager Jobs
+        {
+            get { ThrowIfDisposed(); if (_jobs == null) lock (_lazy) _jobs ??= new AroAro.DataCore.Compute.JobManager(this); return _jobs; }
+        }
+
         /// <summary>Counters, view states and structured events (SPEC §3 Observability).</summary>
         public AroAro.DataCore.Reactive.DataDiagnostics Diagnostics { get; private set; }
 

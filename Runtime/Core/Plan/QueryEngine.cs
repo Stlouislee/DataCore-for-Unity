@@ -283,6 +283,7 @@ namespace AroAro.DataCore.Plan
                 case ShortestPathNode sp: return GraphOperators.ShortestPath(sp, env, exprs, path);
                 case PatternMatchNode m: return GraphOperators.Match(m, env, exprs, path);
                 case ExtensionOperatorNode x: return Extension(x, env, path);
+                case ComputeNode cn: return ComputeOperator(cn, env, path);
                 default: throw new CapabilityNotSupportedException("plan-operator:" + plan.Operator, "no engine can run it.");
             }
         }
@@ -649,6 +650,55 @@ namespace AroAro.DataCore.Plan
             fields.Add(new QueryField(u.NameField, DataType.String));
             fields.Add(new QueryField(u.ValueField, t));
             return new UnpivotOp(input, fields, keep, cols, cols.Select(c => input.Fields[c].BaseName).ToArray(), t);
+        }
+
+        private PhysicalNode ComputeOperator(ComputeNode n, QueryEnvironment env, string path)
+        {
+            if (!_context.Operators.TryGet(n.Name, out var op)) throw new QueryValidationException($"Unknown operator '{n.Name}'.", path);
+            var d = op.Descriptor;
+            var parameters = Compute.OperatorRegistry.BindParameters(d, n.ParametersJson.Members.ToDictionary(m => m.Key, m => (object)ParamValue(m.Value)));
+            string port = n.Output ?? d.Outputs.FirstOrDefault(o => o.Kind == Compute.PortKind.Table)?.Name
+                ?? throw new QueryValidationException($"Operator '{n.Name}' has no table output.", path);
+            var inputs = new Dictionary<string, (Compute.PortDescriptor Port, PhysicalNode Table, DataGraph Graph)>(StringComparer.Ordinal);
+            foreach (var p in d.Inputs)
+            {
+                if (!n.InputPorts.TryGetValue(p.Name, out var plan)) { if (p.Optional) continue; throw new QueryValidationException($"Operator '{n.Name}' needs input '{p.Name}'.", path); }
+                if (p.Kind == Compute.PortKind.Graph)
+                {
+                    if (!(plan is ScanNode gs) || !_context.Datasets.TryGet(gs.Dataset, out var ds) || !(ds is DataGraph g))
+                        throw new QueryValidationException($"Input '{p.Name}' must be a graph dataset.", path);
+                    env.DatasetsRead.Add(g.Name);
+                    env.VersionsRead[g.Name] = g.Version;
+                    inputs[p.Name] = (p, null, g);
+                }
+                else inputs[p.Name] = (p, CompileNode(plan, env, path + "/" + p.Name), null);
+            }
+            var schemas = inputs.Where(i => i.Value.Table != null).ToDictionary(i => i.Key, i => ResultSchema(i.Value.Table.Fields));
+            Schema outSchema;
+            try { outSchema = op.OutputSchema(port, schemas, parameters); }
+            catch (DataCoreException ex) { throw new QueryValidationException(ex.Message, path); }
+            var fields = outSchema.Fields.Select(f => new QueryField(f.Name, f.Type, null, f)).ToList();
+            if (!op.Descriptor.Deterministic) env.NonDeterministic = true;
+            return new GeneratorOp("compute", fields, (e, _) =>
+            {
+                var values = inputs.ToDictionary(i => i.Key, i => i.Value.Graph != null
+                    ? Compute.OperatorValue.Of(Compute.GraphInput.From(i.Value.Graph))
+                    : Compute.OperatorValue.Of(new Compute.RowSet(ResultSchema(i.Value.Table.Fields), i.Value.Table.Run(e).ToList())));
+                var check = op.Validate(values, parameters);
+                if (!check.IsValid) throw new QueryExecutionException($"Operator '{n.Name}': {string.Join(" ", check.Errors)}");
+                var ctx = new Compute.OperatorContext(_context, values, parameters, new Compute.ExecutionOptions(), "managed", null);
+                var result = op.ExecuteAsync(ctx, e.Options.Cancellation).GetAwaiter().GetResult();
+                var table = result.Table(port);
+                var order = fields.Select(f => table.Schema.IndexOf(f.Name)).ToArray();
+                if (order.Any(i => i < 0)) throw new QueryExecutionException($"Operator '{n.Name}' returned fields that differ from its declared output schema.");
+                return table.Rows.Select(r => order.Select(i => r[i]).ToArray());
+            }, $"{n.Name} → {port}", "operator:" + n.Name, inputs.Values.Where(i => i.Table != null).Select(i => i.Table).ToArray());
+        }
+
+        private static object ParamValue(JsonNode v)
+        {
+            if (v.Kind == JsonKind.Array) return v.Items.Select(ParamValue).ToList().AsReadOnly();
+            return v.Kind == JsonKind.Null ? null : ((LiteralExpr)PlanNode.LiteralFromJson(v)).Value;
         }
 
         private PhysicalNode Extension(ExtensionOperatorNode x, QueryEnvironment env, string path)
