@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Mirrors Runtime/LiteDb/AroAro.DataCore.LiteDb.asmdef -->
+  <ItemGroup>
+    <Compile Include="../Runtime/LiteDb/**/*.cs" />
+    <ProjectReference Include="AroAro.DataCore.Core.csproj" />
+    <Reference Include="LiteDB"><HintPath>../Runtime/Plugins/LiteDB.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>

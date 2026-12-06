@@ -2,7 +2,10 @@
   "name": "AroAro.DataCore.Tests",
   "rootNamespace": "AroAro.DataCore.Tests",
   "references": [
-    "AroAro.DataCore"
+    "AroAro.DataCore.Core",
+    "AroAro.DataCore.LiteDb",
+    "AroAro.DataCore.Runtime",
+    "AroAro.DataCore.Unity"
   ],
   "optionalUnityReferences": [
     "TestAssemblies"

@@ -1,0 +1,24 @@
+{
+  "name": "AroAro.DataCore.Unity",
+  "rootNamespace": "AroAro.DataCore",
+  "references": [
+    "AroAro.DataCore.Core",
+    "AroAro.DataCore.LiteDb",
+    "AroAro.DataCore.Runtime"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "LiteDB.dll",
+    "Microsoft.Data.Analysis.dll",
+    "Apache.Arrow.dll",
+    "Microsoft.ML.DataView.dll",
+    "System.Collections.Immutable.dll"
+  ],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

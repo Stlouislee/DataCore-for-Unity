@@ -2,7 +2,10 @@
   "name": "AroAro.DataCore.Editor",
   "rootNamespace": "AroAro.DataCore.Editor",
   "references": [
-    "AroAro.DataCore"
+    "AroAro.DataCore.Core",
+    "AroAro.DataCore.LiteDb",
+    "AroAro.DataCore.Runtime",
+    "AroAro.DataCore.Unity"
   ],
   "includePlatforms": [
     "Editor"

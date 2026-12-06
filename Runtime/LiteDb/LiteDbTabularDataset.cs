@@ -28,7 +28,7 @@ namespace AroAro.DataCore.LiteDb
         private bool _needsCompaction;
         private int _pendingMetadataUpdates;
         private const int MetadataUpdateBatchSize = 10; // Reduced from 100 to minimize crash-time data loss (fix #77)
-        private System.Threading.Timer _idleFlushTimer;
+        private AroAro.DataCore.Platform.IDataTimer _idleFlushTimer;
         private const int IdleFlushDelayMs = 2000; // Auto-flush after 2 seconds of inactivity
 
         internal LiteDbTabularDataset(LiteDatabase database, TabularMetadata metadata)
@@ -38,7 +38,7 @@ namespace AroAro.DataCore.LiteDb
             _collectionName = $"tabular_{metadata.Id}";
             _rows = _database.GetCollection<TabularRow>(_collectionName);
             _rows.EnsureIndex(r => r.RowIndex, true);
-            _idleFlushTimer = new System.Threading.Timer(_ => FlushMetadata(), null, Timeout.Infinite, Timeout.Infinite);
+            _idleFlushTimer = AroAro.DataCore.Platform.DataCoreScheduler.CreateTimer(FlushMetadata);
             RegisterLifecycleCallbacks();
         }
 
@@ -328,7 +328,7 @@ namespace AroAro.DataCore.LiteDb
                 // A failed checkpoint is not a failed write: the data is committed either way, and
                 // the log will be folded in on the next attempt or on open. Worth knowing about,
                 // never worth losing the column over.
-                UnityEngine.Debug.LogWarning(
+                AroAro.DataCore.Platform.DataCoreLog.Warning(
                     $"[DataCore] Checkpoint after writing a column failed: {ex.Message}");
             }
         }
@@ -445,7 +445,7 @@ namespace AroAro.DataCore.LiteDb
                 // Declining on failure keeps the caller working: it falls back to the in-memory
                 // path and gets a correct answer more slowly, which beats an exception from an
                 // optimisation.
-                UnityEngine.Debug.LogWarning(
+                AroAro.DataCore.Platform.DataCoreLog.Warning(
                     $"[DataCore] Engine-side statistics for '{column}' failed, "
                     + $"falling back to a scan: {ex.Message}");
                 return null;
@@ -1670,7 +1670,7 @@ namespace AroAro.DataCore.LiteDb
                 dataRows.RemoveRange(
                     AroAro.DataCore.Query.DataCoreLimits.MaxImportRows, discarded);
 
-                UnityEngine.Debug.LogWarning(
+                AroAro.DataCore.Platform.DataCoreLog.Warning(
                     $"[DataCore] '{Name}' was truncated to "
                     + $"{AroAro.DataCore.Query.DataCoreLimits.MaxImportRows:N0} rows; {discarded:N0} were not "
                     + "imported. Aggregates and totals describe the imported rows only.");
@@ -1707,7 +1707,7 @@ namespace AroAro.DataCore.LiteDb
                     : vote.DescribeSuggestion(headers[col]);
                 if (note != null)
                 {
-                    UnityEngine.Debug.LogWarning($"[DataCore] {note}");
+                    AroAro.DataCore.Platform.DataCoreLog.Warning($"[DataCore] {note}");
                 }
             }
 
@@ -1978,11 +1978,11 @@ namespace AroAro.DataCore.LiteDb
             {
                 ForceUpdateMetadata();
                 _pendingMetadataUpdates = 0;
-                _idleFlushTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+                _idleFlushTimer?.Cancel();
             }
             else
             {
-                _idleFlushTimer?.Change(IdleFlushDelayMs, Timeout.Infinite);
+                _idleFlushTimer?.Schedule(IdleFlushDelayMs);
             }
         }
 
@@ -2015,31 +2015,17 @@ namespace AroAro.DataCore.LiteDb
 
         private void RegisterLifecycleCallbacks()
         {
-#if UNITY_2019_1_OR_NEWER
-            UnityEngine.Application.focusChanged += OnFocusChanged;
-            UnityEngine.Application.quitting += OnApplicationQuitting;
-#endif
+            AroAro.DataCore.Platform.DataCoreHost.Suspending += OnHostSuspending;
+            AroAro.DataCore.Platform.DataCoreHost.Quitting += OnHostSuspending;
         }
 
         private void UnregisterLifecycleCallbacks()
         {
-#if UNITY_2019_1_OR_NEWER
-            UnityEngine.Application.focusChanged -= OnFocusChanged;
-            UnityEngine.Application.quitting -= OnApplicationQuitting;
-#endif
+            AroAro.DataCore.Platform.DataCoreHost.Suspending -= OnHostSuspending;
+            AroAro.DataCore.Platform.DataCoreHost.Quitting -= OnHostSuspending;
         }
 
-#if UNITY_2019_1_OR_NEWER
-        private void OnFocusChanged(bool hasFocus)
-        {
-            if (!hasFocus) FlushMetadata();
-        }
-
-        private void OnApplicationQuitting()
-        {
-            FlushMetadata();
-        }
-#endif
+        private void OnHostSuspending() => FlushMetadata();
 
         private List<string> ParseCsvLine(string line, char delimiter)
         {
@@ -2100,7 +2086,7 @@ namespace AroAro.DataCore.LiteDb
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                await Task.Run(() => AddRow(values), ct).ConfigureAwait(false);
+                await AroAro.DataCore.Platform.DataCoreScheduler.Run(() => AddRow(values), ct).ConfigureAwait(false);
             }
             finally
             {
@@ -2114,7 +2100,7 @@ namespace AroAro.DataCore.LiteDb
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                return await Task.Run(() => AddRows(rows), ct).ConfigureAwait(false);
+                return await AroAro.DataCore.Platform.DataCoreScheduler.Run(() => AddRows(rows), ct).ConfigureAwait(false);
             }
             finally
             {
@@ -2128,7 +2114,7 @@ namespace AroAro.DataCore.LiteDb
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                await Task.Run(() => AddNumericColumn(name, data), ct).ConfigureAwait(false);
+                await AroAro.DataCore.Platform.DataCoreScheduler.Run(() => AddNumericColumn(name, data), ct).ConfigureAwait(false);
             }
             finally
             {
@@ -2142,7 +2128,7 @@ namespace AroAro.DataCore.LiteDb
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                await Task.Run(() => AddStringColumn(name, data), ct).ConfigureAwait(false);
+                await AroAro.DataCore.Platform.DataCoreScheduler.Run(() => AddStringColumn(name, data), ct).ConfigureAwait(false);
             }
             finally
             {
@@ -2156,7 +2142,7 @@ namespace AroAro.DataCore.LiteDb
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                return await Task.Run(() => Clear(), ct).ConfigureAwait(false);
+                return await AroAro.DataCore.Platform.DataCoreScheduler.Run(() => Clear(), ct).ConfigureAwait(false);
             }
             finally
             {
@@ -2168,7 +2154,7 @@ namespace AroAro.DataCore.LiteDb
         /// 异步执行原生 LiteDB SQL-like 命令（在后台线程运行）
         /// </summary>
         /// <remarks>
-        /// <para>⚠️ Performance note: Runs on a background thread via Task.Run to avoid blocking
+        /// <para>⚠️ Performance note: Runs on a background thread via DataCoreScheduler (thread pool; inline on WebGL) to avoid blocking
         /// the Unity main thread. Use this for complex queries on large datasets.</para>
         /// </remarks>
         public async Task<RawResult> ExecuteRawAsync(string sql, object[] args, CancellationToken ct = default)
@@ -2177,7 +2163,7 @@ namespace AroAro.DataCore.LiteDb
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                return await Task.Run(() => ExecuteRaw(sql, args), ct).ConfigureAwait(false);
+                return await AroAro.DataCore.Platform.DataCoreScheduler.Run(() => ExecuteRaw(sql, args), ct).ConfigureAwait(false);
             }
             finally
             {
@@ -2189,7 +2175,7 @@ namespace AroAro.DataCore.LiteDb
         /// 异步导出为 CSV 字符串（在后台线程运行）
         /// </summary>
         /// <remarks>
-        /// <para>⚠️ Performance note: Runs on a background thread via Task.Run to avoid blocking
+        /// <para>⚠️ Performance note: Runs on a background thread via DataCoreScheduler (thread pool; inline on WebGL) to avoid blocking
         /// the Unity main thread. Recommended for datasets with &gt;10000 rows.</para>
         /// </remarks>
         public async Task<string> ExportToCsvAsync(char delimiter = ',', bool includeHeader = true, CancellationToken ct = default)
@@ -2198,7 +2184,7 @@ namespace AroAro.DataCore.LiteDb
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                return await Task.Run(() => ExportToCsv(delimiter, includeHeader), ct).ConfigureAwait(false);
+                return await AroAro.DataCore.Platform.DataCoreScheduler.Run(() => ExportToCsv(delimiter, includeHeader), ct).ConfigureAwait(false);
             }
             finally
             {
@@ -2210,7 +2196,7 @@ namespace AroAro.DataCore.LiteDb
         /// 异步从 CSV 字符串导入数据（在后台线程运行）
         /// </summary>
         /// <remarks>
-        /// <para>⚠️ Performance note: Runs on a background thread via Task.Run to avoid blocking
+        /// <para>⚠️ Performance note: Runs on a background thread via DataCoreScheduler (thread pool; inline on WebGL) to avoid blocking
         /// the Unity main thread. Recommended for large CSV imports.</para>
         /// </remarks>
         public async Task ImportFromCsvAsync(string csvContent, bool hasHeader = true, char delimiter = ',', CancellationToken ct = default)
@@ -2219,7 +2205,7 @@ namespace AroAro.DataCore.LiteDb
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                await Task.Run(() => ImportFromCsv(csvContent, hasHeader, delimiter), ct).ConfigureAwait(false);
+                await AroAro.DataCore.Platform.DataCoreScheduler.Run(() => ImportFromCsv(csvContent, hasHeader, delimiter), ct).ConfigureAwait(false);
             }
             finally
             {

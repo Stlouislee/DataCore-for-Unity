@@ -66,3 +66,5 @@ Documentation/
 Documentation~/*
 !Documentation~/wiki/
 !Documentation~/target/
+Build~/bin/
+Build~/obj/

@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Mirrors Runtime/Core/AroAro.DataCore.Core.asmdef: no UnityEngine, no LiteDB, no DataFrame. -->
+  <ItemGroup>
+    <Compile Include="../Runtime/Core/**/*.cs" />
+  </ItemGroup>
+</Project>
