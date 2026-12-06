@@ -1,3 +1,5 @@
+> **已被取代**：本文是早期设计草稿，目标规格以 [target/SPEC.md](target/SPEC.md) 为准。
+
 # DataCore — Unity Package 设计文档
 
 **版本** 0.2 · 草稿  
