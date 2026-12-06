@@ -107,6 +107,10 @@ namespace AroAro.DataCore.Plan
                 case "match":
                     return new PatternMatchNode(n.Required("graph").AsString(), n.Required("nodes").Items.Select(PatternNode.FromJson).ToArray(),
                         n.Required("edges").Items.Select(PatternEdge.FromJson).ToArray());
+                case "compute":
+                    return new ComputeNode(n.Required("name").AsString(),
+                        n.Required("inputs").Members.ToDictionary(m => m.Key, m => m.Value.Kind == JsonKind.String ? (PlanNode)new ScanNode(m.Value.AsString()) : FromJson(m.Value)),
+                        n["parameters"] ?? JsonNode.Object(), n.GetString("output"));
                 case "operator":
                     return new ExtensionOperatorNode(n.Required("name").AsString(),
                         n.Has("inputs") ? n["inputs"].Items.Select(FromJson).ToArray() : Array.Empty<PlanNode>(), n["arguments"] ?? JsonNode.Object());
@@ -807,6 +811,45 @@ namespace AroAro.DataCore.Plan
         public override string Operator => "match";
         public override IEnumerable<ScalarExpr> Expressions => Nodes.Where(n => n.Where != null).Select(n => n.Where).Concat(Edges.Where(e => e.Where != null).Select(e => e.Where));
         public override JsonNode ToJson() => Head().Set("graph", Graph).Set("nodes", JsonNode.Array(Nodes.Select(n => n.ToJson()))).Set("edges", JsonNode.Array(Edges.Select(e => e.ToJson())));
+    }
+
+    /// <summary>
+    /// Runs a registered data operator (SPEC §7.3) inside a plan, so operators compose with
+    /// queries and views (SPEC §8 Dataflow). Table inputs are plans; a graph input is a scan of a
+    /// graph dataset. The node's rows are one table output of the operator.
+    /// </summary>
+    public sealed class ComputeNode : PlanNode
+    {
+        public ComputeNode(string name, IReadOnlyDictionary<string, PlanNode> inputs, JsonNode parameters, string output = null)
+        {
+            Name = name ?? throw new ArgumentNullException(nameof(name));
+            InputPorts = inputs ?? throw new ArgumentNullException(nameof(inputs));
+            ParametersJson = parameters ?? JsonNode.Object();
+            Output = output;
+        }
+
+        public string Name { get; }
+        public IReadOnlyDictionary<string, PlanNode> InputPorts { get; }
+        public JsonNode ParametersJson { get; }
+
+        /// <summary>Output port; <c>null</c> for the operator's first table output.</summary>
+        public string Output { get; }
+
+        public override string Operator => "compute";
+        public override IReadOnlyList<PlanNode> Inputs => InputPorts.OrderBy(k => k.Key, StringComparer.Ordinal).Select(k => k.Value).ToList();
+
+        public override PlanNode WithInputs(IReadOnlyList<PlanNode> i)
+        {
+            var keys = InputPorts.Keys.OrderBy(k => k, StringComparer.Ordinal).ToList();
+            return new ComputeNode(Name, keys.Select((k, idx) => (k, i[idx])).ToDictionary(x => x.k, x => x.Item2), ParametersJson, Output);
+        }
+
+        public override JsonNode ToJson()
+        {
+            var ins = JsonNode.Object();
+            foreach (var k in InputPorts.OrderBy(k => k.Key, StringComparer.Ordinal)) ins.Set(k.Key, k.Value.ToJson());
+            return Head().Set("name", Name).Set("inputs", ins).Set("parameters", ParametersJson).SetIf("output", Output);
+        }
     }
 
     /// <summary>A third-party query operator (SPEC §20 <c>IQueryOperator</c>), resolved by name at planning time.</summary>

@@ -21,6 +21,7 @@ namespace AroAro.DataCore.Model
         public const string Sync = "sync";
         public const string Policy = "policy";
         public const string Transport = "transport";
+        public const string SampleDataset = "sample-dataset";
     }
 
     /// <summary>

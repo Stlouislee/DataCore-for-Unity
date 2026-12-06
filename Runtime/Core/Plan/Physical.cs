@@ -78,6 +78,9 @@ namespace AroAro.DataCore.Plan
 
         /// <summary>Allow execution providers that send data off the device (SPEC §17.2).</summary>
         public bool AllowRemoteExecution { get; set; }
+
+        /// <summary>Memory budget for operators run inside the query (compute nodes), like <c>ExecutionOptions.MemoryBudgetMB</c>.</summary>
+        public long? MemoryBudgetMB { get; set; }
     }
 
     /// <summary>Everything compilation and execution need: context, parameters, functions, limits.</summary>
@@ -852,9 +855,8 @@ namespace AroAro.DataCore.Plan
 
         private protected override IEnumerable<object[]> Produce(QueryEnvironment env)
         {
-            // Inputs are materialized for generators; most take none.
-            var inputs = Children.Count == 0 ? (IReadOnlyList<object[]>)Array.Empty<object[]>() : Children[0].Run(env).ToList();
-            return _produce(env, inputs);
+            // Generators that take inputs run them themselves (compute nodes); children are listed for EXPLAIN.
+            return _produce(env, Array.Empty<object[]>());
         }
     }
 }

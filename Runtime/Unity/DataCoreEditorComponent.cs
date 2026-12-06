@@ -36,6 +36,14 @@ namespace AroAro.DataCore
         public static DataCoreEditorComponent Instance => _instances.Count > 0 ? _instances[0] : null;
 
         /// <summary>
+        /// Convenience entry to the new data model: the application-scope <see cref="AroAro.DataCore.Model.DataContext"/>
+        /// (created on first use). Scenes and components can instead own contexts with
+        /// <see cref="AroAro.DataCore.UnityIntegration.DataContextBehaviour"/> (SPEC §14.1).
+        /// </summary>
+        public static AroAro.DataCore.Model.DataContext SharedContext
+            => AroAro.DataCore.UnityIntegration.DataContextBehaviour.CreateApplicationContext().Context;
+
+        /// <summary>
         /// 按名称查找实例
         /// </summary>
         public static DataCoreEditorComponent FindByName(string name)

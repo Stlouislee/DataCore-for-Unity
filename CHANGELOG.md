@@ -1,3 +1,60 @@
+## 0.11.0 (P4 — operators, agent interface, Unity integration)
+
+### New Features
+- **Operators** (`AroAro.DataCore.Compute`, `context.Operators`): `IDataOperator` with a
+  self-describing `OperatorDescriptor` (typed input/output ports for tables, graphs and scalars,
+  parameters, cost hint, backends, platforms, determinism, side effects, incremental support),
+  `Validate`, async cancellable `ExecuteAsync` and `OutputSchema`. Third-party operators register
+  next to the built-ins and appear in the catalog and extension registry. Aliases
+  (`community-detection` → `label_propagation`, …).
+- **Built-in operators**: data processing (`deduplicate`, `fill_missing`, `normalize`, `one_hot`,
+  `clean_text`), statistics (`describe`, `correlation`, `linear_regression`, `t_test` — Welch),
+  graph analytics (`pagerank`, `degree_centrality`, `betweenness_centrality`,
+  `connected_components`, `label_propagation`, `shortest_paths`).
+- **Jobs** (`context.Jobs`): `DataJob` with status, progress, cancellation, timeout and seed;
+  backend selection by `ExecutionOptions` (`PreferredBackend`, `MemoryBudgetMB`,
+  `AllowRemoteExecution`, `AllowSideEffects`) that fails with `CapabilityNotSupportedException`
+  rather than falling back or sending data to a remote backend; `Materialize` saves an output as a dataset.
+  `context.Compute.ExecuteAsync(operatorId, input, options)` runs the SPEC §17.2 example as written.
+- **Operators in plans**: the `compute` plan node runs an operator inside a query or view, so
+  multi-input/multi-output operators compose with queries and update reactively.
+- `LegacyAlgorithmOperator` runs existing `IAlgorithm`s as operators.
+- **Agent interface** (`AroAro.DataCore.Agent`): `AgentToolbox` exposes discovery, schema,
+  profile, relationships, query validate/explain/execute, operators, jobs, mutation, parameters,
+  selections, materialize and export as tools with JSON Schemas, over the same public API as
+  application code. Mutation is off by default; errors are structured.
+- **MCP and HTTP adapters** in the separate, opt-in `AroAro.DataCore.AgentAdapters` assembly:
+  `McpServer` (JSON-RPC 2.0, stdio) and `HttpApiAdapter`/`HttpApiHost` (optional bearer token,
+  loopback by default). Apps without AI features need no LLM SDK, key or agent runtime.
+- **Unity components** (`AroAro.DataCore.UnityIntegration`): `DataContextBehaviour` (component,
+  scene or application scope; disposed with its owner), `DataViewComponent`, `DataEntityBinding`
+  (stable identity; scene ↔ selection both ways), `DataPropertyBinding` (field → transform,
+  material color/float via property blocks, visibility; linear, gradient, categorical mapping),
+  `DataParameterBinding` and `DataSelectionBinding` (UnityEvent/uGUI wiring),
+  `DataOperatorComponent`, `DataBatchExport` (NativeArray, ComputeBuffer, instancing matrices),
+  UI Toolkit data sources on Unity's own runtime binding (2023.2+). `DataCoreEditorComponent.SharedContext`
+  gives the application context.
+- `IDataBindingAdapter` (Core) with Unity adapters for Transform, Renderer and GameObject.
+- Sample datasets through the extension registry (`context.Samples`): `anscombe`, `sensor-network`.
+
+### Review fixes (PR #173)
+- Operators inside queries and views (`compute` nodes) follow the job policy: no side-effect
+  operators, backend chosen under the query's `AllowRemoteExecution` (else `CapabilityNotSupportedException`),
+  memory budget via `QueryOptions.MemoryBudgetMB`; parameters and fields are checked by `Validate`/`Explain`.
+- Agent: read-only toolboxes cannot run operators through `execute_query`/`export_result`;
+  `AllowRemoteExecution` reaches queries; `InvokeJson` never throws; `run_operator` waits at most `MaxWait`.
+- MCP: non-object params/arguments → -32602; any internal failure → -32603 (the stdio loop survives).
+- HTTP: a bearer token is generated unless anonymous access is chosen; requests with an Origin are
+  refused and posts must be JSON; requests are served concurrently.
+- Views can be operator inputs; the memory budget is checked before inputs are read (dataset and query inputs).
+- Operators: `linear_regression` standardizes features (large offsets and tiny units both work);
+  output schemas keep keys and roles; `normalize` ignores duplicate fields; `one_hot`, `correlation`,
+  `fill_missing` and `linear_regression` validate more before running; aliases of aliases resolve;
+  remote providers are recognised by `IsRemote`, not by name.
+- Unity: a binding that hides its own GameObject can show it again; shared binding views are released
+  with their last binding; views stay while others subscribe; `DataEntityBinding.Bind` re-follows;
+  `DataOperatorComponent` replaces its output only after the new table is built and reports cancellation.
+
 ## 0.10.0 (P3 — reactive runtime)
 
 Views that stay up to date, parameters and selections that drive them, in

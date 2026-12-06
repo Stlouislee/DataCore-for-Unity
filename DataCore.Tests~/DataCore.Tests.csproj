@@ -51,6 +51,7 @@
     <ProjectReference Include="../Build~/AroAro.DataCore.Core.csproj" />
     <ProjectReference Include="../Build~/AroAro.DataCore.LiteDb.csproj" />
     <ProjectReference Include="../Build~/AroAro.DataCore.Runtime.csproj" />
+    <ProjectReference Include="../Build~/AroAro.DataCore.AgentAdapters.csproj" />
   </ItemGroup>
 
 </Project>
