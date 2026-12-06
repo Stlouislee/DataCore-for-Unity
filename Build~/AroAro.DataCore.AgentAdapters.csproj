@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Mirrors Runtime/AgentAdapters/AroAro.DataCore.AgentAdapters.asmdef -->
+  <ItemGroup>
+    <Compile Include="../Runtime/AgentAdapters/**/*.cs" />
+    <ProjectReference Include="AroAro.DataCore.Core.csproj" />
+  </ItemGroup>
+</Project>
