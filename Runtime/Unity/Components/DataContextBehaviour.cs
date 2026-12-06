@@ -147,8 +147,23 @@ namespace AroAro.DataCore.UnityIntegration
 
         private DataContext _explicit;
 
-        /// <summary>The context in use, or null if none can be found.</summary>
-        public DataContext Context
+        /// <summary>
+        /// The context in use, or null if none can be found: an explicit one, else the workspace of the
+        /// nearest <see cref="DataWorkspaceComponent"/> above, else the resolved <see cref="DataContextBehaviour"/>'s.
+        /// </summary>
+        public virtual DataContext Context
+        {
+            get
+            {
+                if (_explicit != null && !_explicit.IsDisposed) return _explicit;
+                var ws = WorkspaceAbove(this);
+                if (ws != null) return ws.WorkspaceContext;
+                return BaseContext;
+            }
+        }
+
+        /// <summary>The context ignoring workspaces (explicit, configured or resolved).</summary>
+        protected DataContext BaseContext
         {
             get
             {
@@ -156,6 +171,15 @@ namespace AroAro.DataCore.UnityIntegration
                 var source = contextSource ? contextSource : DataContextBehaviour.Resolve(this);
                 return source ? source.Context : null;
             }
+        }
+
+        /// <summary>The nearest workspace component on this object or above, other than <paramref name="self"/>.</summary>
+        internal static DataWorkspaceComponent WorkspaceAbove(Component self)
+        {
+            for (var t = self.transform; t != null; t = t.parent)
+                foreach (var w in t.GetComponents<DataWorkspaceComponent>())
+                    if (w != self) return w;   // enabled or not: isolation must never fall back to the main data silently
+            return null;
         }
 
         /// <summary>Uses this context instead of looking one up (manual lifetime, tests).</summary>

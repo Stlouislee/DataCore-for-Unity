@@ -293,6 +293,12 @@ namespace AroAro.DataCore.Compute
         public IReadOnlyDictionary<string, OperatorValue> Outputs { get; }
         public IReadOnlyDictionary<string, object> Metrics { get; }
 
+        /// <summary>
+        /// Optional record-level lineage: per output port, for each output row the indexes of the
+        /// rows of the (single) table input it came from (SPEC §13.3 记录级映射).
+        /// </summary>
+        public IReadOnlyDictionary<string, IReadOnlyList<int[]>> RowLineage { get; set; }
+
         public RowSet Table(string port) => Outputs.TryGetValue(port, out var v) && v.Kind == PortKind.Table ? v.Table : throw new KeyNotFoundException($"No table output '{port}'.");
         public object Scalar(string port) => Outputs.TryGetValue(port, out var v) && v.Kind == PortKind.Scalar ? v.Scalar : throw new KeyNotFoundException($"No scalar output '{port}'.");
 
@@ -368,11 +374,16 @@ namespace AroAro.DataCore.Compute
         private readonly DataContext _context;
         private readonly Dictionary<string, IDataOperator> _ops = new Dictionary<string, IDataOperator>(StringComparer.Ordinal);
 
+        private readonly HashSet<string> _builtIn = new HashSet<string>(StringComparer.Ordinal);
+
         internal OperatorRegistry(DataContext context)
         {
             _context = context;
-            foreach (var op in BuiltInOperators.All()) Register(op);
+            foreach (var op in BuiltInOperators.All()) { Register(op); _builtIn.Add(op.Descriptor.Name); }
         }
+
+        /// <summary>Operators registered by applications (not built in).</summary>
+        public IReadOnlyList<IDataOperator> Custom { get { lock (_ops) return _ops.Values.Where(o => !_builtIn.Contains(o.Descriptor.Name)).ToList(); } }
 
         public void Register(IDataOperator op)
         {

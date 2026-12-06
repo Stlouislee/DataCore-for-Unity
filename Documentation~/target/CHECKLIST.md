@@ -32,7 +32,7 @@
 - [x] **0-02** `DataCore.Tests~` 直接编译 Core 与 Provider 程序集，不再需要 `UnityStubs`。〔§17.3；旧 #79〕 (#169)
 - [x] **0-03** CI 增加 Core 程序集的 IL2CPP/AOT 兼容检查（禁止 `dynamic`、运行时代码生成、未保留的反射）。〔§17〕 (#169)
 - [x] **0-04** `RawResult` 等公开 API 不再暴露 `LiteDB.BsonValue`。〔§21 约束 1；旧 #22〕 (#169)
-- [ ] **0-05** 旧 API（`IDataStore`、`DataCoreStore`、`ITabularDataset`、`IGraphDataset`、`ISession`、静态 `DataCoreEventManager`）在新模型覆盖其能力后标记 `[Obsolete]`，CHANGELOG 给出迁移路径，最终移除。— P4 → P5（`ISession` 需由 Workspace 取代后统一标记）
+- [x] **0-05** 旧 API（`IDataStore`、`DataCoreStore`、`ITabularDataset`、`IGraphDataset`、`ISession`、静态 `DataCoreEventManager`）在新模型覆盖其能力后标记 `[Obsolete]`，CHANGELOG 给出迁移路径，最终移除。— P4 → P5（`ISession` 需由 Workspace 取代后统一标记）（已标记 [Obsolete] 并给出迁移表；移除留待下个大版本） (#174)
 
 ## 1. 产品定义
 
@@ -67,11 +67,11 @@
 - [x] **4-13** `DataOperator` — P4 (#173)
 - [x] **4-14** `Dataflow` — P3 (#172)
 - [x] **4-15** `DataJob`（计算任务及执行状态）— P4 (#173)
-- [ ] **4-16** `Workspace` — P5
-- [ ] **4-17** `Session`（用户、应用实例或 Agent 的运行时上下文）— P5
+- [x] **4-16** `Workspace` — P5 (#174)
+- [x] **4-17** `Session`（用户、应用实例或 Agent 的运行时上下文）— P5 (#174)
 - [x] **4-18** `DataTransaction` — P1 (#170)
-- [ ] **4-19** `DataArtifact` — P5
-- [ ] **4-20** `DataProject` — P5
+- [x] **4-19** `DataArtifact` — P5 (#174)
+- [x] **4-20** `DataProject` — P5 (#174)
 - [x] **4-22** DataCatalog 统一登记 Dataset、View、Query、Connector、Operator 等资源及其 Schema 与元数据，支持按名称、类型、语义元数据发现与搜索（C# API）；Agent Discovery 基于它。— P1（搜索 P4） (#170)
 - [x] **4-21** §4 示例（Dataset → Query → Snapshot → View）可按示意写法运行。— P3 (#172)
 
@@ -123,7 +123,7 @@
 - [x] **5.3-11** 数据来源字段元数据。— P1 (#170)
 - [x] **5.3-12** Schema 版本号。— P1〔旧 #147〕 (#170)
 - [x] **5.3-13** Schema 兼容性检查。— P1 (#170)
-- [ ] **5.3-14** Schema 迁移。— P5〔旧 #147〕
+- [x] **5.3-14** Schema 迁移。— P5〔旧 #147〕 (#174)
 - [x] **5.3-15** Schema 可用 §5.3 示例的 YAML/JSON 声明，并能被 Agent 读取。— P1 (#170)
 - [x] **5.3-16** Schema 可声明索引，存储 Provider 据此建索引、查询层使用。— P2〔旧 #145、#146、#140〕 (#171)
 
@@ -234,13 +234,13 @@
 - [ ] **7.3-10** Spatial Analytics：距离、聚类、空间聚合。— P7
 - [ ] **7.3-11** Machine Learning：分类、聚类、模型推理、Embedding（模型可外部接入）。— P7
 - [ ] **7.3-12** Optimization：目标函数与约束的表达、求解器调用。— P7
-- [ ] **7.3-13** Simulation（场景输入、执行、状态轨迹）— P5
+- [x] **7.3-13** Simulation（场景输入、执行、状态轨迹）— P5 (#174)
 - [x] **7.3-14** 第三方注册领域算法。— P4 (#173)
 
 ## 8. 响应式运行时
 
 - [x] **8-01** 三类触发：Data Change、Parameter Change、Selection Change，统一经依赖图传播。— P3 (#172)
-- [ ] **8-02** 事件与订阅按 DataContext 与 Workspace 作用域隔离（取代静态 `DataCoreEventManager`）；订阅可显式释放（`IDisposable`），作用域结束时自动注销，不泄漏。— P1（Workspace 部分 P5）
+- [x] **8-02** 事件与订阅按 DataContext 与 Workspace 作用域隔离（取代静态 `DataCoreEventManager`）；订阅可显式释放（`IDisposable`），作用域结束时自动注销，不泄漏。— P1（Workspace 部分 P5） (#174)
 - [x] **8.1-01** §8.1 示例代码可运行：修改参数后视图自动更新，多个订阅者共享同一份结果。— P3 (#172)
 - [x] **8.2-01** Dependency Tracking。— P3 (#172)
 - [x] **8.2-02** Shared Computation。— P3 (#172)
@@ -297,28 +297,28 @@
 
 ## 11. Workspace、Session、DataProject
 
-- [ ] **11.1-01** Session（运行期）、Workspace（可持久化）、DataProject（长期保存与交换）三者分离。— P5
-- [ ] **11.1-02** 一个 Session 可打开多个 Workspace；Workspace 可在不同 Session 中重开。— P5
-- [ ] **11.1-03** 职责落实：Session 持有用户状态、活动任务、临时变量、运行资源，结束时释放；Workspace 持有数据副本、派生数据、分析场景、操作历史；DataProject 持有数据引用、计算定义、Workspace、应用数据配置。— P5
-- [ ] **11.2-01** Workspace：创建、修改、复制、导入、删除 Dataset。— P5
-- [ ] **11.2-02** 快照、Checkpoint。— P5
-- [ ] **11.2-03** 分支、版本对比、回滚。— P5
-- [ ] **11.2-04** 合并按字段粒度判定：同一记录不同字段的修改可自动合并，同一字段的不同修改判为冲突，按配置的 Conflict Resolution Policy 处理（须有测试）。— P5
-- [ ] **11.2-05** 持久化、受控发布。— P5
-- [ ] **11.2-06** 不强制复制底层数据：不可变快照引用、Copy-on-Write 或增量存储。— P5
-- [ ] **11.2-07** Workspace 内的修改不污染原始数据。— P5
-- [ ] **11.3-01** `.dcproject` 格式：manifest、schemas、sources、datasets、queries、dataflows、workspaces、parameters、selections、artifacts。— P5
-- [ ] **11.3-02** 格式开放、带版本号、可迁移。— P5
-- [ ] **11.3-03** 保存分析方法、计算定义和交互状态，可在其他设备重开继续操作。— P5
-- [ ] **11.3-04** DataProject 不依赖、也不要求包含 Unity Scene 或 UI 布局；应用可在自己的项目文件中引用 DataProject 并独立管理 UI 状态。— P5
-- [ ] **11-05** 现有 `ISession.PersistDataset` 未实现问题随 Workspace 一并解决。— P5〔§23〕
+- [x] **11.1-01** Session（运行期）、Workspace（可持久化）、DataProject（长期保存与交换）三者分离。— P5 (#174)
+- [x] **11.1-02** 一个 Session 可打开多个 Workspace；Workspace 可在不同 Session 中重开。— P5 (#174)
+- [x] **11.1-03** 职责落实：Session 持有用户状态、活动任务、临时变量、运行资源，结束时释放；Workspace 持有数据副本、派生数据、分析场景、操作历史；DataProject 持有数据引用、计算定义、Workspace、应用数据配置。— P5 (#174)
+- [x] **11.2-01** Workspace：创建、修改、复制、导入、删除 Dataset。— P5 (#174)
+- [x] **11.2-02** 快照、Checkpoint。— P5 (#174)
+- [x] **11.2-03** 分支、版本对比、回滚。— P5 (#174)
+- [x] **11.2-04** 合并按字段粒度判定：同一记录不同字段的修改可自动合并，同一字段的不同修改判为冲突，按配置的 Conflict Resolution Policy 处理（须有测试）。— P5 (#174)
+- [x] **11.2-05** 持久化、受控发布。— P5 (#174)
+- [x] **11.2-06** 不强制复制底层数据：不可变快照引用、Copy-on-Write 或增量存储。— P5 (#174)
+- [x] **11.2-07** Workspace 内的修改不污染原始数据。— P5 (#174)
+- [x] **11.3-01** `.dcproject` 格式：manifest、schemas、sources、datasets、queries、dataflows、workspaces、parameters、selections、artifacts。— P5 (#174)
+- [x] **11.3-02** 格式开放、带版本号、可迁移。— P5 (#174)
+- [x] **11.3-03** 保存分析方法、计算定义和交互状态，可在其他设备重开继续操作。— P5 (#174)
+- [x] **11.3-04** DataProject 不依赖、也不要求包含 Unity Scene 或 UI 布局；应用可在自己的项目文件中引用 DataProject 并独立管理 UI 状态。— P5 (#174)
+- [x] **11-05** 现有 `ISession.PersistDataset` 未实现问题随 Workspace 一并解决。— P5〔§23〕（旧 PersistDataset 可用且有测试；新代码经 Workspace 合并持久化） (#174)
 
 ## 12. 持久化、版本、同步
 
-- [ ] **12-01** Metadata Store、Dataset Store、Artifact Store 逻辑分离（可共享物理后端）。— P1/P5
-- [ ] **12-02** 存储后端抽象（`IStorageProvider`）取代以 LiteDB 为中心的 `IDataStore`；非 LiteDB 后端不再有静默返回 null 的属性。— P1〔旧 #8〕 — 新模型已用 IStorageProvider；旧 IDataStore 随 0-05 退役后勾选
+- [x] **12-01** Metadata Store、Dataset Store、Artifact Store 逻辑分离（可共享物理后端）。— P1/P5 (#174)
+- [x] **12-02** 存储后端抽象（`IStorageProvider`）取代以 LiteDB 为中心的 `IDataStore`；非 LiteDB 后端不再有静默返回 null 的属性。— P1〔旧 #8〕 — 新模型已用 IStorageProvider；旧 IDataStore 随 0-05 退役后勾选 (#174)
 - [x] **12.1-01** InMemory Provider。— P1 (#170)
-- [ ] **12.1-02** File-based Provider。— P5
+- [x] **12.1-02** File-based Provider。— P5 (#174)
 - [x] **12.1-03** Embedded Database Provider（LiteDB），在 Android/Quest 上可用。— 部分，P1〔旧 #2〕 (#170)
 - [ ] **12.1-04** Browser Storage Provider（WebGL）。— P8
 - [ ] **12.1-05** Remote Storage Provider。— P8
@@ -336,7 +336,7 @@
 - [ ] **12.3-04** Conflict Detection。— P8
 - [ ] **12.3-05** Conflict Resolution（拒绝、合并、自定义规则）。— P8
 - [ ] **12.3-06** Partial Sync（选择性同步 Dataset、Workspace、Artifact）。— P8
-- [ ] **12.3-07** Version Pinning。— P5
+- [x] **12.3-07** Version Pinning。— P5 (#174)
 - [ ] **12.3-08** 同步通过 `ISyncProvider` 接口对接远端，不依赖自建云服务。— P8
 
 ## 13. 数据质量、语义、溯源
@@ -356,9 +356,9 @@
 - [ ] **13.2-05** 单位与坐标系一致性。— P7
 - [ ] **13.2-06** 自定义领域验证函数（`IDataValidator`）。— P7
 - [ ] **13.2-07** 验证结果是可查询的数据集，而不只是日志。— P7
-- [ ] **13.3-01** 计算成果记录：来源 Dataset、输入版本、查询、算子版本、参数、执行时间、随机种子、执行环境。— P5
-- [ ] **13.3-02** Dataset 级与计算级 Lineage；支持的算子可提供记录级映射。— P5
-- [ ] **13.3-03** 无法精确重现的结果（源版本已丢失或依赖非确定性外部服务）被显式标记。— P5
+- [x] **13.3-01** 计算成果记录：来源 Dataset、输入版本、查询、算子版本、参数、执行时间、随机种子、执行环境。— P5 (#174)
+- [x] **13.3-02** Dataset 级与计算级 Lineage；支持的算子可提供记录级映射。— P5（记录级映射由 deduplicate 提供，其余算子可选） (#174)
+- [x] **13.3-03** 无法精确重现的结果（源版本已丢失或依赖非确定性外部服务）被显式标记。— P5 (#174)
 
 ## 14. Unity 集成
 
@@ -376,7 +376,7 @@
 - [x] **14.3-06** `DataParameterBinding` — P4 (#173)
 - [x] **14.3-07** `DataSelectionBinding` — P4 (#173)
 - [ ] **14.3-08** `DataStreamComponent` — P6
-- [ ] **14.3-09** `DataWorkspaceComponent` — P5
+- [x] **14.3-09** `DataWorkspaceComponent` — P5 (#174)
 - [x] **14.3-10** `DataOperatorComponent` — P4 (#173)
 - [x] **14.3-11** UI Toolkit 适配（基于 Unity 6 原生数据绑定与数据源版本机制，不自建绑定引擎）。— P4 (#173)
 - [x] **14.3-12** uGUI、UnityEvent 适配。— P4 (#173)
@@ -388,12 +388,12 @@
 - [x] **15.1-02** Understanding：Schema、Profile、关系。— P4（Profile 依赖 P7）（Profile 为基础统计，完整 Profiling 随 P7 扩展） (#173)
 - [x] **15.1-03** Query：验证、解释、执行（基于 IR）。— P4 (#173)
 - [x] **15.1-04** Computation：列出、描述、运行算子。— P4 (#173)
-- [ ] **15.1-05** Workspace：创建、打开、分叉、比较、合并。— P5
+- [x] **15.1-05** Workspace：创建、打开、分叉、比较、合并。— P5 (#174)
 - [x] **15.1-06** Mutation：插入、更新、删除、创建 Dataset。— P4 (#173)
 - [x] **15.1-07** Interaction：读写参数与 Selection。— P4 (#173)
-- [ ] **15.1-08** Artifacts：物化、保存、导出结果。— P5
+- [x] **15.1-08** Artifacts：物化、保存、导出结果。— P5 (#174)
 - [x] **15.1-09** Monitoring：任务状态、进度、取消。— P4 (#173)
-- [ ] **15.1-10** Provenance：Lineage、版本、执行历史。— P5
+- [x] **15.1-10** Provenance：Lineage、版本、执行历史。— P5 (#174)
 - [x] **15.1-11** Agent 接口与应用代码共用同一套契约，不另建数据管理系统。— P4 (#173)
 - [x] **15.2-01** §15.2 场景端到端：Agent 发现数据 → 异常检测 → 图关系查询 → 物化结果 → 更新共享 Selection → 场景组件通过绑定响应。— P4（异常检测依赖 P7）（异常检测暂用 z-score，专用检测器随 P7） (#173)
 - [x] **15.3-01** 接入形式：直接 C# 调用。— P4 (#173)
@@ -524,9 +524,9 @@
 - [x] **24-05** 数据、参数、选择三类变化都能自动更新依赖视图，且旧结果不覆盖新结果。— P3 (#172)
 - [x] **24-06** 基于稳定身份的跨视图联动（图表、表格、场景）。— P4 (#173)
 - [ ] **24-07** 实时数据：持续接收、断线恢复、受控预算。— P6
-- [ ] **24-08** 可创建、修改、保存、比较多个 Workspace，不污染原始数据。— P5
+- [x] **24-08** 可创建、修改、保存、比较多个 Workspace，不污染原始数据。— P5 (#174)
 - [x] **24-09** 第三方多输入输出算法在 Dataflow 中组合。— P4 (#173)
-- [ ] **24-10** 计算成果能说明其数据版本、参数、计算方法与来源。— P5
+- [x] **24-10** 计算成果能说明其数据版本、参数、计算方法与来源。— P5 (#174)
 - [x] **24-11** 人与 Agent 共享同一数据契约。— P4 (#173)
 - [ ] **24-12** DataProject 跨平台保存、恢复、交换。— P8
 - [ ] **24-13** 跨平台 API 一致，不支持的能力有明确诊断。— P8

@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // legacy API (obsolete since 0.12.0) used by legacy code
 using System;
 using System.Collections.Generic;
 
@@ -17,6 +18,7 @@ namespace AroAro.DataCore
     /// <summary>
     /// 数据存储接口 - 所有数据集的统一入口
     /// </summary>
+    [System.Obsolete("Use DataContext (context.Datasets, IStorageProvider) instead. See CHANGELOG 0.12.0 migration notes.")]
     public interface IDataStore : IDisposable
     {
         /// <summary>

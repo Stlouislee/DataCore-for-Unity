@@ -663,3 +663,35 @@ public sealed class LiteDbStorageContractTests : StorageContractTests
         try { File.Delete(_path); File.Delete(_path.Replace(".db", "-log.db")); } catch (IOException) { }
     }
 }
+
+/// <summary>CHECKLIST 12.1-02: the file-based provider passes the same contract.</summary>
+public sealed class FileStorageContractTests : StorageContractTests
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "dc-files-" + Guid.NewGuid().ToString("N"));
+    private readonly AroAro.DataCore.ManagedFileSystem _fs;
+
+    public FileStorageContractTests() { _fs = new AroAro.DataCore.ManagedFileSystem(_dir); }
+
+    protected override IStorageProvider NewProvider() => new FileStorageProvider(_fs, "store");
+
+    [Fact]
+    public void Files_Are_Plain_Readable_And_Old_Generations_Are_Removed()
+    {
+        var ctx = Open();
+        var t = ctx.Datasets.CreateTable("t", Schema.Builder().Key("id", DataType.Int32).Add("s", DataType.String).Build());
+        t.Insert(new Dictionary<string, object> { ["id"] = 1, ["s"] = "tab\there" });
+        t.Insert(new Dictionary<string, object> { ["id"] = 2, ["s"] = "x" });
+        Assert.Single(Directory.GetFiles(Path.Combine(_dir, "store"), "catalog.*.json"));
+        var data = Directory.GetFiles(Path.Combine(_dir, "store", "data"), "*.tsv", SearchOption.AllDirectories);
+        Assert.Single(data);                                         // earlier generation cleaned up
+        Assert.Contains("\"tab\\there\"", File.ReadAllText(data[0]));
+        ctx = Reopen(ctx);
+        Assert.Equal("tab\there", ctx.Datasets.GetTable("t").Find(1)["s"]);
+    }
+
+    public override void Dispose()
+    {
+        base.Dispose();
+        try { Directory.Delete(_dir, true); } catch (IOException) { }
+    }
+}

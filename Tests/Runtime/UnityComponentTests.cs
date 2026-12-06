@@ -139,6 +139,30 @@ namespace AroAro.DataCore.Tests
         }
 
         [UnityTest]
+        public IEnumerator Workspace_Component_Scopes_Everything_Below_It()
+        {
+            var wsGo = new GameObject("what-if");
+            _created.Add(wsGo);
+            wsGo.transform.SetParent(_host.transform);
+            var ws = wsGo.AddComponent<DataWorkspaceComponent>();
+            var view = Make<DataViewComponent>("hot-in-ws", wsGo);
+            int rows = -1;
+            view.onRowCount.AddListener(n => rows = n);
+            view.SetQuery(Query.From("machines").Where("temperature", CompareOp.Greater, 60.0));
+            yield return Until(() => rows == 1);
+            Assert.AreSame(ws.WorkspaceContext, view.Context);
+            Assert.AreNotSame(Ctx, view.Context);
+
+            ws.WorkspaceContext.Datasets.GetTable("machines").Patch("M1", R(("temperature", 75.0)));
+            yield return Until(() => rows == 2);                          // the workspace changed …
+            Assert.AreEqual(50.0, Ctx.Datasets.GetTable("machines").Find("M1")["temperature"]); // … the main data did not
+            Assert.AreEqual("machines: +0 ~1 -0", ws.CompareToBase().Summary);
+            Assert.IsTrue(ws.MergeIntoBase().Applied);
+            Assert.AreEqual(75.0, Ctx.Datasets.GetTable("machines").Find("M1")["temperature"]);
+            Assert.IsTrue(Ctx.Workspaces.TryGet("what-if", out _));
+        }
+
+        [UnityTest]
         public IEnumerator Visibility_Binding_Can_Switch_Its_Own_Object_Back_On()
         {
             var m1 = Make<DataEntityBinding>("M1-visible", _host.gameObject);

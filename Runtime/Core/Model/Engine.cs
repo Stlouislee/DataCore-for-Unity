@@ -18,6 +18,7 @@ namespace AroAro.DataCore.Model
     {
         private SortedDictionary<RowKey, DataRecord> _rows = new SortedDictionary<RowKey, DataRecord>();
         private bool _shared;
+        private bool _indexesShared;
         private long _nextGenerated;
         private Dictionary<string, Dictionary<object, RowKey>> _unique = new Dictionary<string, Dictionary<object, RowKey>>(StringComparer.Ordinal);
         private Dictionary<string, Dictionary<object, HashSet<RowKey>>> _indexes = new Dictionary<string, Dictionary<object, HashSet<RowKey>>>(StringComparer.Ordinal);
@@ -28,6 +29,27 @@ namespace AroAro.DataCore.Model
             Schema = schema;
             RebuildIndexes();
         }
+
+        private RecordCollection(string name, Schema schema, bool noIndexes) { Name = name; Schema = schema; }
+
+        /// <summary>
+        /// A copy that shares this collection's records and indexes until either side writes
+        /// (copy-on-write; SPEC §11.2 不强制复制底层数据). Caller holds the owner's commit lock.
+        /// </summary>
+        public RecordCollection Fork()
+        {
+            var f = new RecordCollection(Name, Schema, noIndexes: true)
+            {
+                _rows = _rows, _unique = _unique, _indexes = _indexes,
+                _shared = true, _indexesShared = true, _nextGenerated = Sequence, Loaded = true
+            };
+            _shared = true;
+            _indexesShared = true;
+            return f;
+        }
+
+        /// <summary>The records, ordered by key, without marking them shared (read under the owner's lock or on an immutable fork).</summary>
+        public IEnumerable<DataRecord> Records => _rows.Values;
 
         public string Name { get; }
         public Schema Schema { get; private set; }
@@ -73,6 +95,12 @@ namespace AroAro.DataCore.Model
 
         private void EnsureExclusive()
         {
+            if (_indexesShared)
+            {
+                _unique = _unique.ToDictionary(kv => kv.Key, kv => new Dictionary<object, RowKey>(kv.Value, ValueEqualityComparer.Instance), StringComparer.Ordinal);
+                _indexes = _indexes.ToDictionary(kv => kv.Key, kv => kv.Value.ToDictionary(x => x.Key, x => new HashSet<RowKey>(x.Value), ValueEqualityComparer.Instance), StringComparer.Ordinal);
+                _indexesShared = false;
+            }
             if (!_shared) return;
             _rows = new SortedDictionary<RowKey, DataRecord>(_rows);
             _shared = false;
@@ -82,6 +110,7 @@ namespace AroAro.DataCore.Model
         {
             _rows = new SortedDictionary<RowKey, DataRecord>();
             _shared = false;
+            _indexesShared = false;
             RebuildIndexes();
         }
 
@@ -105,6 +134,7 @@ namespace AroAro.DataCore.Model
         public void SetSchema(Schema schema)
         {
             Schema = schema;
+            _indexesShared = false;
             RebuildIndexes();
         }
 

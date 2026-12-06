@@ -120,6 +120,43 @@ namespace AroAro.DataCore.Model
             get { ThrowIfDisposed(); if (_compute == null) lock (_lazy) _compute ??= new AroAro.DataCore.Compute.ComputeFacade(this); return _compute; }
         }
 
+        private AroAro.DataCore.Workspaces.WorkspaceManager _workspaces;
+        private AroAro.DataCore.Workspaces.SessionCollection _sessions;
+
+        /// <summary>Workspaces forked from this context (SPEC §11.2).</summary>
+        public AroAro.DataCore.Workspaces.WorkspaceManager Workspaces
+        {
+            get { ThrowIfDisposed(); if (_workspaces == null) lock (_lazy) _workspaces ??= new AroAro.DataCore.Workspaces.WorkspaceManager(this); return _workspaces; }
+        }
+
+        /// <summary>Live sessions (users, app instances, agents) working with this context (SPEC §11.1).</summary>
+        public AroAro.DataCore.Workspaces.SessionCollection Sessions
+        {
+            get { ThrowIfDisposed(); if (_sessions == null) lock (_lazy) _sessions ??= new AroAro.DataCore.Workspaces.SessionCollection(this); return _sessions; }
+        }
+
+        private AroAro.DataCore.Provenance.LineageStore _lineage;
+        private AroAro.DataCore.Provenance.VersionStore _versions;
+        private AroAro.DataCore.Provenance.ArtifactStore _artifacts;
+
+        /// <summary>How results were produced (SPEC §13.3).</summary>
+        public AroAro.DataCore.Provenance.LineageStore Lineage
+        {
+            get { ThrowIfDisposed(); if (_lineage == null) lock (_lazy) _lineage ??= new AroAro.DataCore.Provenance.LineageStore(this); return _lineage; }
+        }
+
+        /// <summary>Pinned dataset versions (SPEC §12.3 Version Pinning).</summary>
+        public AroAro.DataCore.Provenance.VersionStore Versions
+        {
+            get { ThrowIfDisposed(); if (_versions == null) lock (_lazy) _versions ??= new AroAro.DataCore.Provenance.VersionStore(this); return _versions; }
+        }
+
+        /// <summary>Computed outcomes kept for later (SPEC §4 DataArtifact, §12 Artifact Store).</summary>
+        public AroAro.DataCore.Provenance.ArtifactStore Artifacts
+        {
+            get { ThrowIfDisposed(); if (_artifacts == null) lock (_lazy) _artifacts ??= new AroAro.DataCore.Provenance.ArtifactStore(this); return _artifacts; }
+        }
+
         private SampleDatasetCatalog _samples;
 
         /// <summary>Sample datasets, built-in and registered (SPEC §20 extension through the same registry).</summary>
@@ -398,6 +435,13 @@ namespace AroAro.DataCore.Model
                 if (_byName.ContainsKey(dataset.Name)) throw new InvalidOperationException($"A dataset named '{dataset.Name}' already exists.");
                 var commit = new StorageCommit(Guid.NewGuid().ToString("N"));
                 commit.CatalogUpserts.Add(dataset.ToStored(dataset.Version));
+                // A dataset installed with records (workspaces, projects) persists them in the same commit.
+                foreach (var kv in dataset.Collections.Where(c => c.Value.Count > 0))
+                {
+                    var w = new CollectionWrite(dataset.Id, kv.Key, kv.Value.Schema) { Truncate = true };
+                    w.Upserts.AddRange(kv.Value.Records);
+                    commit.Writes.Add(w);
+                }
                 try { _storage.Commit(commit); }
                 catch (Exception ex) when (!(ex is DataCoreException)) { throw new StorageException($"Could not create '{dataset.Name}': {ex.Message}", ex); }
                 foreach (var c in dataset.Collections.Values) c.Loaded = true;
@@ -507,6 +551,8 @@ namespace AroAro.DataCore.Model
         public void Dispose()
         {
             if (_disposed) return;
+            _sessions?.EndAll();
+            _workspaces?.Dispose();
             _disposed = true;
             _views?.Dispose();
             Changes.Dispose();

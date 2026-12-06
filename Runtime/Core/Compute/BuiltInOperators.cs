@@ -19,6 +19,7 @@ namespace AroAro.DataCore.Compute
             new Deduplicate(), new FillMissing(), new Normalize(), new OneHot(), new CleanText(),
             new Describe(), new Correlation(), new LinearRegression(), new TTest(),
             new PageRank(), new DegreeCentrality(), new Betweenness(), new ConnectedComponents(), new LabelPropagation(), new SingleSourceDistances(),
+            new SirSimulation(),
         };
 
         internal static PortDescriptor TableIn(string name = "input") => new PortDescriptor(name, PortKind.Table, "Input table");
@@ -77,9 +78,19 @@ namespace AroAro.DataCore.Compute
                 var t = c.Table("input");
                 var keys = List(c, "keys");
                 var idx = keys.Count == 0 ? Enumerable.Range(0, t.Schema.Fields.Count).ToArray() : keys.Select(t.Index).ToArray();
-                var seen = new HashSet<ValuesKey>();
-                var rows = t.Rows.Where(r => seen.Add(new ValuesKey(idx.Select(i => r[i]).ToArray()))).ToList();
-                return OperatorResult.Single("output", new RowSet(t.Schema, rows), new Dictionary<string, object> { ["removed"] = (long)(t.Count - rows.Count) });
+                // Each kept row stands for all rows of its group (record-level lineage).
+                var groups = new Dictionary<ValuesKey, List<int>>();
+                var order = new List<ValuesKey>();
+                for (int r = 0; r < t.Count; r++)
+                {
+                    var key = new ValuesKey(idx.Select(i => t.Rows[r][i]).ToArray());
+                    if (!groups.TryGetValue(key, out var g)) { groups[key] = g = new List<int>(); order.Add(key); }
+                    g.Add(r);
+                }
+                var rows = order.Select(k => t.Rows[groups[k][0]]).ToList();
+                var result = OperatorResult.Single("output", new RowSet(t.Schema, rows), new Dictionary<string, object> { ["removed"] = (long)(t.Count - rows.Count) });
+                result.RowLineage = new Dictionary<string, IReadOnlyList<int[]>> { ["output"] = order.Select(k => groups[k].ToArray()).ToList() };
+                return result;
             }
 
             public override Schema OutputSchema(string port, IReadOnlyDictionary<string, Schema> s, IReadOnlyDictionary<string, object> p) => s["input"];

@@ -283,6 +283,42 @@ namespace AroAro.DataCore.Model
             return changes;
         }
 
+        /// <summary>
+        /// Applies an explicit migration (SPEC §5.3 Schema 迁移): the new schema and every migrated
+        /// record are committed together, or nothing changes. The migration's name is recorded in
+        /// the dataset metadata <c>schema.migrations</c>; applying the same migration twice is refused.
+        /// Not allowed inside a transaction.
+        /// </summary>
+        public IReadOnlyList<SchemaChange> Migrate(SchemaMigration migration, WriteOptions options = null)
+        {
+            if (migration == null) throw new ArgumentNullException(nameof(migration));
+            if (Context.CurrentTransaction != null)
+                throw new InvalidOperationException("Run migrations outside transactions: the schema change and its record in the dataset metadata are committed by the migration itself.");
+            var applied = Metadata.TryGetValue("schema.migrations", out var m) ? m.Split('|').ToList() : new List<string>();
+            if (applied.Contains(migration.Name)) throw new InvalidOperationException($"Migration '{migration.Name}' was already applied to '{Name}'.");
+            IReadOnlyList<SchemaChange> changes = null;
+            Context.Write(this, ChangeOperation.SchemaChange, options, scope =>
+            {
+                var view = scope.View(RowsCollection);
+                var old = view.Schema;
+                var (schema, transform) = migration.Plan(Context, Name, old);
+                changes = SchemaCompatibility.Compare(old, schema);
+                var records = view.All().ToList();
+                view.SetPendingSchema(schema);
+                foreach (var r in records)
+                {
+                    var values = RecordFactory.BuildValues(Name, schema, transform(r.ToDictionary()), null, Context.Types);
+                    var migrated = new DataRecord(schema, r.Key, values);
+                    RecordFactory.CheckUnique(view, migrated);
+                    view.Put(migrated);
+                }
+            });
+            applied.Add(migration.Name);
+            var meta = new Dictionary<string, string>(Metadata) { ["schema.migrations"] = string.Join("|", applied.Where(x => x.Length > 0)) };
+            Describe(Description, meta);
+            return changes;
+        }
+
         /// <summary>Renames the dataset. Committed immediately.</summary>
         public void Rename(string newName)
         {

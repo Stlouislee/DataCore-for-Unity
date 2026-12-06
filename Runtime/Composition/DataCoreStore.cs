@@ -1,3 +1,4 @@
+#pragma warning disable CS0618 // legacy API (obsolete since 0.12.0) used by legacy code
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -23,6 +24,7 @@ namespace AroAro.DataCore
     /// 
     /// 这是主要的用户入口点，提供简化的 API
     /// </summary>
+    [System.Obsolete("Use DataContext.Create(new DataContextOptions { Storage = ... }) instead. See CHANGELOG 0.12.0 migration notes.")]
     public sealed class DataCoreStore : IDisposable
     {
         private readonly IDataStore _store;

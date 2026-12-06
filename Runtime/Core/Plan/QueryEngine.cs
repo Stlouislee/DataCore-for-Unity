@@ -103,6 +103,9 @@ namespace AroAro.DataCore.Plan
 
         public bool TryGetNamed(string name, out PlanNode plan) => _named.TryGetValue(name, out plan);
 
+        /// <summary>All saved named queries.</summary>
+        public IReadOnlyDictionary<string, PlanNode> NamedQueries => new Dictionary<string, PlanNode>(_named, StringComparer.Ordinal);
+
         // ── Public API ─────────────────────────────────────────────
 
         /// <summary>Runs a plan and materializes the result.</summary>
@@ -150,6 +153,31 @@ namespace AroAro.DataCore.Plan
             var env = new QueryEnvironment(_context, parameters, options, Functions, this);
             var physical = Compile(plan, env, "");
             return new QueryStream(ResultSchema(physical.Fields), physical, env, batchSize);
+        }
+
+        /// <summary>
+        /// Runs a query and saves the result as a new table, recording its lineage (sources and
+        /// versions, the plan, parameters; SPEC §13.3, §15.1 Materialize).
+        /// </summary>
+        public DataTable Materialize(PlanNode plan, string dataset, string description = null, ParameterValues parameters = null, QueryOptions options = null)
+        {
+            var started = DateTimeOffset.UtcNow;
+            var r = Execute(plan, parameters, options);
+            var b = Schema.Builder();
+            foreach (var f in r.Schema.Fields) b.Add(new Field(f.Name, f.Type).WithUnit(f.Unit).WithSemanticType(f.SemanticType).WithDescription(f.Description));
+            var t = _context.Datasets.CreateTable(dataset, b.Build(), description ?? "Materialized query result");
+            t.InsertMany(r.ToDictionaries().Select(x => (IDictionary<string, object>)x));
+            var prm = JsonNode.Object();
+            if (parameters != null) foreach (var n in parameters.Names) { parameters.TryGet(n, out var v, out _, out _); prm.Set(n, Provenance.LineageStore.ValueJson(v)); }
+            foreach (var kv in r.ParameterVersions) if (_context.Parameters.TryGet(kv.Key, out var p)) prm.Set(kv.Key, Provenance.LineageStore.ValueJson(p.Value));
+            _context.Lineage.Record(new Provenance.LineageRecord
+            {
+                Kind = "query", Output = t.Name, OutputVersion = t.Version, Query = plan.ToJsonText(), Parameters = prm,
+                Sources = r.DatasetVersions.Select(v => new Provenance.SourceVersion(v.Key, v.Value)).ToList(),
+                StartedAt = started, FinishedAt = DateTimeOffset.UtcNow, Status = "succeeded", Deterministic = r.IsDeterministic,
+                External = r.UsesRemote, Backend = r.UsesRemote ? "remote" : "managed", Environment = _context.Lineage.Environment(null)
+            });
+            return t;
         }
 
         /// <summary>Checks a plan against current schemas without running it; returns the output schema.</summary>
@@ -763,6 +791,7 @@ namespace AroAro.DataCore.Plan
             Elapsed = elapsed;
             ScannedRows = env.ScannedRows;
             IsDeterministic = !env.NonDeterministic;
+            UsesRemote = env.UsesRemote;
             DatasetVersions = new Dictionary<string, long>(env.VersionsRead);
             ParameterVersions = new Dictionary<string, long>(env.ParametersRead);
             SelectionVersions = new Dictionary<string, long>(env.SelectionsRead);
@@ -789,6 +818,9 @@ namespace AroAro.DataCore.Plan
 
         /// <summary>False if a non-deterministic function was used (the result cannot be reproduced exactly).</summary>
         public bool IsDeterministic { get; }
+
+        /// <summary>True when a remote provider computed part of the result.</summary>
+        public bool UsesRemote { get; }
 
         /// <summary>Version of each context dataset that was read (for lineage and staleness checks).</summary>
         public IReadOnlyDictionary<string, long> DatasetVersions { get; }
