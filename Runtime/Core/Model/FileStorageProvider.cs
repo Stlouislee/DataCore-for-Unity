@@ -33,8 +33,9 @@ namespace AroAro.DataCore.Model
             _dir = string.IsNullOrEmpty(directory) ? throw new ArgumentException("A directory is required.", nameof(directory)) : directory.TrimEnd('/', '\\');
         }
 
-        public StorageProviderInfo Info { get; } = new StorageProviderInfo("file", "1.0.0", StorageCapabilities.AtomicMultiDataset,
-            description: "JSON files in a directory; portable and readable.");
+        /// <summary>Persistent; not offered for WebGL, where files must be flushed to IndexedDB (use the browser provider there).</summary>
+        public StorageProviderInfo Info { get; } = new StorageProviderInfo("file", "1.0.0", StorageCapabilities.Persistent | StorageCapabilities.AtomicMultiDataset,
+            new[] { "desktop", "android", "ios", "server", "managed" }, "JSON files in a directory; portable and readable.");
 
         private string Path(string name) => _dir + "/" + name;
 

@@ -48,6 +48,8 @@ namespace AroAro.DataCore.Connectivity
                 capabilities: transport.Schemes), transport);
         }
 
+        public IReadOnlyList<IDataTransport> All { get { lock (_items) return _items.ToList(); } }
+
         public IDataTransport For(string endpoint)
         {
             var scheme = endpoint.Split(':')[0].ToLowerInvariant();

@@ -32,17 +32,36 @@ namespace AroAro.DataCore.Plan
         /// <summary>Rows produced in the last run (EXPLAIN ANALYZE).</summary>
         public long RowsProduced { get; private set; }
 
+        /// <summary>Time spent in this operator and its inputs in the last run (EXPLAIN ANALYZE).</summary>
+        public TimeSpan Elapsed => TimeSpan.FromTicks((long)(_ticks * (TimeSpan.TicksPerSecond / (double)System.Diagnostics.Stopwatch.Frequency)));
+
+        /// <summary>Time spent in this operator itself (inputs excluded).</summary>
+        public TimeSpan SelfTime { get { var t = Elapsed - TimeSpan.FromTicks(Children.Sum(c => c.Elapsed.Ticks)); return t < TimeSpan.Zero ? TimeSpan.Zero : t; } }
+
+        private long _ticks;
+
         internal IEnumerable<object[]> Run(QueryEnvironment env)
         {
             env.Tick();
             RowsProduced = 0;
-            foreach (var row in Produce(env))
+            _ticks = 0;
+            using (var e = Produce(env).GetEnumerator())
             {
-                env.Tick();
-                RowsProduced++;
-                yield return row;
+                while (true)
+                {
+                    long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                    bool more = e.MoveNext();
+                    _ticks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+                    if (!more) yield break;
+                    env.Tick();
+                    RowsProduced++;
+                    yield return e.Current;
+                }
             }
         }
+
+        /// <summary>The operator tree with rows and timings of the last run, for debuggers.</summary>
+        public QueryProfile Profile() => new QueryProfile(Operator, Detail, Engine, RowsProduced, Elapsed, SelfTime, Children.Select(c => c.Profile()).ToList());
 
         private protected abstract IEnumerable<object[]> Produce(QueryEnvironment env);
 
@@ -51,10 +70,28 @@ namespace AroAro.DataCore.Plan
             sb.Append(' ', depth * 2).Append(Operator);
             if (Detail.Length > 0) sb.Append(' ').Append(Detail);
             sb.Append("  [").Append(Engine).Append("] -> (").Append(string.Join(", ", Fields.Select(f => f.Name + ":" + f.Type))).Append(')');
-            if (analyze) sb.Append("  rows=").Append(RowsProduced);
+            if (analyze) sb.Append("  rows=").Append(RowsProduced).Append(" time=").Append(Elapsed.TotalMilliseconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)).Append("ms");
             sb.Append('\n');
             foreach (var c in Children) c.Explain(sb, depth + 1, analyze);
         }
+    }
+
+    /// <summary>One operator of an executed plan (SPEC §16 Query Debugger: 查询计划、算子耗时).</summary>
+    public sealed class QueryProfile
+    {
+        internal QueryProfile(string op, string detail, string engine, long rows, TimeSpan elapsed, TimeSpan self, IReadOnlyList<QueryProfile> children)
+        { Operator = op; Detail = detail; Engine = engine; Rows = rows; Elapsed = elapsed; SelfTime = self; Children = children; }
+        public string Operator { get; }
+        public string Detail { get; }
+        public string Engine { get; }
+        public long Rows { get; }
+        public TimeSpan Elapsed { get; }
+        public TimeSpan SelfTime { get; }
+        public IReadOnlyList<QueryProfile> Children { get; }
+        public IEnumerable<QueryProfile> All() => new[] { this }.Concat(Children.SelectMany(c => c.All()));
+        public AroAro.DataCore.Serialization.JsonNode ToJson() => AroAro.DataCore.Serialization.JsonNode.Object().Set("operator", Operator).Set("detail", Detail).Set("engine", Engine)
+            .Set("rows", Rows).Set("ms", AroAro.DataCore.Serialization.JsonNode.From(Elapsed.TotalMilliseconds)).Set("self_ms", AroAro.DataCore.Serialization.JsonNode.From(SelfTime.TotalMilliseconds))
+            .Set("children", AroAro.DataCore.Serialization.JsonNode.Array(Children.Select(c => c.ToJson())));
     }
 
     /// <summary>Execution limits and controls (SPEC §7.2, §19 Query Safety).</summary>

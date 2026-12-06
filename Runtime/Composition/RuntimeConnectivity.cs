@@ -138,8 +138,10 @@ namespace AroAro.DataCore
     }
 
     /// <summary>WebSocket transport (<c>ws://</c>, <c>wss://</c>). A subscription may send a subscribe frame: property <c>subscribe_message</c> with <c>{topic}</c>.</summary>
-    public sealed class WebSocketTransport : IDataTransport
+    public sealed class WebSocketTransport : IDataTransport, AroAro.DataCore.Platform.IPlatformRequirements
     {
+        /// <summary>System.Net.WebSockets opens its own socket: not available in WebGL (use a browser WebSocket bridge or a gateway).</summary>
+        public IReadOnlyList<string> Requires { get; } = new[] { AroAro.DataCore.Platform.PlatformRequirement.RawSockets };
         public IReadOnlyList<string> Schemes { get; } = new[] { "ws", "wss" };
 
         public async Task<IMessageConnection> ConnectAsync(string endpoint, IReadOnlyDictionary<string, string> headers, CancellationToken ct)
@@ -206,8 +208,10 @@ namespace AroAro.DataCore
     }
 
     /// <summary>Server-Sent Events (<c>sse:https://…</c> or <c>sse://host/path</c>): each event's name is its topic (<c>message</c> by default); subscribe to a name or <c>*</c>.</summary>
-    public sealed class SseTransport : IDataTransport
+    public sealed class SseTransport : IDataTransport, AroAro.DataCore.Platform.IPlatformRequirements
     {
+        /// <summary>A long-lived HttpClient stream; WebGL's browser fetch cannot hold one through this API.</summary>
+        public IReadOnlyList<string> Requires { get; } = new[] { AroAro.DataCore.Platform.PlatformRequirement.RawSockets };
         private static readonly HttpClient Client = new HttpClient { Timeout = System.Threading.Timeout.InfiniteTimeSpan };
         public IReadOnlyList<string> Schemes { get; } = new[] { "sse" };
 

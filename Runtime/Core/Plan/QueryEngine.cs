@@ -138,6 +138,23 @@ namespace AroAro.DataCore.Plan
             return result;
         }
 
+        /// <summary>
+        /// Runs a plan for a debugger (SPEC §16 Query Debugger): the plan, per-operator rows and timings,
+        /// or — when it fails — the error with its code and the plan path where it happened. Never throws
+        /// for query errors.
+        /// </summary>
+        public QueryDiagnosis Diagnose(PlanNode plan, ParameterValues parameters = null, QueryOptions options = null)
+        {
+            string explain = null;
+            try { explain = Explain(plan, parameters, options); } catch (DataCoreException) { }
+            try
+            {
+                var r = Execute(plan, parameters, options);
+                return new QueryDiagnosis(explain, r, null);
+            }
+            catch (DataCoreException ex) { return new QueryDiagnosis(explain, null, ex); }
+        }
+
         /// <summary>Parses SQL (see <see cref="SqlParser"/>) into a plan using this context's functions.</summary>
         public PlanNode ParseSql(string sql) => SqlParser.Parse(sql, Functions);
 
@@ -940,6 +957,9 @@ namespace AroAro.DataCore.Plan
         public IEnumerable<Dictionary<string, object>> ToDictionaries()
             => _rows.Select(r => Schema.Fields.Select((f, i) => (f.Name, r[i])).ToDictionary(x => x.Name, x => x.Item2, StringComparer.Ordinal));
 
+        /// <summary>Operators of the executed plan with rows and timings.</summary>
+        public QueryProfile Profile() => _plan.Profile();
+
         /// <summary>The executed plan with actual row counts per operator.</summary>
         public string Explain()
         {
@@ -994,5 +1014,21 @@ namespace AroAro.DataCore.Plan
             }
             if (batch.Count > 0) yield return batch;
         }
+    }
+
+    /// <summary>A query's outcome for debugging: plan text, result and profile, or the error.</summary>
+    public sealed class QueryDiagnosis
+    {
+        internal QueryDiagnosis(string plan, QueryResult result, DataCoreException error) { Plan = plan; Result = result; Error = error; }
+        public bool Succeeded => Error == null;
+        public string Plan { get; }
+        public QueryResult Result { get; }
+        public QueryProfile Profile => Result?.Profile();
+        public DataCoreException Error { get; }
+        public string ErrorCode => Error?.Code;
+        /// <summary>Where in the plan the error was found (validation errors), e.g. <c>project/filter</c>.</summary>
+        public string ErrorPath => (Error as QueryValidationException)?.Path;
+        /// <summary>The slowest operators (self time), slowest first.</summary>
+        public IReadOnlyList<QueryProfile> Hotspots(int n = 3) => Profile == null ? new List<QueryProfile>() : Profile.All().OrderByDescending(p => p.SelfTime).Take(n).ToList();
     }
 }

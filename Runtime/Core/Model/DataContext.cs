@@ -62,6 +62,11 @@ namespace AroAro.DataCore.Model
         }
 
         /// <summary>Creates and opens a context, loading the catalog from its storage.</summary>
+        private static readonly List<DataContext> _live = new List<DataContext>();
+
+        /// <summary>Contexts created and not yet disposed — what monitors and editor tools can attach to (SPEC §3 可观测性, §16 Runtime Monitor).</summary>
+        public static IReadOnlyList<DataContext> Live { get { lock (_live) return _live.ToList(); } }
+
         public static DataContext Create(DataContextOptions options = null)
         {
             var ctx = new DataContext(options ?? new DataContextOptions());
@@ -70,6 +75,7 @@ namespace AroAro.DataCore.Model
                 ctx.Open();
                 _ = ctx.Operators; // built-in operators and samples are discoverable from the start
                 _ = ctx.Samples;
+                lock (_live) _live.Add(ctx);
                 return ctx;
             }
             catch
@@ -261,6 +267,9 @@ namespace AroAro.DataCore.Model
 
         /// <summary>Counters, view states and structured events (SPEC §3 Observability).</summary>
         public AroAro.DataCore.Reactive.DataDiagnostics Diagnostics { get; private set; }
+
+        /// <summary>What stores this context's data (SPEC §12.1): name, capabilities, platforms.</summary>
+        public StorageProviderInfo StorageInfo => _storage.Info;
 
         /// <summary>Continuously updated query results and their dataflow (SPEC §8).</summary>
         public AroAro.DataCore.Reactive.ViewCollection Views
@@ -512,6 +521,7 @@ namespace AroAro.DataCore.Model
                         s.EventTime ?? now, now, s.Source, newSchema, tx.Id));
                 }
                 Changes.Enqueue(changeSets);
+                Diagnostics.Committed(changeSets);
             }
             foreach (var d in schemaChanged) Catalog.OnDatasetChanged(d);
         }
@@ -641,6 +651,7 @@ namespace AroAro.DataCore.Model
         public void Dispose()
         {
             if (_disposed) return;
+            lock (_live) _live.Remove(this);
             _sync?.Dispose();
             _sources?.Dispose();
             _streams?.Dispose();

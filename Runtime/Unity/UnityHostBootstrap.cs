@@ -95,7 +95,9 @@ namespace AroAro.DataCore.UnityIntegration
             const string name = "desktop"; const bool threads = true, files = true, sockets = true;
 #endif
             var caps = new PlatformCapabilities(name, threads, files, sockets, http: true, gpuCompute: SystemInfo.supportsComputeShaders);
-            return new DataPlatform(caps, fileSystem: files ? new ManagedFileSystem(Application.persistentDataPath) : null);
+            // HTTP everywhere through UnityWebRequest (the browser's rules in WebGL); secrets in memory unless the app installs a keychain-backed store.
+            return new DataPlatform(caps, fileSystem: files ? new ManagedFileSystem(Application.persistentDataPath) : null,
+                network: new UnityWebRequestTransport(), credentials: new AroAro.DataCore.Model.InMemoryCredentialStore());
         }
 
         private static void OnFocusChanged(bool hasFocus)

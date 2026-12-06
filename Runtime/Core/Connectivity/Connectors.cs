@@ -39,9 +39,11 @@ namespace AroAro.DataCore.Connectivity
     /// (directory), <c>format</c> (override), <c>encoding</c>, <c>delimiter</c>, <c>header</c>, <c>sheet</c>.
     /// Discover lists files under <c>root</c>; a dataset's path is its file name.
     /// </summary>
-    public sealed class FileConnector : DataConnectorBase
+    public sealed class FileConnector : DataConnectorBase, Platform.IPlatformRequirements
     {
         internal FormatRegistry Formats { get; set; }
+
+        public IReadOnlyList<string> Requires { get; } = new[] { AroAro.DataCore.Platform.PlatformRequirement.FileSystem };
 
         public override ConnectorDescriptor Describe() => new ConnectorDescriptor
         {
@@ -107,8 +109,10 @@ namespace AroAro.DataCore.Connectivity
     /// <c>auth_header</c>, <c>since_param</c> and <c>cursor_field</c> (incremental reads).
     /// Responses are JSON arrays or objects with <c>rows</c>/<c>data</c>/<c>items</c>/<c>results</c>.
     /// </summary>
-    public sealed class HttpConnector : DataConnectorBase
+    public sealed class HttpConnector : DataConnectorBase, Platform.IPlatformRequirements
     {
+        public IReadOnlyList<string> Requires { get; } = new[] { AroAro.DataCore.Platform.PlatformRequirement.Http };
+
         public override ConnectorDescriptor Describe() => new ConnectorDescriptor
         {
             Name = "http", Description = "REST/JSON APIs with paging, authentication, retry and incremental reads",
@@ -311,13 +315,15 @@ namespace AroAro.DataCore.Connectivity
     /// reads, and whole query plans run remotely (a remote execution engine, SPEC §7.2).
     /// Property: <c>url</c>.
     /// </summary>
-    public sealed class GatewayConnector : DataConnectorBase, IPushdownConnector
+    public sealed class GatewayConnector : DataConnectorBase, IPushdownConnector, Platform.IPlatformRequirements
     {
         /// <summary>The gateway evaluates filters with DataCore semantics; only expressions tied to local state (parameters, selections, subqueries) stay local.</summary>
         public bool CanFilter(ScalarExpr e)
             => !(e is ParameterExpr || e is SelectionExpr || e is InSubqueryExpr || e is ExistsExpr || (e is InExpr i && i.ListParameter != null)) && e.Children.All(CanFilter);
 
         private readonly HttpConnector _http = new HttpConnector();
+
+        public IReadOnlyList<string> Requires { get; } = new[] { AroAro.DataCore.Platform.PlatformRequirement.Http };
 
         public override ConnectorDescriptor Describe() => new ConnectorDescriptor
         {
@@ -494,7 +500,7 @@ namespace AroAro.DataCore.Connectivity
     /// dialect. Filters that keep DataCore's semantics and limits run in the database; writes
     /// (only when allowed) run in one database transaction per request.
     /// </summary>
-    public sealed class SqlConnector : DataConnectorBase, IPushdownConnector
+    public sealed class SqlConnector : DataConnectorBase, IPushdownConnector, Platform.IPlatformRequirements
     {
         private readonly Func<DbConnection> _factory;
         private readonly SqlDialect _dialect;
@@ -504,6 +510,9 @@ namespace AroAro.DataCore.Connectivity
             _factory = connectionFactory ?? throw new ArgumentNullException(nameof(connectionFactory));
             _dialect = dialect ?? SqlDialect.Sqlite;
         }
+
+        /// <summary>Database drivers open sockets: not in WebGL (reach the database through a gateway there).</summary>
+        public IReadOnlyList<string> Requires { get; } = new[] { AroAro.DataCore.Platform.PlatformRequirement.RawSockets };
 
         public override ConnectorDescriptor Describe() => new ConnectorDescriptor
         {
