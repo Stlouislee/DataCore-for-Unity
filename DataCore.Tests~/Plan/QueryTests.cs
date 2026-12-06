@@ -292,7 +292,7 @@ public class QueryTests : IDisposable
         Assert.Equal(new object[] { 1L, 1L, 2L }, bfs.Column("depth"));
         var dfs = Run(Query.Neighbors("plant", "A", EdgeDirection.Out, null, 1, 3, TraversalOrder.DepthFirst));
         Assert.Equal(new object[] { "B", "C", "D" }, dfs.Column("node_id"));
-        Assert.Equal(new object[] { 1L, 2L, 3L }, dfs.Column("depth"));
+        Assert.Equal(new object[] { 1L, 1L, 2L }, dfs.Column("depth")); // depth is the shortest distance, as in BFS
         Assert.Equal(new object[] { "B", "C" }, Run(Query.Neighbors("plant", "A", EdgeDirection.Out, "feeds", 1, 5)).Column("node_id").Take(2));
         var fromList = Run(Query.Neighbors("plant", Query.Param("starts"), EdgeDirection.In, null, 0, 1), new ParameterValues().Set("starts", new[] { "C", "D" }));
         Assert.Contains("A", fromList.Column("node_id"));

@@ -34,6 +34,7 @@ namespace AroAro.DataCore.Plan
 
         internal IEnumerable<object[]> Run(QueryEnvironment env)
         {
+            env.Tick();
             RowsProduced = 0;
             foreach (var row in Produce(env))
             {
@@ -116,15 +117,15 @@ namespace AroAro.DataCore.Plan
         public (object Value, DataType Type) Parameter(string name, string path, bool list = false)
         {
             if (!Parameters.TryGet(name, out var value, out var type, out bool hasValue))
+            {
+                // Validation without values (named queries, explain): the type is unknown until run time.
+                if (ValidateOnly) return (null, DataType.Null);
                 throw new QueryValidationException($"Parameter '{name}' has no value.", path);
+            }
             if (!hasValue && !ValidateOnly)
                 throw new QueryValidationException($"Parameter '{name}' is declared but has no value.", path);
             if (list) return (value, type);
-            if (type == null)
-            {
-                if (value == null) throw new QueryValidationException($"Parameter '{name}' is null; declare its type.", path);
-                type = LiteralExpr.InferType(value);
-            }
+            if (type == null) type = LiteralExpr.InferType(value); // null without a declared type is an untyped NULL
             if (!DataValues.TryNormalize(value, type, out var normalized, out var err, Types))
                 throw new QueryValidationException($"Parameter '{name}': {err}", path);
             return (normalized, type);
@@ -135,8 +136,8 @@ namespace AroAro.DataCore.Plan
         /// <summary>Called per produced row: cancellation and timeout checks.</summary>
         public void Tick()
         {
-            if ((++_ticks & 1023) != 0) return;
             Options.Cancellation.ThrowIfCancellationRequested();
+            if ((++_ticks & 63) != 0) return;
             if (Options.Timeout.HasValue && DateTime.UtcNow - _started > Options.Timeout.Value)
                 throw new QueryLimitException("timeout", (long)Options.Timeout.Value.TotalMilliseconds, $"Query exceeded its timeout of {Options.Timeout.Value.TotalMilliseconds:0} ms.");
         }
@@ -217,7 +218,11 @@ namespace AroAro.DataCore.Plan
 
         bool CanFilter(ScalarExpr predicate);
 
-        /// <summary>Rows matching <paramref name="predicate"/> (if not null), at most <paramref name="limit"/> (if set).</summary>
+        /// <summary>
+        /// Rows matching <paramref name="predicate"/> (if not null), at most <paramref name="limit"/>
+        /// (if set) — or <c>null</c> to decline at run time (e.g. the data changed so equivalence can
+        /// no longer be proven); the engine then scans and filters itself.
+        /// </summary>
         IEnumerable<object[]> ScanWhere(ScalarExpr predicate, long? limit, CancellationToken ct);
     }
 
@@ -226,26 +231,39 @@ namespace AroAro.DataCore.Plan
         private readonly IQuerySource _source;
         private readonly ScalarExpr _pushedFilter;
         private readonly long? _pushedLimit;
+        private readonly Compiled _fallbackFilter;
+        private bool _declined;
 
-        public SourceScan(IQuerySource source, IReadOnlyList<QueryField> fields, ScalarExpr pushedFilter = null, long? pushedLimit = null)
+        public SourceScan(IQuerySource source, IReadOnlyList<QueryField> fields, ScalarExpr pushedFilter = null, long? pushedLimit = null, Compiled fallbackFilter = null)
             : base("scan", fields)
         {
             _source = source;
             _pushedFilter = pushedFilter;
             _pushedLimit = pushedLimit;
+            _fallbackFilter = fallbackFilter;
         }
 
-        public override string Engine => _source is IPushdownSource p && (_pushedFilter != null || _pushedLimit != null) ? p.EngineName : "managed";
+        public override string Engine => _source is IPushdownSource p && (_pushedFilter != null || _pushedLimit != null) && !_declined ? p.EngineName : "managed";
 
         public override string Detail => _source.Name
             + (_pushedFilter != null ? " where " + QueryEngine.Describe(_pushedFilter) : "")
-            + (_pushedLimit != null ? " limit " + _pushedLimit : "");
+            + (_pushedLimit != null ? " limit " + _pushedLimit : "")
+            + (_declined ? " (declined at run time; filtered here)" : "");
 
         private protected override IEnumerable<object[]> Produce(QueryEnvironment env)
         {
-            var rows = _source is IPushdownSource p && (_pushedFilter != null || _pushedLimit != null)
-                ? p.ScanWhere(_pushedFilter, _pushedLimit, env.Options.Cancellation)
-                : _source.Scan(env.Options.Cancellation);
+            IEnumerable<object[]> rows = null;
+            if (_source is IPushdownSource p && (_pushedFilter != null || _pushedLimit != null))
+            {
+                rows = p.ScanWhere(_pushedFilter, _pushedLimit, env.Options.Cancellation);
+                _declined = rows == null;
+            }
+            if (rows == null)
+            {
+                rows = _source.Scan(env.Options.Cancellation);
+                if (_fallbackFilter != null) rows = rows.Where(r => _fallbackFilter.Eval(r) is bool b && b);
+                if (_pushedLimit.HasValue) rows = rows.Take((int)Math.Min(_pushedLimit.Value, int.MaxValue));
+            }
             foreach (var r in rows)
             {
                 env.Scanned(1);
@@ -523,6 +541,7 @@ namespace AroAro.DataCore.Plan
 
             foreach (var l in Children[0].Run(env))
             {
+                env.Tick();
                 IEnumerable<int> candidates;
                 if (index != null)
                 {
@@ -532,8 +551,10 @@ namespace AroAro.DataCore.Plan
                 else candidates = Enumerable.Range(0, right.Count);
 
                 bool matched = false;
+                int inner = 0;
                 foreach (int ri in candidates)
                 {
+                    if ((++inner & 255) == 0) env.Tick();
                     var combined = Combine(l, right[ri]);
                     if (!Matches(combined)) continue;
                     matched = true;
@@ -677,14 +698,30 @@ namespace AroAro.DataCore.Plan
                     }
                     return;
             }
-            // Aggregate over a frame.
+            // Aggregate over a frame. Without ORDER BY the frame is the whole partition; with ORDER BY
+            // and no explicit bounds it runs from the partition start to the current row's last peer
+            // (SQL's default RANGE frame); explicit preceding/following are ROWS bounds.
+            object Arg(int j) => fn.Args.Length > 0 ? fn.Args[0].Eval(rows[sorted[j]]) : CountRows.Marker;
             if (fn.Preceding == null && fn.Following == 0)
             {
-                var acc = fn.Aggregate.CreateAccumulator(fn.ArgType);
-                for (int i = 0; i < n; i++)
+                if (fn.Order.Length == 0)
                 {
-                    acc.Add(fn.Args.Length > 0 ? fn.Args[0].Eval(rows[sorted[i]]) : CountRows.Marker);
-                    output[sorted[i]][col] = DataValues.Normalize(acc.Result(), fn.ResultType);
+                    var whole = fn.Aggregate.CreateAccumulator(fn.ArgType);
+                    for (int i = 0; i < n; i++) whole.Add(Arg(i));
+                    var total = DataValues.Normalize(whole.Result(), fn.ResultType);
+                    for (int i = 0; i < n; i++) output[sorted[i]][col] = total;
+                    return;
+                }
+                var acc = fn.Aggregate.CreateAccumulator(fn.ArgType);
+                int k = 0;
+                while (k < n)
+                {
+                    int end = k;
+                    while (end + 1 < n && SortOp.CompareKeys(keys[end + 1], keys[k], fn.Order) == 0) end++;
+                    for (int j = k; j <= end; j++) acc.Add(Arg(j));
+                    var value = DataValues.Normalize(acc.Result(), fn.ResultType);
+                    for (int j = k; j <= end; j++) output[sorted[j]][col] = value;
+                    k = end + 1;
                 }
                 return;
             }
@@ -693,7 +730,7 @@ namespace AroAro.DataCore.Plan
                 int from = fn.Preceding.HasValue ? Math.Max(0, i - fn.Preceding.Value) : 0;
                 int to = Math.Min(n - 1, i + fn.Following);
                 var acc = fn.Aggregate.CreateAccumulator(fn.ArgType);
-                for (int j = from; j <= to; j++) acc.Add(fn.Args.Length > 0 ? fn.Args[0].Eval(rows[sorted[j]]) : CountRows.Marker);
+                for (int j = from; j <= to; j++) acc.Add(Arg(j));
                 output[sorted[i]][col] = DataValues.Normalize(acc.Result(), fn.ResultType);
             }
         }

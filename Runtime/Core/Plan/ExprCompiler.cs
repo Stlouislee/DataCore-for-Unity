@@ -187,7 +187,7 @@ namespace AroAro.DataCore.Plan
         public Compiled CompilePredicate(ScalarExpr e, Scope scope, string path)
         {
             var c = Compile(e, scope, path);
-            if (c.Type.Kind != DataTypeKind.Bool) throw new QueryValidationException($"A condition must be boolean, not {c.Type}.", path);
+            if (c.Type.Kind != DataTypeKind.Bool && c.Type.Kind != DataTypeKind.Null) throw new QueryValidationException($"A condition must be boolean, not {c.Type}.", path);
             return c;
         }
 
@@ -199,7 +199,7 @@ namespace AroAro.DataCore.Plan
                 case UnaryOperator.IsNull: return new Compiled(DataType.Bool, r => a.Eval(r) == null);
                 case UnaryOperator.IsNotNull: return new Compiled(DataType.Bool, r => a.Eval(r) != null);
                 case UnaryOperator.Not:
-                    if (a.Type.Kind != DataTypeKind.Bool) throw new QueryValidationException($"NOT needs a boolean, not {a.Type}.", path);
+                    if (a.Type.Kind != DataTypeKind.Bool && a.Type.Kind != DataTypeKind.Null) throw new QueryValidationException($"NOT needs a boolean, not {a.Type}.", path);
                     return new Compiled(DataType.Bool, r => a.Eval(r) is bool b ? (object)!b : null);
                 case UnaryOperator.Negate:
                     if (!a.Type.IsNumeric && a.Type.Kind != DataTypeKind.Duration) throw new QueryValidationException($"Cannot negate {a.Type}.", path);
@@ -225,7 +225,7 @@ namespace AroAro.DataCore.Plan
             {
                 case BinaryOperator.And:
                 case BinaryOperator.Or:
-                    if (l.Type.Kind != DataTypeKind.Bool || r.Type.Kind != DataTypeKind.Bool)
+                    if ((l.Type.Kind != DataTypeKind.Bool && l.Type.Kind != DataTypeKind.Null) || (r.Type.Kind != DataTypeKind.Bool && r.Type.Kind != DataTypeKind.Null))
                         throw new QueryValidationException($"{b.Operator} needs booleans, not {l.Type} and {r.Type}.", path);
                     if (b.Operator == BinaryOperator.And)
                         return new Compiled(DataType.Bool, row =>
@@ -255,6 +255,8 @@ namespace AroAro.DataCore.Plan
                         if (!TypeRules.Comparable(l.Type, r.Type))
                             throw new QueryValidationException($"Cannot compare {l.Type} with {r.Type}.", path);
                         bool equality = b.Operator == BinaryOperator.Equal || b.Operator == BinaryOperator.NotEqual;
+                        if (l.Type.Kind == DataTypeKind.Null || r.Type.Kind == DataTypeKind.Null)
+                            return new Compiled(DataType.Bool, _ => null, true); // anything compared with NULL is unknown
                         if (!equality && !(l.Type.IsOrderable && r.Type.IsOrderable))
                             throw new QueryValidationException($"{l.Type} values have no order.", path);
                         var op = b.Operator;
@@ -285,6 +287,7 @@ namespace AroAro.DataCore.Plan
                 case BinaryOperator.EndsWith:
                 case BinaryOperator.Contains:
                     {
+                        if (l.Type.Kind == DataTypeKind.Null || r.Type.Kind == DataTypeKind.Null) return new Compiled(DataType.Bool, _ => null, true);
                         if (!l.Type.IsText || !r.Type.IsText) throw new QueryValidationException($"{b.Operator} needs text, not {l.Type} and {r.Type}.", path);
                         var op = b.Operator;
                         return new Compiled(DataType.Bool, row =>
@@ -309,6 +312,11 @@ namespace AroAro.DataCore.Plan
 
         private Compiled Arithmetic(BinaryOperator op, Compiled l, Compiled r, string path)
         {
+            if (l.Type.Kind == DataTypeKind.Null || r.Type.Kind == DataTypeKind.Null)
+            {
+                var other = l.Type.Kind == DataTypeKind.Null ? r.Type : l.Type;
+                return new Compiled(other.IsInteger ? DataType.Int64 : other, _ => null, true);
+            }
             if (l.Type.IsNumeric && r.Type.IsNumeric)
             {
                 var t = op == BinaryOperator.Divide && l.Type.IsInteger && r.Type.IsInteger ? DataType.Float64 : TypeRules.Arithmetic(l.Type, r.Type);

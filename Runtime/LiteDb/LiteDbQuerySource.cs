@@ -37,6 +37,7 @@ namespace AroAro.DataCore.LiteDb
                 {
                     ColumnType.Numeric => DataType.Float64,
                     ColumnType.Boolean => DataType.Bool,
+                    ColumnType.DateTime => DataType.Timestamp,   // instants, UTC
                     _ => DataType.String
                 };
                 b.Add(col, t);
@@ -53,30 +54,56 @@ namespace AroAro.DataCore.LiteDb
         public int EngineRuns { get; private set; }
         public int FallbackRuns { get; private set; }
 
-        public IEnumerable<object[]> Scan(CancellationToken ct) => ScanWhere(null, null, ct);
+        public IEnumerable<object[]> Scan(CancellationToken ct) => FullScan(ct);
 
-        public bool CanFilter(ScalarExpr predicate) => Translate(predicate) != null;
+        public bool CanFilter(ScalarExpr predicate) => Translate(predicate) != null && ColumnsVerified(predicate);
+
+        /// <summary>
+        /// Every referenced column holds only values of its declared family (or missing), checked
+        /// against the data right now. A column that mixes types (the legacy API does not enforce
+        /// column types) would compare differently in LiteDB than in the managed engine, which sees
+        /// ill-typed cells as missing — so such filters are not pushed.
+        /// </summary>
+        private bool ColumnsVerified(ScalarExpr predicate)
+        {
+            var facts = _dataset.ColumnFacts;
+            foreach (var name in predicate.ReferencedColumns())
+            {
+                var f = Field(new ColumnExpr(name));
+                if (f == null) return false;
+                bool ok = f.Type.Kind == DataTypeKind.Float64 ? facts.IsDoubleOrMissing(f.Name)
+                        : f.Type.Kind == DataTypeKind.String && facts.IsTextOrMissing(f.Name);
+                if (!ok) return false;
+            }
+            return true;
+        }
 
         public IEnumerable<object[]> ScanWhere(ScalarExpr predicate, long? limit, CancellationToken ct)
         {
             var legacy = predicate != null ? Translate(predicate) : Predicate.True;
-            if (legacy == null) throw new InvalidOperationException("ScanWhere was given a predicate CanFilter declined.");
-            int max = limit.HasValue ? (int)Math.Min(limit.Value, int.MaxValue) : int.MaxValue;
-            var rows = _dataset.TryFindRows(legacy, 0, max);
-            IEnumerable<IReadOnlyDictionary<string, object>> dicts;
-            if (rows != null)
-            {
-                EngineRuns++;
-                dicts = rows.Select(r => (IReadOnlyDictionary<string, object>)Schema.Fields.ToDictionary(f => f.Name,
-                    f => r.Data.TryGetValue(f.Name, out var bv) ? BsonValueConverter.FromBsonValue(bv) : null));
-            }
-            else
+            if (legacy == null || (predicate != null && !ColumnsVerified(predicate)))
             {
                 FallbackRuns++;
-                var test = PredicateEvaluator.Compile(legacy);
-                dicts = _dataset.Query().ToDictionaries().Select(d => (IReadOnlyDictionary<string, object>)d).Where(test);
-                if (limit.HasValue) dicts = dicts.Take(max);
+                return null; // the engine scans and filters with its own semantics
             }
+            int max = limit.HasValue ? (int)Math.Min(limit.Value, int.MaxValue) : int.MaxValue;
+            var rows = _dataset.TryFindRows(legacy, 0, max);
+            if (rows == null)
+            {
+                FallbackRuns++;
+                return null;
+            }
+            EngineRuns++;
+            var dicts = rows.Select(r => (IReadOnlyDictionary<string, object>)Schema.Fields.ToDictionary(f => f.Name,
+                f => r.Data.TryGetValue(f.Name, out var bv) ? BsonValueConverter.FromBsonValue(bv) : null));
+            return Rows(dicts, ct);
+        }
+
+        private IEnumerable<object[]> FullScan(CancellationToken ct)
+            => Rows(_dataset.Query().ToDictionaries().Select(d => (IReadOnlyDictionary<string, object>)d), ct);
+
+        private IEnumerable<object[]> Rows(IEnumerable<IReadOnlyDictionary<string, object>> dicts, CancellationToken ct)
+        {
             foreach (var d in dicts)
             {
                 ct.ThrowIfCancellationRequested();
@@ -151,8 +178,7 @@ namespace AroAro.DataCore.LiteDb
         /// <summary>Same value family as the field, so both engines compare the same way.</summary>
         private static bool Fits(Field f, LiteralExpr lit)
             => f.Type.Kind == DataTypeKind.Float64 ? lit.Type.IsNumeric
-             : f.Type.Kind == DataTypeKind.String ? lit.Type.IsText
-             : f.Type.Kind == DataTypeKind.Bool && lit.Type.Kind == DataTypeKind.Bool;
+             : f.Type.Kind == DataTypeKind.String && lit.Type.IsText;
 
         private static object Operand(Field f, LiteralExpr lit)
             => f.Type.Kind == DataTypeKind.Float64 ? (object)TypeRules.ToDouble(lit.Value) : lit.Value;

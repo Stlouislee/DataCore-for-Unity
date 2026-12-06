@@ -40,9 +40,10 @@ namespace AroAro.DataCore.Plan
                     ? o.Select(e => (e, (string)e[DataGraph.EdgeToField])) : Enumerable.Empty<(DataRecord, string)>();
                 IEnumerable<(DataRecord, string)> ins = dir != EdgeDirection.Out && In.TryGetValue(node, out var i)
                     ? i.Select(e => (e, (string)e[DataGraph.EdgeFromField])) : Enumerable.Empty<(DataRecord, string)>();
-                return outs.Concat(ins)
-                    .Where(p => type == null || (string)p.Item1[DataGraph.EdgeTypeField] == type)
-                    .OrderBy(p => p.Item1.Key);
+                var steps = outs.Concat(ins).Where(p => type == null || (string)p.Item1[DataGraph.EdgeTypeField] == type);
+                // A self-loop is both an out- and an in-edge: with Both, report it once.
+                if (dir == EdgeDirection.Both) steps = steps.GroupBy(p => p.Item1.Key).Select(g => g.First());
+                return steps.OrderBy(p => p.Item1.Key);
             }
         }
 
@@ -105,20 +106,28 @@ namespace AroAro.DataCore.Plan
             }
         }
 
+        /// <summary>
+        /// Depth-first order. The set of nodes and each node's <c>depth</c> are the same as
+        /// breadth-first (depth = shortest distance from a start node): a node first reached by a long
+        /// path is expanded again when a shorter path reaches it, so nothing within <c>max_depth</c> is
+        /// missed. Nodes are listed in the order depth-first search first discovers them.
+        /// </summary>
         private static IEnumerable<object[]> Dfs(Adjacency adj, List<string> starts, GraphNeighborsNode n)
         {
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            var results = new List<object[]>();
+            var best = new Dictionary<string, (int Depth, string Start, string Via)>(StringComparer.Ordinal);
+            var order = new List<string>();
             void Visit(string node, int depth, string start, string via)
             {
-                if (depth >= n.MinDepth) results.Add(new object[] { node, (long)depth, start, via });
+                if (best.TryGetValue(node, out var known) && known.Depth <= depth) return;
+                if (!best.ContainsKey(node)) order.Add(node);
+                best[node] = (depth, start, via);
                 if (depth == n.MaxDepth) return;
                 foreach (var (edge, next) in adj.Step(node, n.Direction, n.EdgeType))
-                    if (seen.Add(next)) Visit(next, depth + 1, start, (string)edge[DataGraph.EdgeIdField]);
+                    Visit(next, depth + 1, start, (string)edge[DataGraph.EdgeIdField]);
             }
-            foreach (var s in starts.Where(adj.Nodes.ContainsKey).Distinct())
-                if (seen.Add(s)) Visit(s, 0, s, null);
-            return results;
+            foreach (var s in starts.Where(adj.Nodes.ContainsKey).Distinct()) Visit(s, 0, s, null);
+            return order.Where(x => best[x].Depth >= n.MinDepth)
+                .Select(x => new object[] { x, (long)best[x].Depth, best[x].Start, best[x].Via }).ToList();
         }
 
         public static PhysicalNode ShortestPath(ShortestPathNode n, QueryEnvironment env, ExprCompiler exprs, string path)

@@ -150,7 +150,8 @@ namespace AroAro.DataCore.Plan
             var q = this;
             if (after != null)
             {
-                var values = JsonNode.Parse(after).Items.Select(PlanNode.LiteralFromJson).ToList();
+                // Cursor values are typed literals, so decimals, timestamps, dates and ids compare exactly.
+                var values = JsonNode.Parse(after).Items.Select(i => i.Kind == JsonKind.Object && i.Has("expr") ? ScalarExpr.FromJson(i) : PlanNode.LiteralFromJson(i)).ToList();
                 if (values.Count != keys.Count) throw new ArgumentException("The cursor does not match the sort keys.", nameof(after));
                 ScalarExpr cond = null;
                 for (int i = keys.Count - 1; i >= 0; i--)
@@ -172,7 +173,8 @@ namespace AroAro.DataCore.Plan
             return JsonNode.Array(keyFields.Select(f =>
             {
                 int i = page.Schema.IndexOf(f);
-                return DataValues.ToJson(last[i], page.Schema.Fields[i].Type);
+                if (i < 0) throw new ArgumentException($"The page has no field '{f}'.", nameof(keyFields));
+                return new LiteralExpr(last[i], page.Schema.Fields[i].Type).ToJson();
             })).ToString();
         }
 

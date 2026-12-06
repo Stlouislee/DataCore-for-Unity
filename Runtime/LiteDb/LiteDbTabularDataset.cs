@@ -1457,7 +1457,7 @@ namespace AroAro.DataCore.LiteDb
 
         private ILiteDbColumnFacts _columnFactsView;
 
-        private ILiteDbColumnFacts ColumnFacts => _columnFactsView ??= new ColumnFactsView(this);
+        internal ILiteDbColumnFacts ColumnFacts => _columnFactsView ??= new ColumnFactsView(this);
 
         /// <summary>
         /// Drops every cached verdict.

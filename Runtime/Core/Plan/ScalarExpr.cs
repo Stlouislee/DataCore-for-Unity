@@ -172,7 +172,7 @@ namespace AroAro.DataCore.Plan
         {
             switch (value)
             {
-                case null: return DataType.String;
+                case null: return DataType.Null;
                 case bool _: return DataType.Bool;
                 case int _: case short _: case byte _: case sbyte _: case ushort _: return DataType.Int32;
                 case long _: return DataType.Int64;

@@ -66,6 +66,9 @@ namespace AroAro.DataCore
                     { var b = new FloatArray.Builder(); foreach (var v in values) { if (v == null) b.AppendNull(); else b.Append((float)v); } return (FloatType.Default, b.Build()); }
                 case DataTypeKind.Float64:
                     { var b = new DoubleArray.Builder(); foreach (var v in values) { if (v == null) b.AppendNull(); else b.Append((double)v); } return (DoubleType.Default, b.Build()); }
+                case DataTypeKind.Decimal when !FitsDecimal128(values):
+                case DataTypeKind.Timestamp when !FitsNanoseconds(values):
+                    return TextColumn(t, values); // outside Arrow's range for the type: travel as exact text
                 case DataTypeKind.Decimal:
                     {
                         int scale = values.Where(v => v != null).Select(v => Scale((decimal)v)).DefaultIfEmpty(0).Max();
@@ -97,13 +100,33 @@ namespace AroAro.DataCore
                 case DataTypeKind.Binary:
                     { var b = new BinaryArray.Builder(); foreach (var v in values) { if (v == null) b.AppendNull(); else b.Append(((byte[])v).AsSpan()); } return (BinaryType.Default, b.Build()); }
                 default:
-                    {
-                        // Types without a lossless Arrow counterpart travel as their DataCore JSON text.
-                        var b = new StringArray.Builder();
-                        foreach (var v in values) { if (v == null) b.AppendNull(); else b.Append(DataValues.ToJson(v, t).ToString()); }
-                        return (StringType.Default, b.Build());
-                    }
+                    return TextColumn(t, values);
             }
+        }
+
+        /// <summary>Types (or values) without a lossless Arrow counterpart travel as their DataCore JSON text.</summary>
+        private static (IArrowType, IArrowArray) TextColumn(DcType t, List<object> values)
+        {
+            var b = new StringArray.Builder();
+            foreach (var v in values) { if (v == null) b.AppendNull(); else b.Append(DataValues.ToJson(v, t).ToString()); }
+            return (StringType.Default, b.Build());
+        }
+
+        private static bool FitsNanoseconds(List<object> values)
+        {
+            long epoch = DateTimeOffset.FromUnixTimeSeconds(0).UtcTicks;
+            const long limit = long.MaxValue / 100;
+            return values.All(v => v == null || Math.Abs(((DateTimeOffset)v).UtcTicks - epoch) <= limit);
+        }
+
+        /// <summary>Precision 38 must hold the largest integer part plus the largest scale.</summary>
+        private static bool FitsDecimal128(List<object> values)
+        {
+            var present = values.Where(v => v != null).Cast<decimal>().ToList();
+            if (present.Count == 0) return true;
+            int scale = present.Max(Scale);
+            int integerDigits = present.Max(d => decimal.Truncate(Math.Abs(d)) == 0 ? 1 : decimal.Truncate(Math.Abs(d)).ToString(System.Globalization.CultureInfo.InvariantCulture).Length);
+            return integerDigits + scale <= 38;
         }
 
         private static int Scale(decimal d) => (decimal.GetBits(d)[3] >> 16) & 0xFF;
@@ -172,6 +195,7 @@ namespace AroAro.DataCore
                         var s = a.GetString(i);
                         v = t.IsText ? s : DataValues.FromJson(JsonNode.Parse(s), t);
                         break;
+                    // A decimal read from Decimal128 carries the column's scale (7m comes back as 7.000m): equal value, wider scale.
                     case TimestampArray a:
                         var ts = (TimestampType)a.Data.DataType;
                         long raw = a.Values[i];

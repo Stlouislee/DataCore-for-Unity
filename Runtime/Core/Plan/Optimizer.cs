@@ -91,6 +91,7 @@ namespace AroAro.DataCore.Plan
         private static string Alias(PlanNode n) => n switch
         {
             ScanNode s => s.Alias ?? s.Dataset,
+            AliasNode a => a.Alias,
             FilterNode f => Alias(f.Input),
             _ => null
         };

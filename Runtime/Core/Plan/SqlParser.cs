@@ -66,7 +66,9 @@ namespace AroAro.DataCore.Plan
                         if (i < s.Length && (s[i] == '+' || s[i] == '-')) i++;
                         while (i < s.Length && s[i] >= '0' && s[i] <= '9') i++;
                     }
-                    list.Add(new Token { Kind = T.Number, Text = s.Substring(start, i - start), Pos = start });
+                    var text = s.Substring(start, i - start);
+                    if (text.Count(ch => ch == '.') > 1) throw new QueryValidationException($"Bad number '{text}' at position {start}.");
+                    list.Add(new Token { Kind = T.Number, Text = text, Pos = start });
                 }
                 else if (c == '\'' || c == '"')
                 {
@@ -83,7 +85,7 @@ namespace AroAro.DataCore.Plan
                 else if (c == ':' && i + 1 < s.Length && (char.IsLetter(s[i + 1]) || s[i + 1] == '_'))
                 {
                     i++;
-                    while (i < s.Length && (char.IsLetterOrDigit(s[i]) || s[i] == '_' || s[i] == '-')) i++;
+                    while (i < s.Length && (char.IsLetterOrDigit(s[i]) || s[i] == '_')) i++;
                     list.Add(new Token { Kind = T.Param, Text = s.Substring(start + 1, i - start - 1), Pos = start });
                 }
                 else
@@ -113,7 +115,7 @@ namespace AroAro.DataCore.Plan
             {
                 "select", "from", "where", "group", "by", "having", "order", "limit", "offset", "union", "intersect", "except",
                 "join", "inner", "left", "right", "full", "outer", "on", "using", "as", "and", "or", "not", "in", "is", "null",
-                "like", "between", "case", "when", "then", "else", "end", "distinct", "all", "asc", "desc", "exists", "cast", "true", "false", "nulls", "first", "last"
+                "like", "between", "case", "when", "then", "else", "end", "distinct", "all", "asc", "desc", "exists", "cast", "true", "false"
             };
 
             private readonly List<Token> _t;
@@ -146,12 +148,13 @@ namespace AroAro.DataCore.Plan
             // query := core { setop core } [ORDER BY] [LIMIT]
             public PlanNode ParseQuery()
             {
-                var (plan, outputs) = ParseCore();
-                while (IsKw("union") || IsKw("intersect") || IsKw("except"))
+                // INTERSECT binds tighter than UNION and EXCEPT (SQL standard); same level is left-associative.
+                var (plan, outputs) = ParseIntersect();
+                while (IsKw("union") || IsKw("except"))
                 {
-                    var kind = AcceptKw("union") ? SetOperation.Union : AcceptKw("intersect") ? SetOperation.Intersect : Consume(SetOperation.Difference);
+                    var kind = AcceptKw("union") ? SetOperation.Union : Consume(SetOperation.Difference);
                     bool all = AcceptKw("all");
-                    var (right, _) = ParseCore();
+                    var (right, _) = ParseIntersect();
                     plan = new SetOpNode(kind, plan, right, all);
                 }
                 if (AcceptKw("order"))
@@ -161,7 +164,12 @@ namespace AroAro.DataCore.Plan
                     do
                     {
                         var e = ParseExpr();
-                        if (e is LiteralExpr pos && pos.Value is long n && outputs != null && n >= 1 && n <= outputs.Count) e = new ColumnExpr(outputs[(int)n - 1]);
+                        if (e is LiteralExpr pos && pos.Value is long n)
+                        {
+                            if (outputs == null) throw Error("ORDER BY position needs an explicit select list");
+                            if (n < 1 || n > outputs.Count) throw Error($"ORDER BY position {n} is out of range");
+                            e = new ColumnExpr(outputs[(int)n - 1]);
+                        }
                         bool desc = AcceptKw("desc");
                         if (!desc) AcceptKw("asc");
                         bool? nullsFirst = null;
@@ -182,6 +190,19 @@ namespace AroAro.DataCore.Plan
 
             private T2 Consume<T2>(T2 value) { _i++; return value; }
 
+            private (PlanNode, List<string>) ParseIntersect()
+            {
+                var (plan, outputs) = ParseCore();
+                while (IsKw("intersect"))
+                {
+                    _i++;
+                    bool all = AcceptKw("all");
+                    var (right, _) = ParseCore();
+                    plan = new SetOpNode(SetOperation.Intersect, plan, right, all);
+                }
+                return (plan, outputs);
+            }
+
             private long IntLiteral()
             {
                 var t = Next();
@@ -194,7 +215,17 @@ namespace AroAro.DataCore.Plan
             {
                 bool allOutputs = outputs == null || keys.All(k => k.Expr.ReferencedColumns().All(outputs.Contains));
                 if (allOutputs || !(plan is ProjectNode p)) return new SortNode(plan, keys);
-                return new ProjectNode(new SortNode(p.Input, keys), p.Fields);
+                // Sorting below the projection: names that are output aliases mean the aliased
+                // expression (output names take precedence over input columns, as in SQL).
+                var byName = p.Fields.ToDictionary(f => f.Name, f => f.Expr, StringComparer.Ordinal);
+                ScalarExpr Sub(ScalarExpr e)
+                {
+                    if (e is ColumnExpr c && byName.TryGetValue(c.Name, out var x)) return x;
+                    var ch = e.Children.ToList();
+                    return ch.Count == 0 ? e : e.WithChildren(ch.Select(Sub).ToList());
+                }
+                var rewritten = keys.Select(k => new SortKey(Sub(k.Expr), k.Descending, k.NullsFirst)).ToList();
+                return new ProjectNode(new SortNode(p.Input, rewritten), p.Fields);
             }
 
             private (PlanNode Plan, List<string> Outputs) ParseCore()
@@ -340,7 +371,8 @@ namespace AroAro.DataCore.Plan
                     var sub = ParseQuery();
                     ExpectSym(")");
                     AcceptKw("as");
-                    if (Peek().Kind == T.Ident && !Reserved.Contains(Peek().Text) || Peek().Kind == T.QuotedIdent) Identifier(); // alias of a derived table: fields keep their names
+                    if (Peek().Kind == T.Ident && !Reserved.Contains(Peek().Text) || Peek().Kind == T.QuotedIdent)
+                        return new AliasNode(sub, Identifier());
                     return sub;
                 }
                 string name = Identifier();
@@ -457,7 +489,7 @@ namespace AroAro.DataCore.Plan
                 {
                     if (AcceptSym("+")) e = new BinaryExpr(BinaryOperator.Add, e, ParseMultiplicative());
                     else if (AcceptSym("-")) e = new BinaryExpr(BinaryOperator.Subtract, e, ParseMultiplicative());
-                    else if (AcceptSym("||")) e = new CallExpr("concat", new[] { e, ParseMultiplicative() });
+                    else if (AcceptSym("||")) e = new CallExpr("concat_strict", new[] { e, ParseMultiplicative() });
                     else return e;
                 }
             }

@@ -82,6 +82,7 @@ namespace AroAro.DataCore.Plan
                 case "sort": return new SortNode(Input(n), n.Required("keys").Items.Select(SortKey.FromJson).ToArray());
                 case "limit": return new LimitNode(Input(n), n.Has("limit") ? n["limit"].AsInt64() : (long?)null, n.GetInt64("offset"));
                 case "distinct": return new DistinctNode(Input(n));
+                case "alias": return new AliasNode(Input(n), n.Required("alias").AsString());
                 case "join":
                     return new JoinNode(ScalarExpr.ParseEnum<JoinKind>(n.GetString("kind", "inner")), FromJson(n.Required("left")), FromJson(n.Required("right")),
                         n.Has("on") ? ReadPredicate(n["on"]) : null,
@@ -417,6 +418,23 @@ namespace AroAro.DataCore.Plan
             if (Offset != 0) o.Set("offset", Offset);
             return o;
         }
+    }
+
+    /// <summary>Gives an input a qualifier (<c>alias.field</c>), e.g. a derived table in SQL.</summary>
+    public sealed class AliasNode : PlanNode
+    {
+        public AliasNode(PlanNode input, string alias)
+        {
+            Input = input ?? throw new ArgumentNullException(nameof(input));
+            Alias = string.IsNullOrEmpty(alias) ? throw new ArgumentException("An alias is required.", nameof(alias)) : alias;
+        }
+
+        public PlanNode Input { get; }
+        public string Alias { get; }
+        public override string Operator => "alias";
+        public override IReadOnlyList<PlanNode> Inputs => new[] { Input };
+        public override PlanNode WithInputs(IReadOnlyList<PlanNode> i) => new AliasNode(i[0], Alias);
+        public override JsonNode ToJson() => Head().Set("input", Input.ToJson()).Set("alias", Alias);
     }
 
     public sealed class DistinctNode : PlanNode

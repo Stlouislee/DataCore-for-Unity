@@ -242,6 +242,7 @@ namespace AroAro.DataCore.Plan
                         return new LimitOp(CompileNode(l.Input, env, path), l.Limit, l.Offset);
                     }
                 case DistinctNode d: return new DistinctOp(CompileNode(d.Input, env, path));
+                case AliasNode al: return Requalify(CompileNode(al.Input, env, path), al.Alias);
                 case JoinNode j: return Join(j, env, exprs, path);
                 case SetOpNode s: return SetOp(s, env, path);
                 case WindowNode w: return Window(w, env, exprs, path);
@@ -286,6 +287,7 @@ namespace AroAro.DataCore.Plan
             }
             if (_named.TryGetValue(s.Dataset, out var named))
             {
+                env.DatasetsRead.Add(s.Dataset);
                 PhysicalNode node = CompileNode(Optimizer.Optimize(named), env, path + "/named:" + s.Dataset);
                 if (s.Alias != null) node = Requalify(node, s.Alias);
                 if (predicate != null) node = new FilterOp(node, exprs.CompilePredicate(predicate, new Scope(node.Fields), path), Describe(predicate));
@@ -310,8 +312,9 @@ namespace AroAro.DataCore.Plan
                     residual = BinaryExpr.AndAll(conj.Except(accepted));
                 }
                 long? pushedLimit = env.Options.AllowPushdown && source is IPushdownSource && residual == null ? limit : null;
-                if (pushed != null) new ExprCompiler(env).CompilePredicate(pushed, new Scope(fields), path); // validate types
-                PhysicalNode node = new SourceScan(source, fields, pushed, pushedLimit);
+                // Validates the pushed condition and doubles as the fallback if the source declines at run time.
+                var fallback = pushed != null ? new ExprCompiler(env).CompilePredicate(pushed, new Scope(fields), path) : null;
+                PhysicalNode node = new SourceScan(source, fields, pushed, pushedLimit, fallback);
                 if (residual != null) node = new FilterOp(node, exprs.CompilePredicate(residual, new Scope(fields), path), Describe(residual));
                 if (limit.HasValue && pushedLimit == null) node = new LimitOp(node, limit, 0);
                 return node;
@@ -501,6 +504,7 @@ namespace AroAro.DataCore.Plan
         private static string QualifierOf(PlanNode n, string fallback) => n switch
         {
             ScanNode s => s.Alias ?? s.Dataset,
+            AliasNode a => a.Alias,
             FilterNode f => QualifierOf(f.Input, fallback),
             _ => fallback
         };
@@ -724,8 +728,11 @@ namespace AroAro.DataCore.Plan
         public IEnumerable<IReadOnlyList<object[]>> Batches()
         {
             var batch = new List<object[]>(_batchSize);
+            long total = 0;
             foreach (var r in _plan.Run(_env))
             {
+                if (++total > _env.Options.MaxResultRows)
+                    throw new QueryLimitException("max_result_rows", _env.Options.MaxResultRows, $"The result has more than {_env.Options.MaxResultRows} rows.");
                 batch.Add(r);
                 if (batch.Count == _batchSize) { yield return batch; batch = new List<object[]>(_batchSize); }
             }

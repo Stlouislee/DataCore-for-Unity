@@ -84,6 +84,7 @@ namespace AroAro.DataCore.Plan
         /// <summary>Two types whose values can be compared with each other.</summary>
         public static bool Comparable(DataType a, DataType b)
         {
+            if (a.Kind == DataTypeKind.Null || b.Kind == DataTypeKind.Null) return true;
             if (a.IsNumeric && b.IsNumeric) return true;
             if (a.IsText && b.IsText) return true;
             if (a.Kind == b.Kind) return a.IsOrderable || a.Kind == DataTypeKind.Binary || a.Kind == DataTypeKind.Coordinate || a.Kind == DataTypeKind.BlobRef;
@@ -93,6 +94,8 @@ namespace AroAro.DataCore.Plan
         /// <summary>A type every value of both types fits, for CASE/COALESCE/UNION.</summary>
         public static bool TryCommon(DataType a, DataType b, out DataType common)
         {
+            if (a.Kind == DataTypeKind.Null) { common = b; return true; }
+            if (b.Kind == DataTypeKind.Null) { common = a; return true; }
             if (a.Equals(b)) { common = a; return true; }
             if (a.IsNumeric && b.IsNumeric) { common = Arithmetic(a, b); return true; }
             if (a.IsText && b.IsText) { common = DataType.String; return true; }
@@ -217,6 +220,11 @@ namespace AroAro.DataCore.Plan
                 return err == null;
             }, a => ((string)a[1]).Length == 0 ? (string)a[0] : ((string)a[0]).Replace((string)a[1], (string)a[2])));
             r.Register(new ConcatFunction());
+            // SQL "||": missing in, missing out (unlike concat, which skips missing parts).
+            r.Register(Fn("concat_strict", (IReadOnlyList<DataType> t, out DataType res, out string err) =>
+            {
+                res = DataType.String; err = t.Count >= 1 ? null : "concat_strict needs arguments"; return err == null;
+            }, a => string.Concat(a.Select(DataValues.ToCanonicalString))));
 
             // Math
             r.Register(Fn("abs", NumericSame(), a => a[0] switch
