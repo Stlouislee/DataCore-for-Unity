@@ -133,10 +133,29 @@ namespace AroAro.DataCore.Models
     /// <summary>Simple text retrieval: case-insensitive word matching.</summary>
     public static class TextSearch
     {
+        /// <summary>
+        /// Lower-cased words split at anything that is not a letter or digit; runs of CJK characters (no
+        /// spaces between words) become overlapping two-character tokens, so "数据平台" matches "数据".
+        /// </summary>
         public static IReadOnlyList<string> Words(string text)
-            => (text ?? "").ToLowerInvariant().Split(Separators(text), StringSplitOptions.RemoveEmptyEntries);
+        {
+            var words = new List<string>();
+            var t = (text ?? "").ToLowerInvariant();
+            int i = 0;
+            while (i < t.Length)
+            {
+                if (!char.IsLetterOrDigit(t[i])) { i++; continue; }
+                int start = i;
+                bool cjk = IsCjk(t[i]);
+                while (i < t.Length && char.IsLetterOrDigit(t[i]) && IsCjk(t[i]) == cjk) i++;
+                if (!cjk) { words.Add(t.Substring(start, i - start)); continue; }
+                if (i - start == 1) words.Add(t.Substring(start, 1));
+                for (int k = start; k + 1 < i; k++) words.Add(t.Substring(k, 2));
+            }
+            return words;
+        }
 
-        private static char[] Separators(string text) => (text ?? "").Where(c => !char.IsLetterOrDigit(c)).Distinct().ToArray();
+        private static bool IsCjk(char c) => (c >= 0x4E00 && c <= 0x9FFF) || (c >= 0x3400 && c <= 0x4DBF) || (c >= 0x3040 && c <= 0x30FF) || (c >= 0xAC00 && c <= 0xD7AF) || (c >= 0xF900 && c <= 0xFAFF);
 
         /// <summary>1 + log(1 + matches) when every query word occurs, otherwise the share of query words found (&lt; 1).</summary>
         public static double Score(string text, string query)

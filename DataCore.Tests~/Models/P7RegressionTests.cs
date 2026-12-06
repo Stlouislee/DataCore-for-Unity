@@ -261,3 +261,15 @@ public class P7LowSeverityRegressionTests : IDisposable
         Assert.Equal(before, _ctx.Extensions.For(ExtensionPoints.DataModel).Count);
     }
 }
+
+public class TextSearchCjkTests
+{
+    [Fact]
+    public void Cjk_Text_Is_Searchable_Without_Spaces()
+    {
+        Assert.True(TextSearch.Score("DataCore 是一个数据平台", "数据") >= 1);
+        Assert.True(TextSearch.Score("DataCore 是一个数据平台", "数据平台 datacore") >= 1);
+        Assert.True(TextSearch.Score("DataCore 是一个数据平台", "图表") < 1);
+        Assert.Equal(new[] { "hello", "world" }, TextSearch.Words("Hello, world!"));
+    }
+}
