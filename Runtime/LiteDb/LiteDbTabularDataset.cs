@@ -328,7 +328,7 @@ namespace AroAro.DataCore.LiteDb
                 // A failed checkpoint is not a failed write: the data is committed either way, and
                 // the log will be folded in on the next attempt or on open. Worth knowing about,
                 // never worth losing the column over.
-                UnityEngine.Debug.LogWarning(
+                AroAro.DataCore.Platform.DataCoreLog.Warning(
                     $"[DataCore] Checkpoint after writing a column failed: {ex.Message}");
             }
         }
@@ -445,7 +445,7 @@ namespace AroAro.DataCore.LiteDb
                 // Declining on failure keeps the caller working: it falls back to the in-memory
                 // path and gets a correct answer more slowly, which beats an exception from an
                 // optimisation.
-                UnityEngine.Debug.LogWarning(
+                AroAro.DataCore.Platform.DataCoreLog.Warning(
                     $"[DataCore] Engine-side statistics for '{column}' failed, "
                     + $"falling back to a scan: {ex.Message}");
                 return null;
@@ -1670,7 +1670,7 @@ namespace AroAro.DataCore.LiteDb
                 dataRows.RemoveRange(
                     AroAro.DataCore.Query.DataCoreLimits.MaxImportRows, discarded);
 
-                UnityEngine.Debug.LogWarning(
+                AroAro.DataCore.Platform.DataCoreLog.Warning(
                     $"[DataCore] '{Name}' was truncated to "
                     + $"{AroAro.DataCore.Query.DataCoreLimits.MaxImportRows:N0} rows; {discarded:N0} were not "
                     + "imported. Aggregates and totals describe the imported rows only.");
@@ -1707,7 +1707,7 @@ namespace AroAro.DataCore.LiteDb
                     : vote.DescribeSuggestion(headers[col]);
                 if (note != null)
                 {
-                    UnityEngine.Debug.LogWarning($"[DataCore] {note}");
+                    AroAro.DataCore.Platform.DataCoreLog.Warning($"[DataCore] {note}");
                 }
             }
 
@@ -2015,31 +2015,17 @@ namespace AroAro.DataCore.LiteDb
 
         private void RegisterLifecycleCallbacks()
         {
-#if UNITY_2019_1_OR_NEWER
-            UnityEngine.Application.focusChanged += OnFocusChanged;
-            UnityEngine.Application.quitting += OnApplicationQuitting;
-#endif
+            AroAro.DataCore.Platform.DataCoreHost.Suspending += OnHostSuspending;
+            AroAro.DataCore.Platform.DataCoreHost.Quitting += OnHostSuspending;
         }
 
         private void UnregisterLifecycleCallbacks()
         {
-#if UNITY_2019_1_OR_NEWER
-            UnityEngine.Application.focusChanged -= OnFocusChanged;
-            UnityEngine.Application.quitting -= OnApplicationQuitting;
-#endif
+            AroAro.DataCore.Platform.DataCoreHost.Suspending -= OnHostSuspending;
+            AroAro.DataCore.Platform.DataCoreHost.Quitting -= OnHostSuspending;
         }
 
-#if UNITY_2019_1_OR_NEWER
-        private void OnFocusChanged(bool hasFocus)
-        {
-            if (!hasFocus) FlushMetadata();
-        }
-
-        private void OnApplicationQuitting()
-        {
-            FlushMetadata();
-        }
-#endif
+private void OnHostSuspending() => FlushMetadata();
 
         private List<string> ParseCsvLine(string line, char delimiter)
         {

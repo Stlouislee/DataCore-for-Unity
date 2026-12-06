@@ -5,9 +5,6 @@ using System.Linq;
 using System.Threading;
 using LiteDB;
 
-#if UNITY_2019_1_OR_NEWER
-using UnityEngine;
-#endif
 
 namespace AroAro.DataCore.LiteDb
 {
@@ -80,9 +77,7 @@ namespace AroAro.DataCore.LiteDb
                     if (info.Length == 0)
                     {
                         File.Delete(DatabasePath);
-#if UNITY_2019_1_OR_NEWER
-                        Debug.LogWarning($"[LiteDbDataStore] Deleted 0-byte database file: {DatabasePath}");
-#endif
+                        AroAro.DataCore.Platform.DataCoreLog.Warning($"[LiteDbDataStore] Deleted 0-byte database file: {DatabasePath}");
                     }
                 }
                 catch (Exception) { /* ignore access errors here, let LiteDB handle it */ }
@@ -128,15 +123,11 @@ namespace AroAro.DataCore.LiteDb
                         DeleteFileWithRetry(DatabasePath, maxWaitMs: 1000);
                         DeleteFileWithRetry(DatabasePath + "-log", maxWaitMs: 1000);
 
-#if UNITY_2019_1_OR_NEWER
-                        Debug.LogWarning($"[LiteDbDataStore] Database corruption detected ({ex.Message}). Deleted and retrying ({retryCount}/{maxRetries}): {DatabasePath}");
-#endif
+                        AroAro.DataCore.Platform.DataCoreLog.Warning($"[LiteDbDataStore] Database corruption detected ({ex.Message}). Deleted and retrying ({retryCount}/{maxRetries}): {DatabasePath}");
                     }
                     catch (Exception deleteEx)
                     {
-#if UNITY_2019_1_OR_NEWER
-                        Debug.LogError($"[LiteDbDataStore] Failed to delete corrupted database: {deleteEx.Message}");
-#endif
+                        AroAro.DataCore.Platform.DataCoreLog.Error($"[LiteDbDataStore] Failed to delete corrupted database: {deleteEx.Message}");
                         throw new Exception($"Failed to recover from database corruption: {deleteEx.Message}", deleteEx);
                     }
                 }
@@ -731,11 +722,7 @@ namespace AroAro.DataCore.LiteDb
 
             if (!Path.IsPathRooted(path))
             {
-#if UNITY_2019_1_OR_NEWER
-                return Path.Combine(Application.persistentDataPath, path);
-#else
-                return Path.GetFullPath(path);
-#endif
+                return Path.Combine(AroAro.DataCore.Platform.DataCoreHost.PersistentDataPath, path);
             }
             return path;
         }

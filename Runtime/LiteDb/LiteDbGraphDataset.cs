@@ -559,31 +559,17 @@ namespace AroAro.DataCore.LiteDb
 
         private void RegisterLifecycleCallbacks()
         {
-#if UNITY_2019_1_OR_NEWER
-            UnityEngine.Application.focusChanged += OnFocusChanged;
-            UnityEngine.Application.quitting += OnApplicationQuitting;
-#endif
+            AroAro.DataCore.Platform.DataCoreHost.Suspending += OnHostSuspending;
+            AroAro.DataCore.Platform.DataCoreHost.Quitting += OnHostSuspending;
         }
 
         private void UnregisterLifecycleCallbacks()
         {
-#if UNITY_2019_1_OR_NEWER
-            UnityEngine.Application.focusChanged -= OnFocusChanged;
-            UnityEngine.Application.quitting -= OnApplicationQuitting;
-#endif
+            AroAro.DataCore.Platform.DataCoreHost.Suspending -= OnHostSuspending;
+            AroAro.DataCore.Platform.DataCoreHost.Quitting -= OnHostSuspending;
         }
 
-#if UNITY_2019_1_OR_NEWER
-        private void OnFocusChanged(bool hasFocus)
-        {
-            if (!hasFocus) FlushMetadata();
-        }
-
-        private void OnApplicationQuitting()
-        {
-            FlushMetadata();
-        }
-#endif
+private void OnHostSuspending() => FlushMetadata();
 
 
 

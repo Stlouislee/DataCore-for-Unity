@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Mirrors Runtime/Composition/AroAro.DataCore.Runtime.asmdef -->
+  <ItemGroup>
+    <Compile Include="../Runtime/Composition/**/*.cs" />
+    <ProjectReference Include="AroAro.DataCore.Core.csproj" />
+    <ProjectReference Include="AroAro.DataCore.LiteDb.csproj" />
+    <Reference Include="LiteDB"><HintPath>../Runtime/Plugins/LiteDB.dll</HintPath></Reference>
+    <Reference Include="Microsoft.Data.Analysis"><HintPath>../Runtime/Plugins/Microsoft.Data.Analysis.dll</HintPath></Reference>
+    <Reference Include="Apache.Arrow"><HintPath>../Runtime/Plugins/Apache.Arrow.dll</HintPath></Reference>
+    <Reference Include="Microsoft.ML.DataView"><HintPath>../Runtime/Plugins/Microsoft.ML.DataView.dll</HintPath></Reference>
+    <Reference Include="System.Collections.Immutable"><HintPath>../Runtime/Plugins/System.Collections.Immutable.dll</HintPath></Reference>
+  </ItemGroup>
+</Project>
