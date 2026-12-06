@@ -38,21 +38,28 @@ namespace AroAro.DataCore.Workspaces
             // Everything is found through index files, so files an earlier save left behind are ignored on open.
             var datasets = WriteContext(fs, path, context, includeShared: true);
             var workspaces = JsonNode.Array();
-            foreach (var w in context.Workspaces.All)
+            // Parents before children (they are restored in this order); directories are named by id,
+            // never by user-chosen names, so names cannot collide or escape the project directory.
+            int Depth(Workspace x) { int d = 0; for (var p = x.Parent; p != null; p = p.Parent) d++; return d; }
+            foreach (var w in context.Workspaces.All.OrderBy(Depth).ThenBy(x => x.Name, StringComparer.Ordinal))
             {
-                string dir = Combine(path, "workspaces", Safe(w.Name));
+                string dir = Combine(path, "workspaces", w.Id);
                 var meta = JsonNode.Object().Set("name", w.Name).Set("id", w.Id).SetIf("parent", w.Parent?.Name).Set("created", w.Created.ToString("o"));
                 WriteContext(fs, dir, w.Context, includeShared: false);
-                meta.Set("base", WriteStates(fs, Combine(dir, "base"), w.ForkPointSnapshot.Values));
+                meta.Set("base", WriteStates(fs, Combine(dir, "base"), w.ForkPointSnapshot.Values, w.Context.Types));
                 var cps = JsonNode.Array();
+                int cpi = 0;
                 foreach (var cp in w.Checkpoints)
-                    cps.Add(JsonNode.Object().Set("name", cp.Name).SetIf("note", cp.Note).Set("at", cp.At.ToString("o"))
-                        .Set("datasets", WriteStates(fs, Combine(dir, "checkpoints", Safe(cp.Name)), cp.States.Values)));
+                {
+                    string cpDir = "cp" + (cpi++).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    cps.Add(JsonNode.Object().Set("name", cp.Name).Set("dir", cpDir).SetIf("note", cp.Note).Set("at", cp.At.ToString("o"))
+                        .Set("datasets", WriteStates(fs, Combine(dir, "checkpoints", cpDir), cp.States.Values, w.Context.Types)));
+                }
                 meta.Set("checkpoints", cps);
                 meta.Set("history", JsonNode.Array(w.History.Select(e => JsonNode.Object().Set("at", e.At.ToString("o")).Set("kind", e.Kind).Set("message", e.Message)
                     .SetIf("dataset", e.Dataset).SetIf("source", e.Source))));
                 WriteJson(fs, Combine(dir, "workspace.json"), meta);
-                workspaces.Add(JsonNode.From(w.Name));
+                workspaces.Add(JsonNode.Object().Set("name", w.Name).Set("id", w.Id));
             }
             var manifest = JsonNode.Object()
                 .Set("format", FormatName).Set("format_version", (long)FormatVersion)
@@ -66,8 +73,8 @@ namespace AroAro.DataCore.Workspaces
         private static JsonNode WriteContext(IFileSystem fs, string dir, DataContext ctx, bool includeShared)
         {
             var states = DatasetState.CaptureAll(ctx).Values.ToList();
-            var names = WriteStates(fs, Combine(dir, "datasets"), states);
-            foreach (var s in states) WriteJson(fs, Combine(dir, "schemas", Safe(s.Name) + ".json"), StoredJson(s.Stored));
+            var names = WriteStates(fs, Combine(dir, "datasets"), states, ctx.Types);
+            foreach (var s in states) WriteJson(fs, Combine(dir, "schemas", s.Id + ".json"), StoredJson(s.Stored));
             WriteJson(fs, Combine(dir, "queries", "queries.json"), JsonNode.Array(ctx.Queries.NamedQueries.OrderBy(k => k.Key, StringComparer.Ordinal)
                 .Select(kv => JsonNode.Object().Set("name", kv.Key).Set("plan", kv.Value.ToJson()))));
             WriteJson(fs, Combine(dir, "dataflows", "views.json"), JsonNode.Array(ctx.Views.All.Where(v => !v.Name.StartsWith("binding:", StringComparison.Ordinal)).Select(v => JsonNode.Object()
@@ -87,15 +94,17 @@ namespace AroAro.DataCore.Workspaces
                 .Select(e => JsonNode.Object().Set("name", e.Name).SetIf("description", e.Description))));
             // Pinned versions, lineage and artifacts.
             var pins = JsonNode.Array();
+            int pi = 0;
             foreach (var p in ctx.Versions.Pins)
             {
-                string pd = Combine(dir, "versions", Safe(p.Dataset) + "@v" + p.Version);
-                WriteStates(fs, pd, new[] { p.State });
-                pins.Add(JsonNode.Object().Set("dataset", p.Dataset).Set("version", p.Version).SetIf("reason", p.Reason));
+                string pdir = "pin" + (pi++).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                WriteStates(fs, Combine(dir, "versions", pdir), new[] { p.State }, ctx.Types);
+                pins.Add(JsonNode.Object().Set("dataset", p.Dataset).Set("version", p.Version).Set("dir", pdir).SetIf("reason", p.Reason));
             }
             WriteJson(fs, Combine(dir, "versions", "pins.json"), pins);
             WriteText(fs, Combine(dir, "lineage", "lineage.jsonl"), string.Join("\n", ctx.Lineage.History.AsEnumerable().Reverse().Select(r => r.ToJson().ToJson())));
             var arts = JsonNode.Array();
+            int ai = 0;
             foreach (var a in ctx.Artifacts.All)
             {
                 var o = JsonNode.Object().Set("name", a.Name).Set("kind", a.Kind.ToString()).Set("media_type", a.MediaType).SetIf("description", a.Description)
@@ -103,7 +112,7 @@ namespace AroAro.DataCore.Workspaces
                 if (a.DatasetVersion.HasValue) o.Set("dataset_version", a.DatasetVersion.Value);
                 if (a.Content != null)
                 {
-                    string file = Safe(a.Name) + ".bin";
+                    string file = "artifact" + (ai++).ToString(System.Globalization.CultureInfo.InvariantCulture) + ".bin";
                     using (var st = fs.OpenWrite(Combine(dir, "artifacts", file))) st.Write(a.Content, 0, a.Content.Length);
                     o.Set("file", file);
                 }
@@ -115,7 +124,7 @@ namespace AroAro.DataCore.Workspaces
             return names;
         }
 
-        private static JsonNode WriteStates(IFileSystem fs, string dir, IEnumerable<DatasetState> states)
+        private static JsonNode WriteStates(IFileSystem fs, string dir, IEnumerable<DatasetState> states, TypeResolver types)
         {
             var list = JsonNode.Array();
             foreach (var s in states)
@@ -129,7 +138,7 @@ namespace AroAro.DataCore.Workspaces
                     foreach (var r in c.Value.Records)
                     {
                         var v = JsonNode.Object();
-                        foreach (var f in schema.Fields) v.Set(f.Name, DataValues.ToJson(r[f.Name], f.Type));
+                        foreach (var f in schema.Fields) v.Set(f.Name, DataValues.ToJson(r[f.Name], f.Type, types));
                         sb.Append(JsonNode.Object().Set("k", r.Key.ToStorageString()).Set("v", v).ToJson()).Append('\n');
                     }
                     WriteText(fs, Combine(d, c.Key + ".jsonl"), sb.ToString());
@@ -168,7 +177,7 @@ namespace AroAro.DataCore.Workspaces
                 ReadContext(fs, path, ctx);
                 foreach (var wn in manifest["workspaces"]?.Items ?? Array.Empty<JsonNode>())
                 {
-                    string dir = Combine(path, "workspaces", Safe(wn.AsString()));
+                    string dir = Combine(path, "workspaces", CheckId(wn.Required("id").AsString()));
                     var meta = ReadJson(fs, Combine(dir, "workspace.json"));
                     var parent = meta.GetString("parent");
                     var w = ctx.Workspaces.Restore(meta.Required("name").AsString(), parent == null ? null : ctx.Workspaces[parent],
@@ -178,7 +187,7 @@ namespace AroAro.DataCore.Workspaces
                     foreach (var cp in meta["checkpoints"]?.Items ?? Array.Empty<JsonNode>())
                         w.RestoreCheckpoint(new Checkpoint(cp.Required("name").AsString(), cp.GetString("note"),
                             DateTimeOffset.Parse(cp.Required("at").AsString(), System.Globalization.CultureInfo.InvariantCulture),
-                            ReadStates(fs, Combine(dir, "checkpoints", Safe(cp.Required("name").AsString())), cp["datasets"], ctx.Types).ToDictionary(s => s.Id, StringComparer.Ordinal)));
+                            ReadStates(fs, Combine(dir, "checkpoints", CheckId(cp.Required("dir").AsString())), cp["datasets"], ctx.Types).ToDictionary(s => s.Id, StringComparer.Ordinal)));
                     foreach (var e in meta["history"]?.Items ?? Array.Empty<JsonNode>())
                         w.RestoreEvent(new WorkspaceEvent(DateTimeOffset.Parse(e.Required("at").AsString(), System.Globalization.CultureInfo.InvariantCulture),
                             e.GetString("kind"), e.GetString("message"), e.GetString("dataset"), e.GetString("source")));
@@ -224,7 +233,7 @@ namespace AroAro.DataCore.Workspaces
                 });
             foreach (var p in ReadJson(fs, Combine(dir, "versions", "pins.json"))?.Items ?? Array.Empty<JsonNode>())
             {
-                string pd = Combine(dir, "versions", Safe(p.Required("dataset").AsString()) + "@v" + p.GetInt64("version"));
+                string pd = Combine(dir, "versions", CheckId(p.Required("dir").AsString()));
                 var state = ReadStates(fs, pd, null, ctx.Types).FirstOrDefault();
                 if (state != null) ctx.Versions.Restore(p.Required("dataset").AsString(), p.GetInt64("version"), state, p.GetString("reason"));
             }
@@ -235,7 +244,7 @@ namespace AroAro.DataCore.Workspaces
             {
                 byte[] content = null;
                 if (a.Has("file"))
-                    using (var st = fs.OpenRead(Combine(dir, "artifacts", a.Required("file").AsString())))
+                    using (var st = fs.OpenRead(Combine(dir, "artifacts", CheckId(a.Required("file").AsString()))))
                     using (var ms = new MemoryStream()) { st.CopyTo(ms); content = ms.ToArray(); }
                 var md = a["metadata"]?.Members.ToDictionary(m => m.Key, m => m.Value.AsString());
                 ctx.Artifacts.Save(new DataArtifact(a.Required("name").AsString(), (ArtifactKind)Enum.Parse(typeof(ArtifactKind), a.Required("kind").AsString()),
@@ -248,7 +257,7 @@ namespace AroAro.DataCore.Workspaces
         private static List<DatasetState> ReadStates(IFileSystem fs, string dir, JsonNode list, TypeResolver types)
         {
             list ??= ReadJson(fs, Combine(dir, "index.json"));
-            return (list?.Items ?? Array.Empty<JsonNode>()).Select(d => ReadState(fs, Combine(dir, d.Required("id").AsString()), types)).ToList();
+            return (list?.Items ?? Array.Empty<JsonNode>()).Select(d => ReadState(fs, Combine(dir, CheckId(d.Required("id").AsString())), types)).ToList();
         }
 
         private static DatasetState ReadState(IFileSystem fs, string dir, TypeResolver types)
@@ -287,12 +296,12 @@ namespace AroAro.DataCore.Workspaces
 
         internal static string Combine(params string[] parts) => string.Join("/", parts.Where(p => !string.IsNullOrEmpty(p)).Select(p => p.TrimEnd('/', '\\')));
 
-        /// <summary>File-name safe form of a name (keeps it readable).</summary>
-        internal static string Safe(string name)
+        /// <summary>Ids used as path segments must be plain (a tampered project cannot reach outside its directory).</summary>
+        internal static string CheckId(string id)
         {
-            var sb = new StringBuilder();
-            foreach (var ch in name) sb.Append(char.IsLetterOrDigit(ch) || ch == '-' || ch == '_' || ch == '.' ? ch : '_');
-            return sb.Length == 0 ? "_" : sb.ToString();
+            if (string.IsNullOrEmpty(id) || id.Length > 128 || id.Any(ch => !(char.IsLetterOrDigit(ch) || ch == '-' || ch == '_' || ch == '.')) || id.Contains(".."))
+                throw new FormatException($"Invalid identifier '{id}' in project file.");
+            return id;
         }
 
         internal static void WriteJson(IFileSystem fs, string path, JsonNode node) => WriteText(fs, path, node.ToJson(indented: true));

@@ -9,10 +9,12 @@ using AroAro.DataCore.Serialization;
 namespace AroAro.DataCore.Model
 {
     /// <summary>
-    /// Keeps a context's data in plain files (SPEC §12.1 File-based): a <c>catalog.json</c> and
-    /// one JSON-lines file per collection, through the platform's <see cref="IFileSystem"/>.
-    /// A commit writes changed collections to new files and then replaces the catalog, which
-    /// names the files in use: a crash before the catalog is written leaves the previous state.
+    /// Keeps a context's data in plain files (SPEC §12.1 File-based): numbered catalogs
+    /// (<c>catalog.{generation}.json</c>) and one file per collection, through the platform's
+    /// <see cref="IFileSystem"/>. A commit writes changed collections to new files, then a new
+    /// catalog naming them, and only then removes the previous generation. Opening uses the newest
+    /// catalog that is complete, so a crash at any point leaves the last committed state. One
+    /// context at a time: a lock file is held while open.
     /// </summary>
     public sealed class FileStorageProvider : IStorageProvider
     {
@@ -36,12 +38,20 @@ namespace AroAro.DataCore.Model
 
         private string Path(string name) => _dir + "/" + name;
 
+        private Stream _lock;
+
         public void Open(TypeResolver types)
         {
             _types = types;
-            var text = Read(Path("catalog.json"));
-            if (text == null) return;
-            var n = JsonNode.Parse(text);
+            try { _lock = _fs.OpenWrite(Path("lock")); }
+            catch (IOException ex) { throw new StorageException($"'{_dir}' is already open by another context or process.", ex); }
+            JsonNode n = null;
+            foreach (var file in _fs.List(_dir, "catalog.*.json").OrderByDescending(Generation))
+            {
+                try { n = JsonNode.Parse(Read(file.Contains("/") || file.Contains("\\") ? file : Path(file))); break; }
+                catch (FormatException) { /* incomplete (crash while writing): use the previous generation */ }
+            }
+            if (n == null) return;
             _generation = n.GetInt64("generation");
             _catalog = n.Required("datasets").Items.Select(Workspaces.DataProject.StoredFromJson).ToDictionary(d => d.Id, StringComparer.Ordinal);
             _files = n.Required("files").Members.ToDictionary(m => m.Key, m => m.Value.AsString(), StringComparer.Ordinal);
@@ -114,7 +124,7 @@ namespace AroAro.DataCore.Model
                 // 2. The catalog: from here on the new state is the state.
                 var fileMap = JsonNode.Object();
                 foreach (var kv in files.OrderBy(k => k.Key, StringComparer.Ordinal)) fileMap.Set(kv.Key, kv.Value);
-                Write(Path("catalog.json"), JsonNode.Object().Set("format", "datacore-files").Set("version", 1L).Set("generation", gen)
+                Write(Path($"catalog.{gen}.json"), JsonNode.Object().Set("format", "datacore-files").Set("version", 1L).Set("generation", gen)
                     .Set("datasets", JsonNode.Array(catalog.Values.OrderBy(d => d.Id, StringComparer.Ordinal).Select(Workspaces.DataProject.StoredJson)))
                     .Set("files", fileMap).ToJson(indented: true));
                 _generation = gen;
@@ -123,8 +133,9 @@ namespace AroAro.DataCore.Model
                 foreach (var kv in changed) _cache[kv.Key] = kv.Value;
                 foreach (var id in commit.DroppedDatasetIds)
                     foreach (var k in _cache.Keys.Where(k => k.StartsWith(id + "/", StringComparison.Ordinal)).ToList()) _cache.Remove(k);
-                // 3. Clean up files no longer referenced (best effort).
+                // 3. Clean up files no longer referenced, and older catalogs (best effort).
                 foreach (var f in obsolete) { try { _fs.Delete(Path(f)); } catch (IOException) { } }
+                foreach (var old in _fs.List(_dir, "catalog.*.json").Where(f => Generation(f) < gen).ToList()) { try { _fs.Delete(old); } catch (IOException) { } }
             }
         }
 
@@ -163,6 +174,19 @@ namespace AroAro.DataCore.Model
             }
         }
 
-        public void Dispose() { }
+        private static long Generation(string file)
+        {
+            var name = System.IO.Path.GetFileName(file);
+            var parts = name.Split('.');
+            return parts.Length == 3 && long.TryParse(parts[1], System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var g) ? g : -1;
+        }
+
+        public void Dispose()
+        {
+            if (_lock == null) return;
+            _lock.Dispose();
+            _lock = null;
+            try { _fs.Delete(Path("lock")); } catch (IOException) { }
+        }
     }
 }

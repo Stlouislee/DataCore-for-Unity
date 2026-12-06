@@ -128,7 +128,11 @@ namespace AroAro.DataCore.Provenance
             lock (_records)
             {
                 _records.Add(record);
-                if (_records.Count > 10_000) _records.RemoveAt(_records.FindIndex(r => r.Output == null));
+                if (_records.Count > 10_000)
+                {
+                    int i = _records.FindIndex(r => r.Output == null);   // execution history goes first, then the oldest dataset record
+                    _records.RemoveAt(i >= 0 ? i : 0);
+                }
             }
             Recorded?.Invoke(record);
         }

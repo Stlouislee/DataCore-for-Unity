@@ -681,7 +681,7 @@ public sealed class FileStorageContractTests : StorageContractTests
         var t = ctx.Datasets.CreateTable("t", Schema.Builder().Key("id", DataType.Int32).Add("s", DataType.String).Build());
         t.Insert(new Dictionary<string, object> { ["id"] = 1, ["s"] = "tab\there" });
         t.Insert(new Dictionary<string, object> { ["id"] = 2, ["s"] = "x" });
-        Assert.True(File.Exists(Path.Combine(_dir, "store", "catalog.json")));
+        Assert.Single(Directory.GetFiles(Path.Combine(_dir, "store"), "catalog.*.json"));
         var data = Directory.GetFiles(Path.Combine(_dir, "store", "data"), "*.tsv", SearchOption.AllDirectories);
         Assert.Single(data);                                         // earlier generation cleaned up
         Assert.Contains("\"tab\\there\"", File.ReadAllText(data[0]));

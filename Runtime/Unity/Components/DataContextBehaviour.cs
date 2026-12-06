@@ -178,7 +178,7 @@ namespace AroAro.DataCore.UnityIntegration
         {
             for (var t = self.transform; t != null; t = t.parent)
                 foreach (var w in t.GetComponents<DataWorkspaceComponent>())
-                    if (w != self && w.isActiveAndEnabled) return w;
+                    if (w != self) return w;   // enabled or not: isolation must never fall back to the main data silently
             return null;
         }
 

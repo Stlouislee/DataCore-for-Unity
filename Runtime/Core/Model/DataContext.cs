@@ -435,6 +435,13 @@ namespace AroAro.DataCore.Model
                 if (_byName.ContainsKey(dataset.Name)) throw new InvalidOperationException($"A dataset named '{dataset.Name}' already exists.");
                 var commit = new StorageCommit(Guid.NewGuid().ToString("N"));
                 commit.CatalogUpserts.Add(dataset.ToStored(dataset.Version));
+                // A dataset installed with records (workspaces, projects) persists them in the same commit.
+                foreach (var kv in dataset.Collections.Where(c => c.Value.Count > 0))
+                {
+                    var w = new CollectionWrite(dataset.Id, kv.Key, kv.Value.Schema) { Truncate = true };
+                    w.Upserts.AddRange(kv.Value.Records);
+                    commit.Writes.Add(w);
+                }
                 try { _storage.Commit(commit); }
                 catch (Exception ex) when (!(ex is DataCoreException)) { throw new StorageException($"Could not create '{dataset.Name}': {ex.Message}", ex); }
                 foreach (var c in dataset.Collections.Values) c.Loaded = true;

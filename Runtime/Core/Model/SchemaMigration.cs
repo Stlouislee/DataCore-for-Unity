@@ -147,7 +147,15 @@ namespace AroAro.DataCore.Model
             var b = Schema.Builder();
             foreach (var f in fields) b.Add(f);
             if (key.Count > 0) b.PrimaryKey(key.ToArray());
-            foreach (var fk in old.ForeignKeys.Where(fk => fk.Fields.All(f => fields.Any(x => x.Name == f)))) b.ForeignKey(fk);
+            // Foreign keys follow renamed fields; a foreign key over a dropped field cannot be kept.
+            var renames = Steps.OfType<RenameStep>().ToList();
+            string Renamed(string f) { foreach (var r in renames) if (f == r.From) f = r.To; return f; }
+            foreach (var fk in old.ForeignKeys)
+            {
+                var mapped = fk.Fields.Select(Renamed).ToList();
+                if (mapped.All(f => fields.Any(x => x.Name == f))) b.ForeignKey(new ForeignKey(mapped, fk.ReferencedDataset, fk.ReferencedFields));
+                else throw new ConstraintViolationException(dataset, string.Join(",", fk.Fields), $"migration '{Name}' removes a field of the foreign key to '{fk.ReferencedDataset}'; drop the foreign key explicitly first.");
+            }
             var schema = b.Build().WithVersion(old.Version + 1);
             return (schema, input =>
             {

@@ -63,8 +63,16 @@ namespace AroAro.DataCore.Workspaces
         /// dropped after). Writes go through the normal commit path, so versions advance, unique
         /// constraints are checked and change sets reach views.
         /// </summary>
-        public static void Apply(DataContext target, IReadOnlyCollection<DatasetState> states, IReadOnlyCollection<string> drop = null, string source = null)
+        /// <param name="expected">Dataset versions the change was planned against (by id); a different version means someone wrote meanwhile → <see cref="DataConflictException"/>, nothing applied.</param>
+        public static void Apply(DataContext target, IReadOnlyCollection<DatasetState> states, IReadOnlyCollection<string> drop = null, string source = null,
+            IReadOnlyDictionary<string, long> expected = null)
         {
+            if (expected != null)
+                foreach (var kv in expected)
+                    if (target.TryGetDatasetById(kv.Key, out var cur) && cur.Version != kv.Value) throw new DataConflictException(cur.Name, kv.Value, cur.Version);
+            // Drops first: a dataset recreated under a dropped one's name must not clash.
+            foreach (var id in drop ?? Array.Empty<string>())
+                if (target.TryGetDatasetById(id, out var dd)) target.Datasets.Drop(dd.Name);
             var created = new List<Dataset>();
             try
             {
@@ -77,7 +85,11 @@ namespace AroAro.DataCore.Workspaces
                 if (existing.Count > 0)
                     target.Transact(() =>
                     {
-                        foreach (var (d, s) in existing) Write(d, s, source);
+                        foreach (var (d, s) in existing)
+                        {
+                            if (expected != null && expected.TryGetValue(d.Id, out var v) && d.Version != v) throw new DataConflictException(d.Name, v, d.Version);
+                            Write(d, s, source);
+                        }
                     });
                 foreach (var (d, s) in existing)
                     if (d.Name != s.Name) target.UpdateDefinition(d, () => d.Name = s.Name);
@@ -87,8 +99,6 @@ namespace AroAro.DataCore.Workspaces
                 foreach (var d in created) target.Datasets.Drop(d.Name);
                 throw;
             }
-            foreach (var id in drop ?? Array.Empty<string>())
-                if (target.TryGetDatasetById(id, out var d)) target.Datasets.Drop(d.Name);
         }
 
         private static void Write(Dataset d, DatasetState s, string source)

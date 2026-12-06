@@ -374,7 +374,7 @@ namespace AroAro.DataCore.Agent
                         .Set("conflicts", JsonNode.Array(r.Conflicts.Select(c => JsonNode.Object().Set("kind", c.Kind.ToString()).Set("dataset", c.Dataset)
                             .SetIf("key", c.Key?.ToString()).SetIf("field", c.Field).Set("resolved", c.Resolved).Set("description", c.ToString()))));
                 });
-            Add("remove_workspace", "workspace", ToolEffect.Interact, "Removes a workspace (the main data is not affected).",
+            Add("remove_workspace", "workspace", ToolEffect.Mutate, "Removes a workspace (the main data is not affected).",
                 Schemas.Obj(new[] { "name" }, ("name", Schemas.Str())), a => JsonNode.Object().Set("removed", _ctx.Workspaces.Remove(a.Required("name").AsString())));
         }
 

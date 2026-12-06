@@ -34,6 +34,26 @@
   artifacts; every data tool takes an optional `workspace`.
 - **Unity**: `DataWorkspaceComponent` — components below it work in a workspace.
 
+### Review fixes (PR #174)
+- Datasets installed with records (merged from workspaces, opened from projects) are persisted
+  with their records in the same commit (no empty tables after reopening a persistent root).
+- `.dcproject`: directories are named by id, never by user-chosen names (no collisions, no `..`
+  escapes; ids are checked on open); parents are written before child workspaces; custom types
+  are saved through the context's type resolver.
+- `FileStorageProvider`: numbered catalogs — the newest complete one wins on open, so a crash while
+  writing leaves the last committed state; a lock file refuses a second context on the same directory.
+- Lineage keeps recording past its 10,000-record cap.
+- Merge: optimistic version checks with re-planning (writes made during a merge are not lost);
+  renames and description changes merge; datasets created on both sides with one name, edges left
+  without their node and unique violations are reported as conflicts (`ConflictKind.Constraint`)
+  instead of throwing or corrupting; the same schema change on both sides is not a conflict.
+- Rollback drops datasets before restoring others (drop-and-recreate under one name works).
+- Composite selections stay composite in forks; disposed workspaces leave their manager.
+- `DataTable.Migrate` refuses to run inside a transaction; foreign keys follow renamed fields.
+- Pins are tied to dataset identity; `remove_workspace` needs mutation rights.
+- Unity: a disabled `DataWorkspaceComponent` still isolates the components below it; `removeOnDestroy`
+  only removes a workspace the component created.
+
 ### Deprecated — migration from the legacy API
 The legacy API is marked `[Obsolete]` and will be removed in a later major version:
 

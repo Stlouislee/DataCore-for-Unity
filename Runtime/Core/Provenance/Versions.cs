@@ -16,6 +16,9 @@ namespace AroAro.DataCore.Provenance
             Dataset = dataset; Version = version; State = state; Reason = reason; PinnedAt = DateTimeOffset.UtcNow;
         }
 
+        /// <summary>Identity of the pinned dataset (a dataset dropped and recreated under the same name is a different one).</summary>
+        public string DatasetId => State.Id;
+
         public string Dataset { get; }
         public long Version { get; }
         public string Reason { get; }
@@ -53,7 +56,12 @@ namespace AroAro.DataCore.Provenance
             lock (_pins)
             {
                 var existing = _pins.FirstOrDefault(p => p.Dataset == d.Name && p.Version == state.Version);
-                if (existing != null) return existing;
+                if (existing != null && existing.DatasetId == d.Id) return existing;
+                if (existing != null)
+                {
+                    _pins.Remove(existing);   // an earlier dataset of that name: its pin and source give way
+                    _context.Queries.UnregisterSource(existing.SourceName);
+                }
                 pin = new PinnedVersion(d.Name, state.Version, state, reason);
                 _pins.Add(pin);
             }
@@ -90,6 +98,10 @@ namespace AroAro.DataCore.Provenance
         /// <summary>True when a dataset version can still be read: it is current, or pinned.</summary>
         public bool IsAvailable(string dataset, long version)
             => (_context.Datasets.TryGet(dataset, out var d) && d.Version == version) || TryGet(dataset, version, out _);
+
+        internal bool IsAvailable(string dataset, string datasetId, long version)
+            => (_context.Datasets.TryGet(dataset, out var d) && d.Version == version && (datasetId == null || d.Id == datasetId))
+               || (TryGet(dataset, version, out var p) && (datasetId == null || p.DatasetId == datasetId));
 
         private sealed class PinnedSource : IQuerySource
         {

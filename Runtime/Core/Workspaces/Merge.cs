@@ -26,8 +26,10 @@ namespace AroAro.DataCore.Workspaces
         DeleteModify,
         /// <summary>Both sides inserted a record with the same key and different content.</summary>
         InsertInsert,
-        /// <summary>Both sides changed the schema differently, or one dropped a dataset the other changed.</summary>
-        Dataset
+        /// <summary>Both sides changed the schema differently, or one dropped a dataset the other changed, or both created one with the same name.</summary>
+        Dataset,
+        /// <summary>The merged data would break a constraint (unique field, edge without its node).</summary>
+        Constraint
     }
 
     public sealed class MergeConflict
@@ -94,6 +96,7 @@ namespace AroAro.DataCore.Workspaces
 
         public static bool Differs(DatasetState a, DatasetState b)
         {
+            if (a.Name != b.Name || Definition(a) != Definition(b)) return true;   // renames, descriptions, metadata
             if (!DatasetState.SameSchemas(a, b)) return true;
             foreach (var kv in a.Collections)
             {
@@ -104,6 +107,9 @@ namespace AroAro.DataCore.Workspaces
             }
             return false;
         }
+
+        private static string Definition(DatasetState s)
+            => (s.Stored.Definition.GetString("description") ?? "") + "|" + (s.Stored.Definition["metadata"]?.ToJson() ?? "");
 
         public static MergePlan Plan(Dictionary<string, DatasetState> baseState, Dictionary<string, DatasetState> target, Dictionary<string, DatasetState> source, MergeOptions options)
         {
@@ -118,6 +124,13 @@ namespace AroAro.DataCore.Workspaces
                 if (b == null)
                 {
                     // Created in the source.
+                    var sameName = target.Values.FirstOrDefault(x => x.Name == s.Name && x.Id != s.Id);
+                    if (t == null && sameName != null)
+                    {
+                        Conflict(plan, options, new MergeConflict(ConflictKind.Dataset, s.Name, null, null, null, null, "created", "created"),
+                            resolved: r => { if (r is DatasetState chosen && chosen == s) { plan.Drops.Add(sameName.Id); plan.Writes.Add(s.Fork()); } }, s, sameName);
+                        continue;
+                    }
                     if (t == null) plan.Writes.Add(s.Fork());
                     else if (Differs(t, s)) Conflict(plan, options, new MergeConflict(ConflictKind.Dataset, s.Name, null, null, null, null, "exists", "created"), resolved: r => { if (r is DatasetState chosen) plan.Writes.Add(chosen.Fork()); }, s, t);
                     continue;
@@ -158,6 +171,7 @@ namespace AroAro.DataCore.Workspaces
         private static void MergeDataset(MergePlan plan, MergeOptions options, DatasetState b, DatasetState t, DatasetState s)
         {
             bool schemaSource = !DatasetState.SameSchemas(b, s), schemaTarget = !DatasetState.SameSchemas(b, t);
+            if (schemaSource && schemaTarget && DatasetState.SameSchemas(s, t)) { schemaSource = false; }   // the same change on both sides
             if (schemaSource && schemaTarget && !DatasetState.SameSchemas(s, t))
             {
                 Conflict(plan, options, new MergeConflict(ConflictKind.Dataset, s.Name, null, null, "(schema)", "base", "target schema", "source schema"),
@@ -222,11 +236,42 @@ namespace AroAro.DataCore.Workspaces
                 }
                 merged[name] = result;
             }
-            if (changed || schemaSource)
+            if (t.Stored.Kind == "graph") changed |= CheckEdges(plan, options, s, merged);
+            bool renamed = s.Name != b.Name && t.Name == b.Name;
+            bool redefined = Definition(s) != Definition(b) && Definition(t) == Definition(b);
+            if (changed || schemaSource || renamed || redefined)
             {
-                var stored = new StoredDataset(t.Id, s.Name != b.Name && t.Name == b.Name ? s.Name : t.Name, t.Stored.Kind, t.Version, t.Stored.Definition);
+                var stored = new StoredDataset(t.Id, renamed ? s.Name : t.Name, t.Stored.Kind, t.Version, redefined ? s.Stored.Definition : t.Stored.Definition);
                 plan.Writes.Add(new DatasetState(stored, merged));
             }
+        }
+
+        /// <summary>Edges whose endpoint node is gone after merging (e.g. one side deleted a node, the other added an edge to it).</summary>
+        private static bool CheckEdges(MergePlan plan, MergeOptions options, DatasetState s, Dictionary<string, RecordCollection> merged)
+        {
+            if (!merged.TryGetValue("nodes", out var nodes) || !merged.TryGetValue("edges", out var edges)) return false;
+            var keyField = nodes.Schema.PrimaryKey[0];
+            var ids = new HashSet<string>(nodes.Records.Select(n => DataValues.ToCanonicalString(n[keyField])), StringComparer.Ordinal);
+            bool changed = false;
+            foreach (var e in edges.Records.ToList())
+            {
+                foreach (var end in new[] { DataGraph.EdgeFromField, DataGraph.EdgeToField })
+                {
+                    var node = DataValues.ToCanonicalString(e[end]);
+                    if (ids.Contains(node)) continue;
+                    DataRecord sourceNode = s.Collections["nodes"].Records.FirstOrDefault(n => DataValues.ToCanonicalString(n[keyField]) == node);
+                    var c = new MergeConflict(ConflictKind.Constraint, s.Name, "edges", e.Key, end, null, "node deleted", node);
+                    Conflict(plan, options, c, r =>
+                    {
+                        // Keeping the edge needs its node back; otherwise the edge goes.
+                        if (r != null && sourceNode != null && !(r is string)) { nodes.Put(sourceNode); ids.Add(node); }
+                        else edges.Remove(e.Key);
+                        changed = true;
+                    }, sourceNode, null);
+                    break;
+                }
+            }
+            return changed;
         }
 
         private static string Coll(DatasetState d, string c) => d.Stored.Kind == "table" ? null : c;

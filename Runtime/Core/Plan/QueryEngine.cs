@@ -155,8 +155,6 @@ namespace AroAro.DataCore.Plan
             return new QueryStream(ResultSchema(physical.Fields), physical, env, batchSize);
         }
 
-        /// <summary>Checks a plan against current schemas without running it; returns the output schema.</summary>
-        /// <exception cref="QueryValidationException">The plan is invalid.</exception>
         /// <summary>
         /// Runs a query and saves the result as a new table, recording its lineage (sources and
         /// versions, the plan, parameters; SPEC §13.3, §15.1 Materialize).
@@ -182,6 +180,8 @@ namespace AroAro.DataCore.Plan
             return t;
         }
 
+        /// <summary>Checks a plan against current schemas without running it; returns the output schema.</summary>
+        /// <exception cref="QueryValidationException">The plan is invalid.</exception>
         public Schema Validate(PlanNode plan, ParameterValues parameters = null)
         {
             var env = new QueryEnvironment(_context, parameters, null, Functions, this) { ValidateOnly = true };

@@ -19,6 +19,7 @@ namespace AroAro.DataCore.UnityIntegration
         [SerializeField, Tooltip("Remove the workspace when this component is destroyed (otherwise it stays for other sessions and saving).")] private bool removeOnDestroy;
 
         private Workspace _workspace;
+        private bool _createdHere;
 
         public string WorkspaceName { get => string.IsNullOrEmpty(workspaceName) ? name : workspaceName; set { workspaceName = value; _workspace = null; } }
 
@@ -36,6 +37,7 @@ namespace AroAro.DataCore.UnityIntegration
                 if (root == null || root.IsDisposed) return null;
                 if (root.Workspaces.TryGet(WorkspaceName, out var w)) return _workspace = w;
                 if (!forkIfMissing) return null;
+                _createdHere = true;
                 return _workspace = root.Workspaces.Fork(WorkspaceName, parent);
             }
         }
@@ -55,7 +57,7 @@ namespace AroAro.DataCore.UnityIntegration
 
         private void OnDestroy()
         {
-            if (removeOnDestroy && _workspace != null && !_workspace.IsDisposed)
+            if (removeOnDestroy && _createdHere && _workspace != null && !_workspace.IsDisposed)   // only one this component created
             {
                 var root = RootOf(_workspace);
                 if (!root.IsDisposed) root.Workspaces.Remove(_workspace.Name);

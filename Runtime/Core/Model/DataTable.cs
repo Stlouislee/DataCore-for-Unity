@@ -287,10 +287,13 @@ namespace AroAro.DataCore.Model
         /// Applies an explicit migration (SPEC §5.3 Schema 迁移): the new schema and every migrated
         /// record are committed together, or nothing changes. The migration's name is recorded in
         /// the dataset metadata <c>schema.migrations</c>; applying the same migration twice is refused.
+        /// Not allowed inside a transaction.
         /// </summary>
         public IReadOnlyList<SchemaChange> Migrate(SchemaMigration migration, WriteOptions options = null)
         {
             if (migration == null) throw new ArgumentNullException(nameof(migration));
+            if (Context.CurrentTransaction != null)
+                throw new InvalidOperationException("Run migrations outside transactions: the schema change and its record in the dataset metadata are committed by the migration itself.");
             var applied = Metadata.TryGetValue("schema.migrations", out var m) ? m.Split('|').ToList() : new List<string>();
             if (applied.Contains(migration.Name)) throw new InvalidOperationException($"Migration '{migration.Name}' was already applied to '{Name}'.");
             IReadOnlyList<SchemaChange> changes = null;

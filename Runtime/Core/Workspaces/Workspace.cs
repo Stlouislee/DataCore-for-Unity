@@ -162,6 +162,7 @@ namespace AroAro.DataCore.Workspaces
         {
             _changeSub.Dispose();
             Context.Dispose();
+            Manager.Detach(this);
         }
 
         public override string ToString() => $"workspace '{Name}' ({Context.Datasets.All.Count} datasets)";
@@ -293,6 +294,15 @@ namespace AroAro.DataCore.Workspaces
                     var c = to.Selections.Create(s.Name, s.EntityType, s.Description);
                     if (s.Kind != SelectionKind.Composite) c.Restore(s.ToJson(), "fork");
                 }
+            // Composites after all their operands exist, pointing at the copies.
+            foreach (var s in from.Selections.All.Where(x => x.Kind == SelectionKind.Composite))
+                to.Selections[s.Name].SetComposite(s.Operator.Value, s.Operands.Select(o => to.Selections[o.Name]).ToList(), "fork");
+        }
+
+        internal void Detach(Workspace w)
+        {
+            lock (_items) if (_items.TryGetValue(w.Name, out var x) && x == w) _items.Remove(w.Name);
+            if (!_root.IsDisposed) _root.Catalog.Unregister(ResourceKinds.Workspace, "workspace:" + w.Name);
         }
 
         public bool Remove(string name)
@@ -310,6 +320,16 @@ namespace AroAro.DataCore.Workspaces
 
         internal MergeResult Merge(Workspace source, MergeOptions options)
         {
+            // Optimistic: planned against captured versions; if either side is written meanwhile, plan again.
+            for (int attempt = 0; ; attempt++)
+            {
+                try { return MergeOnce(source, options); }
+                catch (DataConflictException) when (attempt < 8) { }
+            }
+        }
+
+        private MergeResult MergeOnce(Workspace source, MergeOptions options)
+        {
             options ??= new MergeOptions();
             var target = source.BaseContext;
             if (target.IsDisposed) throw new ObjectDisposedException("base of workspace '" + source.Name + "'");
@@ -323,7 +343,15 @@ namespace AroAro.DataCore.Workspaces
                 source.Record("merge", $"blocked: {plan.Conflicts.Count(c => !c.Resolved)} unresolved conflict(s)");
                 return new MergeResult(false, plan.Conflicts, plan.Diff, null);
             }
-            StateWriter.Apply(target, plan.Writes, plan.Drops, source: "merge:" + source.Name);
+            var expected = ours.ToDictionary(kv => kv.Key, kv => kv.Value.Version, StringComparer.Ordinal);
+            try { StateWriter.Apply(target, plan.Writes, plan.Drops, source: "merge:" + source.Name, expected: expected); }
+            catch (ConstraintViolationException ex)
+            {
+                // E.g. both sides gave different records the same unique value: report, apply nothing.
+                var conflicts = plan.Conflicts.Concat(new[] { new MergeConflict(ConflictKind.Constraint, ex.Dataset, null, null, ex.Field, null, null, ex.Message) }).ToList();
+                source.Record("merge", "blocked: " + ex.Message);
+                return new MergeResult(false, conflicts, plan.Diff, null, ex.Message);
+            }
             foreach (var w in plan.Writes)
                 if (target.TryGetDatasetById(w.Id, out var written))
                     target.Lineage.Record(new Provenance.LineageRecord
@@ -338,7 +366,8 @@ namespace AroAro.DataCore.Workspaces
             source.ResetForkPoint(merged);
             // Bring the workspace up to the merged state too (it may lack the base's own changes).
             var back = merged.Values.Where(m => !theirs.TryGetValue(m.Id, out var t) || ThreeWayMerge.Differs(m, t)).Select(m => m.Fork()).ToList();
-            if (back.Count > 0) StateWriter.Apply(source.Context, back, null, source: "merge:" + source.Name);
+            if (back.Count > 0) StateWriter.Apply(source.Context, back, null, source: "merge:" + source.Name,
+                expected: theirs.ToDictionary(kv => kv.Key, kv => kv.Value.Version, StringComparer.Ordinal));
             source.Record("merge", $"merged into {(source.Parent?.Name ?? "root")}: {plan.Diff.Summary}");
             return new MergeResult(true, plan.Conflicts, plan.Diff, merged.Values.ToDictionary(s => s.Name, s => s.Version, StringComparer.Ordinal));
         }
