@@ -874,6 +874,7 @@ namespace AroAro.DataCore.LiteDb
         public RawResult ExecuteRaw(string sql, params object[] args)
         {
             ThrowIfDisposed();
+            AroAro.DataCore.Platform.RawQueryPolicy.Demand();
             
             if (string.IsNullOrWhiteSpace(sql))
                 throw new ArgumentException("SQL query cannot be null or empty", nameof(sql));
