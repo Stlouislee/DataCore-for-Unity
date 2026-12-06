@@ -1003,6 +1003,16 @@ namespace AroAro.DataCore.Plan
 
         internal QueryResult ToResult(List<object[]> rows, TimeSpan elapsed) => new QueryResult(Schema, rows, _plan, _env, elapsed);
 
+        /// <summary>
+        /// The result as typed column chunks (SPEC §18 列式批量访问): numbers as <c>double[]</c>/<c>long[]</c>,
+        /// booleans as <c>bool[]</c>, with a null mask — ready to copy into native buffers or GPU without
+        /// boxing per value on the consumer side.
+        /// </summary>
+        public IEnumerable<ColumnBatch> ColumnBatches()
+        {
+            foreach (var rows in Batches()) yield return ColumnBatch.From(Schema, rows);
+        }
+
         public IEnumerable<IReadOnlyList<object[]>> Batches()
         {
             var batch = new List<object[]>(_batchSize);
@@ -1032,5 +1042,67 @@ namespace AroAro.DataCore.Plan
         public string ErrorPath => (Error as QueryValidationException)?.Path;
         /// <summary>The slowest operators (self time), slowest first.</summary>
         public IReadOnlyList<QueryProfile> Hotspots(int n = 3) => Profile == null ? new List<QueryProfile>() : Profile.All().OrderByDescending(p => p.SelfTime).Take(n).ToList();
+    }
+
+    /// <summary>A chunk of a result in columns (see <see cref="QueryStream.ColumnBatches"/>).</summary>
+    public sealed class ColumnBatch
+    {
+        private readonly Array[] _columns;
+        private readonly bool[][] _nulls;
+        private ColumnBatch(Schema schema, int count, Array[] columns, bool[][] nulls) { Schema = schema; Count = count; _columns = columns; _nulls = nulls; }
+
+        public Schema Schema { get; }
+        public int Count { get; }
+
+        /// <summary>Float64/Float32/Decimal columns as doubles.</summary>
+        public double[] Doubles(string field) => _columns[Index(field)] as double[] ?? throw new InvalidOperationException($"'{field}' is not a floating-point column.");
+        /// <summary>Integer columns as longs.</summary>
+        public long[] Longs(string field) => _columns[Index(field)] as long[] ?? throw new InvalidOperationException($"'{field}' is not an integer column.");
+        public bool[] Bools(string field) => _columns[Index(field)] as bool[] ?? throw new InvalidOperationException($"'{field}' is not a bool column.");
+        /// <summary>Any column, values as they are.</summary>
+        public object[] Values(string field) => _columns[Index(field)] as object[] ?? Enumerable.Range(0, Count).Select(i => IsNull(field, i) ? null : _columns[Index(field)].GetValue(i)).ToArray();
+        public bool IsNull(string field, int row) => _nulls[Index(field)][row];
+
+        private int Index(string field) { int i = Schema.IndexOf(field); return i >= 0 ? i : throw new KeyNotFoundException($"No field '{field}'."); }
+
+        internal static ColumnBatch From(Schema schema, IReadOnlyList<object[]> rows)
+        {
+            int n = rows.Count, w = schema.Fields.Count;
+            var cols = new Array[w];
+            var nulls = new bool[w][];
+            for (int c = 0; c < w; c++)
+            {
+                var k = schema.Fields[c].Type.Kind;
+                var mask = nulls[c] = new bool[n];
+                switch (k)
+                {
+                    case DataTypeKind.Float64: case DataTypeKind.Float32: case DataTypeKind.Decimal:
+                    {
+                        var a = new double[n];
+                        for (int i = 0; i < n; i++) { var v = rows[i][c]; if (v == null) { mask[i] = true; a[i] = double.NaN; } else a[i] = TypeRules.ToDouble(v); }
+                        cols[c] = a; break;
+                    }
+                    case DataTypeKind.Int32: case DataTypeKind.Int64: case DataTypeKind.UInt32:
+                    {
+                        var a = new long[n];
+                        for (int i = 0; i < n; i++) { var v = rows[i][c]; if (v == null) mask[i] = true; else a[i] = Convert.ToInt64(v, System.Globalization.CultureInfo.InvariantCulture); }
+                        cols[c] = a; break;
+                    }
+                    case DataTypeKind.Bool:
+                    {
+                        var a = new bool[n];
+                        for (int i = 0; i < n; i++) { var v = rows[i][c]; if (v == null) mask[i] = true; else a[i] = (bool)v; }
+                        cols[c] = a; break;
+                    }
+                    default:
+                    {
+                        var a = new object[n];
+                        for (int i = 0; i < n; i++) { a[i] = rows[i][c]; mask[i] = a[i] == null; }
+                        cols[c] = a; break;
+                    }
+                }
+            }
+            return new ColumnBatch(schema, n, cols, nulls);
+        }
     }
 }

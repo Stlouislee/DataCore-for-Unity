@@ -1,3 +1,61 @@
+## 0.15.0 (P8 — sync, security, editor, platforms)
+
+### New Features
+- **Security** (`context.Security`, `AroAro.DataCore.Security`):
+  - Principals and identity providers.
+  - Role policies (`IPolicyProvider`) over datasets, fields, operations, write-back and workspaces.
+  - Sensitive fields (`FieldRoles.Sensitive`): masked for callers who may not read them, never put in
+    error messages; exports controlled.
+  - Audit log, exportable as a table.
+  - Views compute as the principal who defined them.
+  - Untrusted operators run only on isolated executors (`IOperatorExecutor`, `GatewayOperatorExecutor`).
+  - Gateways and services authorize every caller themselves; their refusals are reported as
+    `AccessDeniedException`.
+- **Sync** (`context.Sync`, `ISyncProvider`):
+  - Offline edits are kept and sent later.
+  - Delta and resumable pulls and pushes, committed page by page.
+  - Record-level conflict detection; resolution by reject, merge, remote/local wins or custom rules.
+  - Partial sync of datasets, workspaces (remote names) and artifacts.
+  - `SyncServer` reference service, `HttpSyncProvider`.
+- **Storage**:
+  - `RemoteStorageProvider` with `StorageServer`: shared stores with optimistic per-dataset commits
+    (`StorageConflictException`).
+  - `BrowserStorageProvider` for WebGL (IndexedDB, flushed per commit).
+  - `InMemoryFileSystem`.
+  - `FileStorageProvider` is now marked persistent.
+- **Platforms**:
+  - Real network transports: `UnityWebRequestTransport`, installed by the Unity host on every platform
+    including WebGL, and `HttpClientTransport`.
+  - `PlatformValidator` with `IPlatformRequirements`: what will not run on a target, and what to use
+    instead.
+  - `ProjectExchange.Pack/Unpack`: projects as one zip between devices; async versions.
+- **Write-back**: `SourceMode.Synchronization` tracks local edits; they go back to the source only with
+  `PushChangesAsync`.
+- **Editor — DataCore Studio** (`Window/DataCore/…`): Data Explorer, Connection Manager, Schema Designer,
+  Data Inspector (one window per dataset), Graph Inspector, Data Profiler, Query Builder, Query Debugger,
+  Dataflow Designer, Parameter, Selection and Binding Inspectors, Workspace Manager, Runtime Monitor,
+  Platform Validator and Project Manager. Each tool has a programmatic API (`DataBrowser`, `DataDefinitions`,
+  `SchemaDesign`, `Queries.Diagnose`, `Diagnostics.Snapshot`, `Sources.TestAsync`…).
+- **Definitions** (`DataDefinitions`): schemas, queries, dataflows and connections authored in the editor,
+  loaded by the runtime with `Apply`.
+- **Diagnostics**:
+  - Per-operator timings (`QueryResult.Profile`, EXPLAIN ANALYZE time).
+  - Update rates, query p50/p95, memory estimates.
+  - `RuntimeSnapshot.ToJson`.
+  - `DataContext.Live`.
+- **Query**:
+  - Typed column batches (`QueryStream.ColumnBatches`).
+  - The legacy `ITabularQuery`/`IGraphQuery` as IR front-ends (`AsTabularQuery`, `AsGraphQuery`).
+  - Streams are no longer capped by `MaxResultRows` unless asked.
+- Integration tests for every §22 application scenario.
+- Resource benchmarks: 5M-row streaming in about 7 MB; flat per-batch stream cost with retention; frame
+  budget; coalesced interaction.
+
+### Changes
+- `Schema.Builder().Key(...)` called twice builds a composite key (previously the second call replaced the first).
+- An HTTP 401/403 from a service is an `AccessDeniedException` (was a `ConnectorException`).
+- Faster value hashing and comparison (same-type fast paths): inserts are about 5× faster.
+
 ## 0.14.0 (P7 — more data models, profiling, validation)
 
 ### New Features
