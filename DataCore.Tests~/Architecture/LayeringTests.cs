@@ -70,6 +70,19 @@ public class LayeringTests
         Assert.Equal(1, text.Split("<Compile ").Length - 1);
     }
 
+    [Fact]
+    public void Every_Package_Asset_Has_A_Meta_File()
+    {
+        // A git-installed package is immutable: an asset without a .meta is ignored by Unity.
+        var root = RepoRoot();
+        var missing = new[] { "Runtime", "Editor", "Tests" }
+            .SelectMany(d => Directory.EnumerateFileSystemEntries(Path.Combine(root, d), "*", SearchOption.AllDirectories))
+            .Where(p => !p.EndsWith(".meta", StringComparison.Ordinal) && !File.Exists(p + ".meta"))
+            .Select(p => Path.GetRelativePath(root, p))
+            .ToList();
+        Assert.True(missing.Count == 0, "Missing .meta: " + string.Join(", ", missing));
+    }
+
     // ── IL: what actually runs ─────────────────────────────────────
 
     [Fact]

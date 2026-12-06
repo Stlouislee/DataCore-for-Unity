@@ -32,6 +32,7 @@
 - [x] **0-02** `DataCore.Tests~` 直接编译 Core 与 Provider 程序集，不再需要 `UnityStubs`。〔§17.3；旧 #79〕 (#169)
 - [x] **0-03** CI 增加 Core 程序集的 IL2CPP/AOT 兼容检查（禁止 `dynamic`、运行时代码生成、未保留的反射）。〔§17〕 (#169)
 - [x] **0-04** `RawResult` 等公开 API 不再暴露 `LiteDB.BsonValue`。〔§21 约束 1；旧 #22〕 (#169)
+- [ ] **0-05** 旧 API（`IDataStore`、`DataCoreStore`、`ITabularDataset`、`IGraphDataset`、`ISession`、静态 `DataCoreEventManager`）在新模型覆盖其能力后标记 `[Obsolete]`，CHANGELOG 给出迁移路径，最终移除。— P4
 
 ## 1. 产品定义
 
@@ -51,14 +52,14 @@
 
 每个对象须有公开类型、稳定 ID（适用时）和文档化的生命周期。
 
-- [ ] **4-01** `DataContext` — P1
-- [ ] **4-02** `DataCatalog` — P1
+- [x] **4-01** `DataContext` — P1 (#170)
+- [x] **4-02** `DataCatalog` — P1 (#170)
 - [ ] **4-03** `DataSource` — P6
-- [ ] **4-04** `Dataset`（独立身份、结构、生命周期）— P1
-- [ ] **4-05** `Schema` — P1
+- [x] **4-04** `Dataset`（独立身份、结构、生命周期）— P1 (#170)
+- [x] **4-05** `Schema` — P1 (#170)
 - [ ] **4-06** `DataProfile` — P7
-- [ ] **4-07** `DataSnapshot`（特定版本的只读状态）— P1
-- [ ] **4-08** `DataChangeSet` — P1
+- [x] **4-07** `DataSnapshot`（特定版本的只读状态）— P1 (#170)
+- [x] **4-08** `DataChangeSet` — P1 (#170)
 - [ ] **4-09** `DataQuery`（定义与执行分离，本身不执行）— P2
 - [ ] **4-10** `DataView` — P3
 - [ ] **4-11** `DataParameter` — P3
@@ -68,10 +69,10 @@
 - [ ] **4-15** `DataJob`（计算任务及执行状态）— P4
 - [ ] **4-16** `Workspace` — P5
 - [ ] **4-17** `Session`（用户、应用实例或 Agent 的运行时上下文）— P5
-- [ ] **4-18** `DataTransaction` — P1
+- [x] **4-18** `DataTransaction` — P1 (#170)
 - [ ] **4-19** `DataArtifact` — P5
 - [ ] **4-20** `DataProject` — P5
-- [ ] **4-22** DataCatalog 统一登记 Dataset、View、Query、Connector、Operator 等资源及其 Schema 与元数据，支持按名称、类型、语义元数据发现与搜索（C# API）；Agent Discovery 基于它。— P1（搜索 P4）
+- [x] **4-22** DataCatalog 统一登记 Dataset、View、Query、Connector、Operator 等资源及其 Schema 与元数据，支持按名称、类型、语义元数据发现与搜索（C# API）；Agent Discovery 基于它。— P1（搜索 P4） (#170)
 - [ ] **4-21** §4 示例（Dataset → Query → Snapshot → View）可按示意写法运行。— P3
 
 ## 5. 数据表示
@@ -85,52 +86,52 @@
 - [ ] **5.1-05** Document：JSON、Object、嵌套字段；路径查询、展开、文本检索。— P7
 - [ ] **5.1-06** Tensor / Array：Shape、DType、Axes；切片、索引、数值运算。— P7
 - [ ] **5.1-07** Binary / Asset：URI、Content Type、Metadata；引用、读取、流式加载，不做媒体解码或渲染。— P7
-- [ ] **5.1-08** 统一数据资源协议：各模型共享身份、Schema、版本、Catalog 契约，同时保留各自原生操作，不强制转成表格。— P1
+- [x] **5.1-08** 统一数据资源协议：各模型共享身份、Schema、版本、Catalog 契约，同时保留各自原生操作，不强制转成表格。— P1 (#170)
 
 ### 5.2 类型系统
 
-- [ ] **5.2-01** Bool — P1
-- [ ] **5.2-02** Int32、Int64、无符号整数 — P1
-- [ ] **5.2-03** Float32、Float64 — P1
-- [ ] **5.2-04** Decimal，精确数值不经 `double` 中转。— P1
-- [ ] **5.2-05** String、Categorical — P1
-- [ ] **5.2-06** Date、Time、Timestamp（含时区）、Duration，日期不作为普通字符串存储。— P1
-- [ ] **5.2-07** UUID、EntityId — P1
-- [ ] **5.2-08** List、Struct、Map — P7
+- [x] **5.2-01** Bool — P1 (#170)
+- [x] **5.2-02** Int32、Int64、无符号整数 — P1 (#170)
+- [x] **5.2-03** Float32、Float64 — P1 (#170)
+- [x] **5.2-04** Decimal，精确数值不经 `double` 中转。— P1 (#170)
+- [x] **5.2-05** String、Categorical — P1 (#170)
+- [x] **5.2-06** Date、Time、Timestamp（含时区）、Duration，日期不作为普通字符串存储。— P1 (#170)
+- [x] **5.2-07** UUID、EntityId — P1 (#170)
+- [x] **5.2-08** List、Struct、Map — P7 (#170)
 - [ ] **5.2-09** Coordinate、Geometry — P7
-- [ ] **5.2-10** Binary、BlobRef — P7
-- [ ] **5.2-11** 自定义逻辑类型（`IDataTypeProvider`）。— P1 接口，P7 示例
-- [ ] **5.2-12** 统一的 Null 语义。— 部分（`MissingValue`），P1
-- [ ] **5.2-13** 统一的类型转换规则（显式 Cast，失败行为有定义）。— P1
-- [ ] **5.2-14** 数值精度语义有文档和测试。— P1
-- [ ] **5.2-15** 时区语义有文档和测试。— P1
-- [ ] **5.2-16** 所有类型有定义好的序列化格式（往返无损）。— P1
-- [ ] **5.2-17** 图节点 ID 不依赖内存对象引用。— P1
+- [x] **5.2-10** Binary、BlobRef — P7 (#170)
+- [x] **5.2-11** 自定义逻辑类型（`IDataTypeProvider`）。— P1 接口，P7 示例 (#170)
+- [x] **5.2-12** 统一的 Null 语义。— 部分（`MissingValue`），P1 (#170)
+- [x] **5.2-13** 统一的类型转换规则（显式 Cast，失败行为有定义）。— P1 (#170)
+- [x] **5.2-14** 数值精度语义有文档和测试。— P1 (#170)
+- [x] **5.2-15** 时区语义有文档和测试。— P1 (#170)
+- [x] **5.2-16** 所有类型有定义好的序列化格式（往返无损）。— P1 (#170)
+- [x] **5.2-17** 图节点 ID 不依赖内存对象引用。— P1 (#170)
 
 ### 5.3 Schema 与语义元数据
 
-- [ ] **5.3-01** 字段物理类型。— P1
-- [ ] **5.3-02** 字段角色：primary_key、event_time 等。— P1
-- [ ] **5.3-03** 语义类型与单位（`semantic_type`、`unit`）。— 部分（`SemanticType`），P1
-- [ ] **5.3-04** 时间字段的时区、空间字段的 CRS。— P1（P7 实际使用 CRS）
-- [ ] **5.3-05** 主键约束。— P1
-- [ ] **5.3-06** 外键。— P1
-- [ ] **5.3-07** 唯一性约束。— P1
-- [ ] **5.3-08** Nullability。— P1
-- [ ] **5.3-09** 默认值。— P1
-- [ ] **5.3-10** 字段描述。— P1
-- [ ] **5.3-11** 数据来源字段元数据。— P1
-- [ ] **5.3-12** Schema 版本号。— P1〔旧 #147〕
-- [ ] **5.3-13** Schema 兼容性检查。— P1
+- [x] **5.3-01** 字段物理类型。— P1 (#170)
+- [x] **5.3-02** 字段角色：primary_key、event_time 等。— P1 (#170)
+- [x] **5.3-03** 语义类型与单位（`semantic_type`、`unit`）。— 部分（`SemanticType`），P1 (#170)
+- [x] **5.3-04** 时间字段的时区、空间字段的 CRS。— P1（P7 实际使用 CRS） (#170)
+- [x] **5.3-05** 主键约束。— P1 (#170)
+- [x] **5.3-06** 外键。— P1 (#170；引用完整性校验见 13.2-03)
+- [x] **5.3-07** 唯一性约束。— P1 (#170)
+- [x] **5.3-08** Nullability。— P1 (#170)
+- [x] **5.3-09** 默认值。— P1 (#170)
+- [x] **5.3-10** 字段描述。— P1 (#170)
+- [x] **5.3-11** 数据来源字段元数据。— P1 (#170)
+- [x] **5.3-12** Schema 版本号。— P1〔旧 #147〕 (#170)
+- [x] **5.3-13** Schema 兼容性检查。— P1 (#170)
 - [ ] **5.3-14** Schema 迁移。— P5〔旧 #147〕
-- [ ] **5.3-15** Schema 可用 §5.3 示例的 YAML/JSON 声明，并能被 Agent 读取。— P1
+- [x] **5.3-15** Schema 可用 §5.3 示例的 YAML/JSON 声明，并能被 Agent 读取。— P1 (#170)
 - [ ] **5.3-16** Schema 可声明索引，存储 Provider 据此建索引、查询层使用。— P2〔旧 #145、#146、#140〕
 
 ### 5.4 统一实体身份
 
-- [ ] **5.4-01** 表格行有稳定主键（未声明时生成内部 ID），Row Index 仅用于分页显示。— P1〔§23〕
-- [ ] **5.4-02** 图的边有独立 Edge ID，支持同一对节点之间的多重边。— P1〔§23；旧 #31〕
-- [ ] **5.4-03** 图的边有类型字段（类型化关系），可按类型过滤。— P1〔旧 #135〕
+- [x] **5.4-01** 表格行有稳定主键（未声明时生成内部 ID），Row Index 仅用于分页显示。— P1〔§23〕 (#170)
+- [x] **5.4-02** 图的边有独立 Edge ID，支持同一对节点之间的多重边。— P1〔§23；旧 #31〕 (#170)
+- [x] **5.4-03** 图的边有类型字段（类型化关系），可按类型过滤。— P1〔旧 #135〕 (#170)
 - [ ] **5.4-04** 跨 Dataset 显式声明实体身份映射（Schema、应用代码或注册的解析规则）。— P3
 - [ ] **5.4-05** 不同表中相同字符串不会被自动认定为同一实体。— P3
 - [ ] **5.4-06** 从一个实体出发可访问其在表格、图、时间序列、空间数据中的对应记录（§5.4 `Machine-001` 场景）。— P7
@@ -279,8 +280,8 @@
 ## 10. 实时数据
 
 - [ ] **10-01** 静态、定期刷新、实时三种数据使用同一套应用代码。— P6
-- [ ] **10-02** 更新类型：Append、Upsert、Delete、Patch、Replace、Schema Change。— P1（ChangeSet 定义），P6（流式来源）
-- [ ] **10-03** ChangeSet 含：数据身份、基础版本、新版本、操作、内容、事件时间、接收时间、来源。— P1〔旧 #148〕
+- [x] **10-02** 更新类型：Append、Upsert、Delete、Patch、Replace、Schema Change。— P1（ChangeSet 定义），P6（流式来源） (#170)
+- [x] **10-03** ChangeSet 含：数据身份、基础版本、新版本、操作、内容、事件时间、接收时间、来源。— P1〔旧 #148〕 (#170)
 - [ ] **10-04** 时间窗口、滚动计算。— P6
 - [ ] **10-05** 流与静态表连接、流与流连接。— P6
 - [ ] **10-06** 乱序事件处理。— P6
@@ -315,19 +316,19 @@
 ## 12. 持久化、版本、同步
 
 - [ ] **12-01** Metadata Store、Dataset Store、Artifact Store 逻辑分离（可共享物理后端）。— P1/P5
-- [ ] **12-02** 存储后端抽象（`IStorageProvider`）取代以 LiteDB 为中心的 `IDataStore`；非 LiteDB 后端不再有静默返回 null 的属性。— P1〔旧 #8〕
-- [ ] **12.1-01** InMemory Provider。— P1
+- [ ] **12-02** 存储后端抽象（`IStorageProvider`）取代以 LiteDB 为中心的 `IDataStore`；非 LiteDB 后端不再有静默返回 null 的属性。— P1〔旧 #8〕 — 新模型已用 IStorageProvider；旧 IDataStore 随 0-05 退役后勾选
+- [x] **12.1-01** InMemory Provider。— P1 (#170)
 - [ ] **12.1-02** File-based Provider。— P5
-- [ ] **12.1-03** Embedded Database Provider（LiteDB），在 Android/Quest 上可用。— 部分，P1〔旧 #2〕
+- [x] **12.1-03** Embedded Database Provider（LiteDB），在 Android/Quest 上可用。— 部分，P1〔旧 #2〕 (#170)
 - [ ] **12.1-04** Browser Storage Provider（WebGL）。— P8
 - [ ] **12.1-05** Remote Storage Provider。— P8
-- [ ] **12.1-06** 第三方自定义存储 Provider。— P1
-- [ ] **12.2-01** 单 Dataset 事务。— 部分，P1
-- [ ] **12.2-02** 多 Dataset 事务。— P1
-- [ ] **12.2-03** 批量写入原子化，部分失败不留下不一致状态。— P1〔旧 #32〕
-- [ ] **12.2-04** 版本冲突检测。— P1
-- [ ] **12.2-05** 异常恢复。— P1
-- [ ] **12.2-06** 未提交的修改对外部消费者不可见（含枚举时的快照语义）。— P1〔旧 #29〕
+- [x] **12.1-06** 第三方自定义存储 Provider。— P1 (#170)
+- [x] **12.2-01** 单 Dataset 事务。— 部分，P1 (#170)
+- [x] **12.2-02** 多 Dataset 事务。— P1 (#170)
+- [x] **12.2-03** 批量写入原子化，部分失败不留下不一致状态。— P1〔旧 #32〕 (#170)
+- [x] **12.2-04** 版本冲突检测。— P1 (#170)
+- [x] **12.2-05** 异常恢复。— P1 (#170)
+- [x] **12.2-06** 未提交的修改对外部消费者不可见（含枚举时的快照语义）。— P1〔旧 #29〕 (#170)
 - [ ] **12.2-07** 远程操作明确声明一致性边界，不模拟全局 ACID。— P6
 - [ ] **12.3-01** Offline Access。— P8
 - [ ] **12.3-02** Delta Sync。— P8
@@ -362,7 +363,7 @@
 ## 14. Unity 集成
 
 - [ ] **14.1-01** DataContext 生命周期：Application、Scene、Component 作用域，以及手动管理。— P4
-- [ ] **14.1-02** 同一应用可运行多个独立 DataContext。— P1（Core），P4（Unity）
+- [x] **14.1-02** 同一应用可运行多个独立 DataContext。— P1（Core），P4（Unity） (#170)
 - [ ] **14.1-03** `DataCoreEditorComponent.Instance` 保留为便利入口，但不是强制的生命周期架构。— P4
 - [ ] **14.2-01** 数据字段映射到 Unity 属性：Transform、Material Property、颜色/视觉状态、Scale、实体引用、可见性。— P4
 - [ ] **14.2-02** 反向映射：场景中选中 GameObject → 取得数据实体 → 触发 Selection 变化。— P4
@@ -427,8 +428,8 @@
 ## 17. 跨平台
 
 - [ ] **17-01** 所有平台 API 一致、数据语义一致，执行实现可替换。— 每阶段核对
-- [ ] **17.1-01** `IDataPlatform`：Capabilities、Scheduler、Storage、Network、Compute、Credentials。— P1 接口
-- [ ] **17.1-02** 文件系统访问与平台检测经平台抽象封装；Core 不直接使用 `System.IO` 文件 API、线程或 Socket（CI 静态检查）。— P0/P1
+- [x] **17.1-01** `IDataPlatform`：Capabilities、Scheduler、Storage、Network、Compute、Credentials。— P1 接口 (#170)
+- [x] **17.1-02** 文件系统访问与平台检测经平台抽象封装；Core 不直接使用 `System.IO` 文件 API、线程或 Socket（CI 静态检查）。— P0/P1 (#170)
 - [ ] **17.2-01** Desktop：§17.2 表中所有能力。— P8
 - [ ] **17.2-02** Mobile / Native XR：§17.2 表中所有能力。— P8
 - [ ] **17.2-03** WebGL：基础数据模型、基础查询、Reactive DataView 在本地运行；异步任务用协作式调度或远程执行；浏览器持久化；HTTP 受浏览器策略约束，原始协议经 Gateway；重型算法用 WASM、分帧或远程；GPU 取决于 Web 图形能力。— P8
@@ -440,7 +441,7 @@
 
 ## 18. 资源与性能
 
-- [ ] **18-01** Lazy Loading。— P1
+- [x] **18-01** Lazy Loading。— P1 (#170)
 - [ ] **18-02** 列式批量访问，避免逐行装箱。— P2
 - [ ] **18-03** 分块读取与计算。— P2
 - [ ] **18-04** 流式交付结果。— P2
@@ -481,11 +482,11 @@
 
 - [ ] **20-01** `IDataConnector` — P6
 - [ ] **20-02** `IDataModelProvider` — P7
-- [ ] **20-03** `IDataTypeProvider` — P1
+- [x] **20-03** `IDataTypeProvider` — P1 (#170)
 - [ ] **20-04** `IDataOperator` — P4
 - [ ] **20-05** `IQueryOperator` — P2
 - [ ] **20-06** `IExecutionProvider` — P2
-- [ ] **20-07** `IStorageProvider` — P1
+- [x] **20-07** `IStorageProvider` — P1 (#170)
 - [ ] **20-08** `IDataFormatProvider` — P6
 - [ ] **20-09** `IDataProfiler` — P7
 - [ ] **20-10** `IDataValidator` — P7
@@ -493,7 +494,7 @@
 - [ ] **20-12** `ISyncProvider` — P8
 - [ ] **20-13** `IPolicyProvider` — P8
 - [ ] **20-14** `IDataTransport` — P6
-- [ ] **20-15** 统一 Registry：扩展的发现与元数据。— P1 机制，各阶段注册
+- [x] **20-15** 统一 Registry：扩展的发现与元数据。— P1 机制，各阶段注册 (#170)
 - [ ] **20-16** 内置示例数据集通过同一 Registry 机制扩展。— 部分，P4
 
 ## 21. 包架构
@@ -516,7 +517,7 @@
 
 每项在对应阶段出口时验收，以集成测试或演示场景为证据。
 
-- [ ] **24-01** 独立数据环境：多个隔离 DataContext（含事件隔离，取代静态 `DataCoreEventManager`）。— P1
+- [x] **24-01** 独立数据环境：多个隔离 DataContext（含事件隔离，取代静态 `DataCoreEventManager`）。— P1 (#170)
 - [ ] **24-02** 异构数据与跨模型关联。— P7
 - [ ] **24-03** 本地与远程数据源跑同一查询。— P6
 - [ ] **24-04** 可移植查询：序列化、保存、加载、验证、重新执行。— P2
