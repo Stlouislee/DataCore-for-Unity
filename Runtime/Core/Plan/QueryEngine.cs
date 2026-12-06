@@ -669,6 +669,7 @@ namespace AroAro.DataCore.Plan
                         throw new QueryValidationException($"Input '{p.Name}' must be a graph dataset.", path);
                     env.DatasetsRead.Add(g.Name);
                     env.VersionsRead[g.Name] = g.Version;
+                    env.Stamps["dataset:" + g.Name] = g.Stamp;
                     inputs[p.Name] = (p, null, g);
                 }
                 else inputs[p.Name] = (p, CompileNode(plan, env, path + "/" + p.Name), null);

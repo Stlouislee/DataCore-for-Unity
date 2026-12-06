@@ -119,10 +119,10 @@ public class OperatorTests : IDisposable
         var tt = Run("t_test", "m", ("field", "y"), ("group", "g"), ("a", "a"), ("b", "b")).Table("output");
         Assert.True((double)tt[0, "t"] < 0);
         double p = (double)tt[0, "p_value"];
-        Assert.InRange(p, 0.0, 0.1);
-        // Reference: Welch t-test of {3,5} vs {7,9,11}: t = -3.5777, df ≈ 2.995, p ≈ 0.0374
-        Assert.Equal(-3.5777087639996634, (double)tt[0, "t"], 9);
-        Assert.Equal(0.0374, p, 3);
+        // Reference (scipy.stats.ttest_ind(equal_var=False)) of {3,5} vs {7,9,11}.
+        Assert.Equal(-3.273268353539886, (double)tt[0, "t"], 9);
+        Assert.Equal(2.8823529411764697, (double)tt[0, "df"], 9);
+        Assert.Equal(0.049416256862577515, p, 6);
     }
 
     // ── Graph analytics (7.3-08) ─────────────────────────────────
@@ -140,7 +140,9 @@ public class OperatorTests : IDisposable
         Assert.Equal(2L, deg.Rows.Single(r => (string)r[0] == "a")[2]);
 
         var btw = Run("betweenness_centrality", "net").Table("scores").Rows.ToDictionary(r => (string)r[0], r => (double)r[1]);
-        Assert.Equal(1.0, btw["b"], 9);   // a→c has a direct edge; c→b goes through a
+        Assert.Equal(1.0, btw["a"], 9);   // c→b only via a
+        Assert.Equal(1.0, btw["c"], 9);   // b→a only via c
+        Assert.Equal(0.0, btw["b"], 9);   // a→c is direct
         Assert.Equal(0.0, btw["d"], 9);
 
         var cc = Run("connected_components", "net");
@@ -254,7 +256,7 @@ public class OperatorTests : IDisposable
     {
         _ctx.Operators.Register(new SplitByThreshold());
         var other = _ctx.Datasets.CreateTable("thresholds", Schema.Builder().Key("k", DataType.String).Add("v", DataType.Float64).Build());
-        other.Insert(R(("k", "t"), ("v", 4.0)));
+        other.Insert(R(("k", "t"), ("v", 6.0)));
 
         var multi = _ctx.Jobs.RunAndWait("split", In(("data", "m"), ("threshold", "thresholds")), P(("field", "y")));
         Assert.Equal(2, multi.Table("low").Count);
