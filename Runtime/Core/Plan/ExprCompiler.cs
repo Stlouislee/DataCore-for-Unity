@@ -166,6 +166,7 @@ namespace AroAro.DataCore.Plan
                         return new Compiled(DataType.Bool, _ => (cached ??= sub.Run(_env).Any()) != neg);
                     }
                 case CallExpr call: return Call(call, scope, path);
+                case SelectionExpr sel: return Selection(sel, scope, path);
                 case CaseExpr cs: return Case(cs, scope, path);
                 case CastExpr cast:
                     {
@@ -429,6 +430,29 @@ namespace AroAro.DataCore.Plan
                 if (set.Contains(v)) return !neg;
                 return hasNull ? null : (object)neg;
             });
+        }
+
+        private Compiled Selection(SelectionExpr e, Scope scope, string path)
+        {
+            if (!_env.Context.Selections.TryGet(e.Selection, out var selection))
+                throw new QueryValidationException($"Unknown selection '{e.Selection}'.", path);
+            _env.SelectionsRead[selection.Name] = selection.Version;
+            string field = e.Field;
+            if (field == null && selection.EntityType != null)
+            {
+                // Entity-typed selection: use the scanned dataset's declared mapping for that entity type.
+                foreach (var f in scope.Fields)
+                {
+                    var mapped = _env.Context.Identity.FieldFor(f.Qualifier ?? "", selection.EntityType);
+                    if (mapped != null && mapped == f.BaseName) { field = f.Name; break; }
+                }
+                if (field == null)
+                    throw new QueryValidationException($"No field here is mapped to entity type '{selection.EntityType}'; map one with context.Identity.Map or give the field.", path);
+            }
+            var dataset = field != null ? scope.Fields.FirstOrDefault(f => f.Name == field || f.BaseName == field)?.Qualifier : null;
+            var predicate = selection.ToPredicate(field, dataset);
+            if (predicate == null) return new Compiled(DataType.Bool, _ => e.EmptyMatches, true);
+            return CompilePredicate(predicate, scope, path + "/selection:" + selection.Name);
         }
 
         private Compiled Call(CallExpr call, Scope scope, string path)

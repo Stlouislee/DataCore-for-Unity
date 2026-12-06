@@ -75,6 +75,7 @@ namespace AroAro.DataCore.Plan
                     return new ValuesNode(schema, n.Required("rows").Items.Select(r => schema.Fields.Select(f => DataValues.FromJson(r[f.Name], f.Type)).ToArray()).ToArray());
                 case "filter": return new FilterNode(Input(n), ReadPredicate(n.Required("predicate")));
                 case "project": return new ProjectNode(Input(n), n.Required("fields").Items.Select(ReadNamed).ToArray());
+                case "extend": return new ExtendNode(Input(n), n.Required("fields").Items.Select(NamedExpr.FromJson).ToArray());
                 case "aggregate":
                     return new AggregateNode(Input(n),
                         n.Has("groupBy") ? n["groupBy"].Items.Select(ReadNamed).ToArray() : Array.Empty<NamedExpr>(),
@@ -280,6 +281,24 @@ namespace AroAro.DataCore.Plan
         public override PlanNode WithInputs(IReadOnlyList<PlanNode> i) => new ProjectNode(i[0], Fields);
         public override IEnumerable<ScalarExpr> Expressions => Fields.Select(f => f.Expr);
         public override JsonNode ToJson() => Head().Set("input", Input.ToJson()).Set("fields", JsonNode.Array(Fields.Select(f => f.ToJson())));
+    }
+
+    /// <summary>Keeps every input field and appends computed ones (replacing same-named fields).</summary>
+    public sealed class ExtendNode : PlanNode
+    {
+        public ExtendNode(PlanNode input, IReadOnlyList<NamedExpr> fields)
+        {
+            Input = input ?? throw new ArgumentNullException(nameof(input));
+            Fields = fields != null && fields.Count > 0 ? fields : throw new ArgumentException("Extend needs fields.", nameof(fields));
+        }
+
+        public PlanNode Input { get; }
+        public IReadOnlyList<NamedExpr> Fields { get; }
+        public override string Operator => "extend";
+        public override IReadOnlyList<PlanNode> Inputs => new[] { Input };
+        public override PlanNode WithInputs(IReadOnlyList<PlanNode> i) => new ExtendNode(i[0], Fields);
+        public override IEnumerable<ScalarExpr> Expressions => Fields.Select(f => f.Expr);
+        public override JsonNode ToJson() => Head().Set("input", Input.ToJson()).Set("fields", JsonNode.Array(Fields.Select(f => JsonNode.Object().Set("as", f.Name).Set("value", f.Expr.ToJson()))));
     }
 
     /// <summary>One aggregate in an <see cref="AggregateNode"/> or a window/pivot.</summary>

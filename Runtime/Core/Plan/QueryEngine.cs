@@ -65,12 +65,23 @@ namespace AroAro.DataCore.Plan
         }
 
         /// <summary>Makes an external source scannable by name (it shadows nothing: dataset names win).</summary>
-        public void RegisterSource(IQuerySource source)
+        public void RegisterSource(IQuerySource source) => RegisterSource(source, listInCatalog: true);
+
+        /// <param name="listInCatalog">False for sources that already have their own catalog entry (views); listing reads the schema.</param>
+        internal void RegisterSource(IQuerySource source, bool listInCatalog)
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (!_sources.TryAdd(source.Name, source)) throw new InvalidOperationException($"A query source '{source.Name}' is already registered.");
+            if (!listInCatalog) return;
             _context.Catalog.Register(new CatalogEntry(ResourceKinds.Connector, "source:" + source.Name, source.Name, source,
                 schema: source.Schema, metadata: new Dictionary<string, string> { ["remote"] = source.IsRemote ? "true" : "false" }));
+        }
+
+        public bool UnregisterSource(string name)
+        {
+            if (!_sources.TryRemove(name, out _)) return false;
+            _context.Catalog.Unregister(ResourceKinds.Connector, "source:" + name);
+            return true;
         }
 
         public void RegisterOperator(IQueryOperator op)
@@ -114,7 +125,9 @@ namespace AroAro.DataCore.Plan
             catch (DataCoreException) { throw; }
             catch (Exception ex) { throw new QueryExecutionException("Query failed: " + ex.Message, ex); }
             var schema = ResultSchema(physical.Fields);
-            return new QueryResult(schema, rows, physical, env, DateTime.UtcNow - started);
+            var result = new QueryResult(schema, rows, physical, env, DateTime.UtcNow - started);
+            _context.Diagnostics.QueryExecuted(result.Elapsed, result.ScannedRows, result.Count, string.Join(",", plan.Datasets()));
+            return result;
         }
 
         /// <summary>Parses SQL (see <see cref="SqlParser"/>) into a plan using this context's functions.</summary>
@@ -222,6 +235,24 @@ namespace AroAro.DataCore.Plan
                             : new QueryField(x.Name, compiled[i].Type)).ToList();
                         return new ProjectOp(input, fields, compiled);
                     }
+                case ExtendNode x:
+                    {
+                        var input = CompileNode(x.Input, env, path);
+                        var scope = new Scope(input.Fields);
+                        var added = x.Fields.Select(f => (f.Name, Compiled: exprs.Compile(f.Expr, scope, path + "/" + f.Name))).ToList();
+                        var fields = new List<QueryField>();
+                        var compiled = new List<Compiled>();
+                        for (int i = 0; i < input.Fields.Count; i++)
+                        {
+                            var f = input.Fields[i];
+                            if (added.Any(a => a.Name == f.Name || a.Name == f.BaseName)) continue;
+                            int idx = i;
+                            fields.Add(f);
+                            compiled.Add(new Compiled(f.Type, r => r[idx]));
+                        }
+                        foreach (var a in added) { fields.Add(new QueryField(a.Name, a.Compiled.Type)); compiled.Add(a.Compiled); }
+                        return new ProjectOp(input, fields, compiled.ToArray());
+                    }
                 case AggregateNode a: return Aggregate(a, env, exprs, path);
                 case SortNode s:
                     {
@@ -302,6 +333,7 @@ namespace AroAro.DataCore.Plan
                 string q = s.Alias ?? s.Dataset;
                 var fields = source.Schema.Fields.Select(f => new QueryField(f.Name, f.Type, q, f)).ToList();
                 env.DatasetsRead.Add(source.Name);
+                env.SourcesRead.Add(source.Name);
                 ScalarExpr pushed = null, residual = predicate;
                 if (predicate != null && env.Options.AllowPushdown && source is IPushdownSource ps)
                 {
@@ -653,7 +685,19 @@ namespace AroAro.DataCore.Plan
             ScannedRows = env.ScannedRows;
             IsDeterministic = !env.NonDeterministic;
             DatasetVersions = new Dictionary<string, long>(env.VersionsRead);
+            ParameterVersions = new Dictionary<string, long>(env.ParametersRead);
+            SelectionVersions = new Dictionary<string, long>(env.SelectionsRead);
+            SourcesRead = env.SourcesRead.ToList();
         }
+
+        /// <summary>Version of each context parameter the query used (reactive dependency tracking).</summary>
+        public IReadOnlyDictionary<string, long> ParameterVersions { get; }
+
+        /// <summary>Version of each selection the query used.</summary>
+        public IReadOnlyDictionary<string, long> SelectionVersions { get; }
+
+        /// <summary>Registered sources (including views) the query read.</summary>
+        public IReadOnlyCollection<string> SourcesRead { get; }
 
         public Schema Schema { get; }
         public int Count => _rows.Count;
@@ -724,6 +768,8 @@ namespace AroAro.DataCore.Plan
         }
 
         public Schema Schema { get; }
+
+        internal QueryResult ToResult(List<object[]> rows, TimeSpan elapsed) => new QueryResult(Schema, rows, _plan, _env, elapsed);
 
         public IEnumerable<IReadOnlyList<object[]>> Batches()
         {

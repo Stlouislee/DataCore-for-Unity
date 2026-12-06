@@ -111,13 +111,29 @@ namespace AroAro.DataCore.Plan
 
         public bool UsesRemote { get; set; }
 
+        public HashSet<string> SourcesRead { get; } = new HashSet<string>(StringComparer.Ordinal);
+
         public HashSet<string> DatasetsRead { get; } = new HashSet<string>(StringComparer.Ordinal);
         public Dictionary<string, long> VersionsRead { get; } = new Dictionary<string, long>(StringComparer.Ordinal);
+
+        public Dictionary<string, long> ParametersRead { get; } = new Dictionary<string, long>(StringComparer.Ordinal);
+        public Dictionary<string, long> SelectionsRead { get; } = new Dictionary<string, long>(StringComparer.Ordinal);
 
         public (object Value, DataType Type) Parameter(string name, string path, bool list = false)
         {
             if (!Parameters.TryGet(name, out var value, out var type, out bool hasValue))
             {
+                // Not supplied with the call: use the context's reactive parameter of that name (SPEC §8).
+                if (Context.Parameters.TryGet(name, out var dp))
+                {
+                    ParametersRead[name] = dp.Version;
+                    return (dp.Value, dp.Type);
+                }
+                if (list && Context.Selections.TryGet(name, out var sel))
+                {
+                    SelectionsRead[name] = sel.Version;
+                    return (sel.Ids, null);
+                }
                 // Validation without values (named queries, explain): the type is unknown until run time.
                 if (ValidateOnly) return (null, DataType.Null);
                 throw new QueryValidationException($"Parameter '{name}' has no value.", path);

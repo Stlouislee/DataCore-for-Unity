@@ -30,8 +30,8 @@ namespace AroAro.DataCore.UnityIntegration
             InstallHost();
 #if UNITY_WEBGL && !UNITY_EDITOR
             DataCoreScheduler.UseInline();
-            InsertTimerPump();
 #endif
+            InsertFramePump();
             DataCoreMainThread.Capture();
         }
 
@@ -51,11 +51,13 @@ namespace AroAro.DataCore.UnityIntegration
 #endif
         }
 
-#if UNITY_WEBGL && !UNITY_EDITOR
-        private struct DataCoreTimerPump { }
+        private struct DataCoreFramePump { }
 
-        /// <summary>Without threads, DataCore timers fire from the player loop.</summary>
-        private static void InsertTimerPump()
+        /// <summary>
+        /// Once per frame: pumped timers (platforms without threads) and main-thread DataCore work
+        /// within the frame budget (<see cref="AroAro.DataCore.Reactive.DataCoreFrameLoop.Budget"/>).
+        /// </summary>
+        private static void InsertFramePump()
         {
             var loop = UnityEngine.LowLevel.PlayerLoop.GetCurrentPlayerLoop();
             for (int i = 0; i < loop.subSystemList.Length; i++)
@@ -63,11 +65,15 @@ namespace AroAro.DataCore.UnityIntegration
                 if (loop.subSystemList[i].type != typeof(UnityEngine.PlayerLoop.Update)) continue;
                 var update = loop.subSystemList[i];
                 var systems = new System.Collections.Generic.List<UnityEngine.LowLevel.PlayerLoopSystem>(update.subSystemList ?? new UnityEngine.LowLevel.PlayerLoopSystem[0]);
-                if (systems.Exists(s => s.type == typeof(DataCoreTimerPump))) return;
+                if (systems.Exists(s => s.type == typeof(DataCoreFramePump))) return;
                 systems.Add(new UnityEngine.LowLevel.PlayerLoopSystem
                 {
-                    type = typeof(DataCoreTimerPump),
-                    updateDelegate = DataCoreScheduler.PumpTimers
+                    type = typeof(DataCoreFramePump),
+                    updateDelegate = () =>
+                    {
+                        if (!DataCoreScheduler.UsesBackgroundThreads) DataCoreScheduler.PumpTimers();
+                        AroAro.DataCore.Reactive.DataCoreFrameLoop.Pump();
+                    }
                 });
                 update.subSystemList = systems.ToArray();
                 loop.subSystemList[i] = update;
@@ -75,7 +81,6 @@ namespace AroAro.DataCore.UnityIntegration
                 return;
             }
         }
-#endif
 
         /// <summary>The Unity platform's capabilities and services (SPEC §17.1).</summary>
         public static IDataPlatform CreatePlatform()

@@ -43,9 +43,21 @@ namespace AroAro.DataCore.Plan
     /// </code></example>
     public sealed class Query
     {
-        private Query(PlanNode plan) { Plan = plan ?? throw new ArgumentNullException(nameof(plan)); }
+        private Query(PlanNode plan, DataContext context = null)
+        {
+            Plan = plan ?? throw new ArgumentNullException(nameof(plan));
+            Context = context;
+        }
 
         public PlanNode Plan { get; }
+
+        /// <summary>Context the query was started from (e.g. <c>table.Query()</c>); used by the argument-less Execute methods.</summary>
+        public DataContext Context { get; }
+
+        /// <summary>A copy bound to a context.</summary>
+        public Query Bind(DataContext context) => new Query(Plan, context);
+
+        private Query With(PlanNode plan) => new Query(plan, Context);
 
         public static implicit operator PlanNode(Query q) => q.Plan;
 
@@ -73,7 +85,7 @@ namespace AroAro.DataCore.Plan
 
         // ── Relational operators ───────────────────────────────────
 
-        public Query Where(ScalarExpr predicate) => new Query(new FilterNode(Plan, predicate));
+        public Query Where(ScalarExpr predicate) => With(new FilterNode(Plan, predicate));
 
         /// <summary><c>Where("region", CompareOp.Equal, "Auckland")</c>; the value may be a literal, a <see cref="ParameterExpr"/> or any expression.</summary>
         public Query Where(string field, CompareOp op, object value)
@@ -106,36 +118,36 @@ namespace AroAro.DataCore.Plan
 
         public Query WhereIn(string field, Query subquery) => Where(new InSubqueryExpr(new ColumnExpr(field), subquery.Plan));
 
-        public Query Select(params NamedExpr[] fields) => new Query(new ProjectNode(Plan, fields));
+        public Query Select(params NamedExpr[] fields) => With(new ProjectNode(Plan, fields));
         public Query Select(params string[] fields) => Select(fields.Select(f => (NamedExpr)f).ToArray());
 
         /// <summary>Adds (or replaces) a computed field, keeping the others. Needs the input's field names.</summary>
         public Query WithColumn(string name, ScalarExpr value, IEnumerable<string> keep)
-            => new Query(new ProjectNode(Plan, keep.Where(k => k != name).Select(k => (NamedExpr)k).Concat(new[] { new NamedExpr(name, value) }).ToArray()));
+            => With(new ProjectNode(Plan, keep.Where(k => k != name).Select(k => (NamedExpr)k).Concat(new[] { new NamedExpr(name, value) }).ToArray()));
 
-        public GroupedQuery GroupBy(params string[] fields) => new GroupedQuery(Plan, fields.Select(f => (NamedExpr)f).ToArray());
-        public GroupedQuery GroupBy(params NamedExpr[] keys) => new GroupedQuery(Plan, keys);
-        public Query Aggregate(params AggregateCall[] aggregates) => new Query(new AggregateNode(Plan, Array.Empty<NamedExpr>(), aggregates));
+        public GroupedQuery GroupBy(params string[] fields) => new GroupedQuery(Plan, fields.Select(f => (NamedExpr)f).ToArray(), Context);
+        public GroupedQuery GroupBy(params NamedExpr[] keys) => new GroupedQuery(Plan, keys, Context);
+        public Query Aggregate(params AggregateCall[] aggregates) => With(new AggregateNode(Plan, Array.Empty<NamedExpr>(), aggregates));
 
         public Query OrderBy(string field) => OrderBy(new SortKey(new ColumnExpr(field)));
         public Query OrderByDescending(string field) => OrderBy(new SortKey(new ColumnExpr(field), descending: true));
 
         /// <summary>Adds sort keys; consecutive calls build one multi-key sort.</summary>
         public Query OrderBy(params SortKey[] keys)
-            => Plan is SortNode s ? new Query(new SortNode(s.Input, s.Keys.Concat(keys).ToArray())) : new Query(new SortNode(Plan, keys));
+            => Plan is SortNode s ? With(new SortNode(s.Input, s.Keys.Concat(keys).ToArray())) : With(new SortNode(Plan, keys));
 
         public Query ThenBy(string field) => OrderBy(field);
         public Query ThenByDescending(string field) => OrderByDescending(field);
 
-        public Query Limit(long count) => new Query(new LimitNode(Plan, count));
-        public Query Skip(long offset) => new Query(new LimitNode(Plan, null, offset));
+        public Query Limit(long count) => With(new LimitNode(Plan, count));
+        public Query Skip(long offset) => With(new LimitNode(Plan, null, offset));
 
         /// <summary>Offset paging; page numbers start at 1.</summary>
         public Query Page(int page, int pageSize)
         {
             if (page < 1) throw new ArgumentOutOfRangeException(nameof(page));
             if (pageSize < 1) throw new ArgumentOutOfRangeException(nameof(pageSize));
-            return new Query(new LimitNode(Plan, pageSize, (long)(page - 1) * pageSize));
+            return With(new LimitNode(Plan, pageSize, (long)(page - 1) * pageSize));
         }
 
         /// <summary>
@@ -178,31 +190,92 @@ namespace AroAro.DataCore.Plan
             })).ToString();
         }
 
-        public Query Distinct() => new Query(new DistinctNode(Plan));
+        public Query Distinct() => With(new DistinctNode(Plan));
 
-        public Query Join(Query right, ScalarExpr on, JoinKind kind = JoinKind.Inner) => new Query(new JoinNode(kind, Plan, right.Plan, on));
-        public Query Join(Query right, string usingField, JoinKind kind = JoinKind.Inner) => new Query(new JoinNode(kind, Plan, right.Plan, null, new[] { usingField }));
+        public Query Join(Query right, ScalarExpr on, JoinKind kind = JoinKind.Inner) => With(new JoinNode(kind, Plan, right.Plan, on));
+        public Query Join(Query right, string usingField, JoinKind kind = JoinKind.Inner) => With(new JoinNode(kind, Plan, right.Plan, null, new[] { usingField }));
         public Query Join(string dataset, string usingField, JoinKind kind = JoinKind.Inner) => Join(From(dataset), usingField, kind);
         public Query LeftJoin(Query right, ScalarExpr on) => Join(right, on, JoinKind.Left);
         public Query SemiJoin(Query right, ScalarExpr on) => Join(right, on, JoinKind.Semi);
         public Query AntiJoin(Query right, ScalarExpr on) => Join(right, on, JoinKind.Anti);
 
-        public Query Union(Query other, bool all = false) => new Query(new SetOpNode(SetOperation.Union, Plan, other.Plan, all));
-        public Query Intersect(Query other, bool all = false) => new Query(new SetOpNode(SetOperation.Intersect, Plan, other.Plan, all));
-        public Query Except(Query other, bool all = false) => new Query(new SetOpNode(SetOperation.Difference, Plan, other.Plan, all));
+        public Query Union(Query other, bool all = false) => With(new SetOpNode(SetOperation.Union, Plan, other.Plan, all));
+        public Query Intersect(Query other, bool all = false) => With(new SetOpNode(SetOperation.Intersect, Plan, other.Plan, all));
+        public Query Except(Query other, bool all = false) => With(new SetOpNode(SetOperation.Difference, Plan, other.Plan, all));
 
-        public Query Window(params WindowCall[] functions) => new Query(new WindowNode(Plan, functions));
+        public Query Window(params WindowCall[] functions) => With(new WindowNode(Plan, functions));
 
         public Query Pivot(IReadOnlyList<string> rows, string column, IEnumerable<object> values, AggregateCall aggregate)
-            => new Query(new PivotNode(Plan, rows, column, values.Select(v => new LiteralExpr(v)).ToArray(), aggregate));
+            => With(new PivotNode(Plan, rows, column, values.Select(v => new LiteralExpr(v)).ToArray(), aggregate));
 
         public Query Unpivot(IReadOnlyList<string> columns, string nameField = "name", string valueField = "value")
-            => new Query(new UnpivotNode(Plan, columns, nameField, valueField));
+            => With(new UnpivotNode(Plan, columns, nameField, valueField));
 
         public Query Apply(string extensionOperator, JsonNode arguments = null)
-            => new Query(new ExtensionOperatorNode(extensionOperator, new[] { Plan }, arguments));
+            => With(new ExtensionOperatorNode(extensionOperator, new[] { Plan }, arguments));
+
+        /// <summary>Keeps every field and adds (or replaces) computed ones.</summary>
+        public Query Extend(params NamedExpr[] fields) => With(new ExtendNode(Plan, fields));
+
+        // ── Selections and linking (SPEC §9.2) ─────────────────────
+
+        /// <summary>Rows in the selection, matched through <paramref name="field"/> (SPEC §9.2 example).</summary>
+        public Query WhereIn(string field, Reactive.DataSelection selection, bool emptyMatchesAll = true)
+            => Where(new SelectionExpr(selection.Name, field, emptyMatchesAll));
+
+        /// <summary>Filter linking: only selected rows (all rows while nothing is selected).</summary>
+        public Query FilterBy(Reactive.DataSelection selection, string field = null) => Where(new SelectionExpr(selection.Name, field));
+
+        /// <summary>Exclusion linking: rows not in the selection.</summary>
+        public Query ExcludeBy(Reactive.DataSelection selection, string field = null)
+            => Where(new UnaryExpr(UnaryOperator.Not, new CallExpr("coalesce", new ScalarExpr[] { new SelectionExpr(selection.Name, field, emptyMatches: false), new LiteralExpr(false) })));
+
+        /// <summary>Highlight linking: every row, plus a boolean field telling whether it is selected.</summary>
+        public Query HighlightBy(Reactive.DataSelection selection, string field = null, string flag = "selected")
+            => Extend(new NamedExpr(flag, new CallExpr("coalesce", new ScalarExpr[] { new SelectionExpr(selection.Name, field, emptyMatches: false), new LiteralExpr(false) })));
+
+        /// <summary>Statistics linking: the aggregates for selected vs unselected rows.</summary>
+        public Query CompareBy(Reactive.DataSelection selection, string field, params AggregateCall[] aggregates)
+            => HighlightBy(selection, field).GroupBy("selected").Aggregate(aggregates);
+
+        /// <summary>Relation-expansion linking: graph neighbours of the selected nodes.</summary>
+        public static Query ExpandBy(string graph, Reactive.DataSelection selection, EdgeDirection direction = EdgeDirection.Both, string edgeType = null, int depth = 1)
+            => Neighbors(graph, new ParameterExpr(selection.Name), direction, edgeType, 1, depth).Bind(selection.Context);
+
+        /// <summary>
+        /// Drill-through (SPEC §9.2): the input rows behind one group of an aggregate query, from
+        /// the group's key values (e.g. a row of its result).
+        /// </summary>
+        public static Query DrillThrough(Query aggregate, IReadOnlyDictionary<string, object> groupKeys)
+        {
+            if (!(aggregate.Plan is AggregateNode a))
+                throw new ArgumentException("Drill-through needs an aggregate query.", nameof(aggregate));
+            var conditions = a.GroupBy.Select(g =>
+            {
+                if (!groupKeys.TryGetValue(g.Name, out var v)) throw new ArgumentException($"Missing group key '{g.Name}'.", nameof(groupKeys));
+                return v == null ? (ScalarExpr)new UnaryExpr(UnaryOperator.IsNull, g.Expr) : new BinaryExpr(BinaryOperator.Equal, g.Expr, new LiteralExpr(v));
+            }).ToList();
+            return Of(conditions.Count == 0 ? a.Input : new FilterNode(a.Input, BinaryExpr.AndAll(conditions))).Bind(aggregate.Context);
+        }
+
+        /// <summary>Drill-down: the same aggregate over one group's rows, grouped by finer keys.</summary>
+        public static Query DrillDown(Query aggregate, IReadOnlyDictionary<string, object> groupKeys, params string[] finerKeys)
+        {
+            var a = (AggregateNode)aggregate.Plan;
+            var rows = DrillThrough(aggregate, groupKeys);
+            return rows.GroupBy(a.GroupBy.Concat(finerKeys.Select(k => (NamedExpr)k)).ToArray()).Aggregate(a.Aggregates.ToArray());
+        }
 
         // ── Execution shortcuts ────────────────────────────────────
+
+        /// <summary>Runs against the bound context (see <see cref="Bind"/>).</summary>
+        public QueryResult Execute(ParameterValues parameters = null, QueryOptions options = null)
+            => RequireContext().Queries.Execute(Plan, parameters, options);
+
+        public System.Threading.Tasks.Task<QueryResult> ExecuteAsync(ParameterValues parameters = null, QueryOptions options = null)
+            => RequireContext().Queries.ExecuteAsync(Plan, parameters, options);
+
+        private DataContext RequireContext() => Context ?? throw new InvalidOperationException("This query is not bound to a context; use table.Query(), query.Bind(context) or context.Queries.Execute(plan).");
 
         public QueryResult Execute(DataContext context, ParameterValues parameters = null, QueryOptions options = null)
             => context.Queries.Execute(Plan, parameters, options);
@@ -211,7 +284,12 @@ namespace AroAro.DataCore.Plan
 
         public override string ToString() => ToJson();
 
-        internal static ScalarExpr AsExpr(object value) => value as ScalarExpr ?? new LiteralExpr(value);
+        internal static ScalarExpr AsExpr(object value) => value switch
+        {
+            ScalarExpr e => e,
+            Reactive.DataParameter p => new ParameterExpr(p.Name),   // depends on the parameter (SPEC §8.1)
+            _ => new LiteralExpr(value)
+        };
     }
 
     /// <summary>A query with group keys, waiting for its aggregates.</summary>
@@ -220,12 +298,14 @@ namespace AroAro.DataCore.Plan
         private readonly PlanNode _input;
         private readonly NamedExpr[] _keys;
 
-        internal GroupedQuery(PlanNode input, NamedExpr[] keys) { _input = input; _keys = keys; }
+        private readonly DataContext _context;
 
-        public Query Aggregate(params AggregateCall[] aggregates) => Query.Of(new AggregateNode(_input, _keys, aggregates));
+        internal GroupedQuery(PlanNode input, NamedExpr[] keys, DataContext context) { _input = input; _keys = keys; _context = context; }
+
+        public Query Aggregate(params AggregateCall[] aggregates) => Query.Of(new AggregateNode(_input, _keys, aggregates)).Bind(_context);
 
         /// <summary>Distinct key combinations only.</summary>
-        public Query Keys() => Query.Of(new AggregateNode(_input, _keys, Array.Empty<AggregateCall>()));
+        public Query Keys() => Query.Of(new AggregateNode(_input, _keys, Array.Empty<AggregateCall>())).Bind(_context);
     }
 
     /// <summary>Window helpers: <c>Win.RowNumber("rn", partitionBy: …, orderBy: …)</c>.</summary>
