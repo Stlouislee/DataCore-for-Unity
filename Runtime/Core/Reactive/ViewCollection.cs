@@ -29,7 +29,7 @@ namespace AroAro.DataCore.Reactive
         {
             Context = context;
             Diagnostics = context.Diagnostics;
-            _changeSub = context.Changes.Subscribe(cs => InvalidateWhere("dataset:" + cs.DatasetName, "data change"));
+            _changeSub = context.Changes.Subscribe(OnDataChange);
             context.Parameters.AnyChanged += _onParameter = p => InvalidateWhere("parameter:" + p.Name, "parameter change");
             context.Parameters.Removed += _onParameterRemoved = n => InvalidateWhere("parameter:" + n, "parameter removed");
             context.Selections.AnyChanged += _onSelection = s => InvalidateWhere("selection:" + s.Name, "selection change");
@@ -170,6 +170,16 @@ namespace AroAro.DataCore.Reactive
             lock (_sync) hit = _computations.Values.Where(c =>
                 c.State == ViewState.Failed || (c.InputVersions.TryGetValue(key, out var seen) && seen != now)).ToList();
             foreach (var c in hit) c.Invalidate($"{reason} ({key})");
+        }
+
+        /// <summary>Data changed: views that can absorb appended rows incrementally do; the rest are invalidated.</summary>
+        private void OnDataChange(DataChangeSet cs)
+        {
+            string key = "dataset:" + cs.DatasetName;
+            List<Computation> candidates;
+            lock (_sync) candidates = _computations.Values.Where(c => c.InputVersions.ContainsKey(key)).ToList();
+            foreach (var c in candidates) c.TryApplyIncremental(cs);
+            InvalidateWhere(key, "data change");   // skips computations already brought up to date
         }
 
         /// <summary>A view went stale: so does everything that reads it, so subscribed downstream views recompute (SPEC §8 Dataflow).</summary>

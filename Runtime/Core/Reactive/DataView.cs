@@ -479,6 +479,63 @@ namespace AroAro.DataCore.Reactive
             if (again) Schedule();
         }
 
+        private IncrementalPlan _incremental;
+        private bool _incrementalChecked;
+
+        /// <summary>Incremental updates applied (instead of recomputations).</summary>
+        public long IncrementalCount { get; private set; }
+
+        /// <summary>
+        /// Brings the result up to date from appended rows alone, when the plan allows it and the
+        /// result reflects exactly the dataset version before the change. Otherwise does nothing
+        /// (the normal invalidation recomputes).
+        /// </summary>
+        internal void TryApplyIncremental(DataChangeSet cs)
+        {
+            QueryResult old;
+            long outputVersion;
+            lock (_sync)
+            {
+                if (_disposed || Policy.Mode != RefreshMode.Auto || State != ViewState.Ready || _stale || Result == null) return;
+                if (!_incrementalChecked) { _incremental = IncrementalPlan.TryCreate(Plan); _incrementalChecked = true; }
+                if (_incremental == null || _incremental.Dataset != cs.DatasetName) return;
+                if (!Result.DatasetVersions.TryGetValue(cs.DatasetName, out var v) || v != cs.BaseVersion) return;
+                if (cs.Schema != null || cs.Changes.Count == 0 || cs.Changes.Any(c => c.Before != null || c.After == null)) return;
+                old = Result;
+                outputVersion = OutputVersion;
+            }
+            var sw = Stopwatch.StartNew();
+            List<object[]> merged;
+            try
+            {
+                if (!_owner.Context.Datasets.TryGet(cs.DatasetName, out var ds) || !(ds is DataTable table)) return;
+                var schema = cs.Changes[0].After.Schema;
+                var delta = _owner.Context.Queries.Execute(_incremental.Delta(schema, cs.Changes.Select(c => c.After.Values.ToArray()).ToList()));
+                merged = _incremental.Merge(old, delta);
+            }
+            catch (Exception ex) when (!(ex is OutOfMemoryException))
+            {
+                _owner.Diagnostics.Record("view", "incremental update not possible, recomputing: " + ex.Message, DisplayName);
+                return;
+            }
+            lock (_sync)
+            {
+                if (_disposed || OutputVersion != outputVersion || _stale || !_owner.Context.Datasets.TryGet(cs.DatasetName, out var now) || now.Version != cs.NewVersion) return;
+                var versions = new Dictionary<string, long>(old.DatasetVersions) { [cs.DatasetName] = cs.NewVersion };
+                var stamps = new Dictionary<string, long>(old.InputStamps) { ["dataset:" + cs.DatasetName] = now.Stamp };
+                Result = old.With(merged, versions, stamps, sw.Elapsed);
+                OutputVersion++;
+                ResultStamp = DataStamp.Next();
+                LastUpdated = DateTimeOffset.UtcNow;
+                InputVersions = stamps;
+                EstimatedBytes = Estimate(Result);
+                IncrementalCount++;
+            }
+            _owner.Diagnostics.Record("view", $"incremental update (+{cs.Changes.Count} rows, {sw.Elapsed.TotalMilliseconds:0.#} ms)", DisplayName);
+            _owner.OnComputed(this, true);
+            Notify();
+        }
+
         /// <summary>Subscribed auto views recompute when their result outlives the TTL.</summary>
         private void ScheduleTtl()
         {
