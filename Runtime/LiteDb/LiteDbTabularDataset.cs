@@ -28,7 +28,7 @@ namespace AroAro.DataCore.LiteDb
         private bool _needsCompaction;
         private int _pendingMetadataUpdates;
         private const int MetadataUpdateBatchSize = 10; // Reduced from 100 to minimize crash-time data loss (fix #77)
-        private System.Threading.Timer _idleFlushTimer;
+        private AroAro.DataCore.Platform.IDataTimer _idleFlushTimer;
         private const int IdleFlushDelayMs = 2000; // Auto-flush after 2 seconds of inactivity
 
         internal LiteDbTabularDataset(LiteDatabase database, TabularMetadata metadata)
@@ -38,7 +38,7 @@ namespace AroAro.DataCore.LiteDb
             _collectionName = $"tabular_{metadata.Id}";
             _rows = _database.GetCollection<TabularRow>(_collectionName);
             _rows.EnsureIndex(r => r.RowIndex, true);
-            _idleFlushTimer = new System.Threading.Timer(_ => FlushMetadata(), null, Timeout.Infinite, Timeout.Infinite);
+            _idleFlushTimer = AroAro.DataCore.Platform.DataCoreScheduler.CreateTimer(FlushMetadata);
             RegisterLifecycleCallbacks();
         }
 
@@ -1978,11 +1978,11 @@ namespace AroAro.DataCore.LiteDb
             {
                 ForceUpdateMetadata();
                 _pendingMetadataUpdates = 0;
-                _idleFlushTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+                _idleFlushTimer?.Cancel();
             }
             else
             {
-                _idleFlushTimer?.Change(IdleFlushDelayMs, Timeout.Infinite);
+                _idleFlushTimer?.Schedule(IdleFlushDelayMs);
             }
         }
 
@@ -2025,7 +2025,7 @@ namespace AroAro.DataCore.LiteDb
             AroAro.DataCore.Platform.DataCoreHost.Quitting -= OnHostSuspending;
         }
 
-private void OnHostSuspending() => FlushMetadata();
+        private void OnHostSuspending() => FlushMetadata();
 
         private List<string> ParseCsvLine(string line, char delimiter)
         {
@@ -2086,7 +2086,7 @@ private void OnHostSuspending() => FlushMetadata();
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                await Task.Run(() => AddRow(values), ct).ConfigureAwait(false);
+                await AroAro.DataCore.Platform.DataCoreScheduler.Run(() => AddRow(values), ct).ConfigureAwait(false);
             }
             finally
             {
@@ -2100,7 +2100,7 @@ private void OnHostSuspending() => FlushMetadata();
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                return await Task.Run(() => AddRows(rows), ct).ConfigureAwait(false);
+                return await AroAro.DataCore.Platform.DataCoreScheduler.Run(() => AddRows(rows), ct).ConfigureAwait(false);
             }
             finally
             {
@@ -2114,7 +2114,7 @@ private void OnHostSuspending() => FlushMetadata();
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                await Task.Run(() => AddNumericColumn(name, data), ct).ConfigureAwait(false);
+                await AroAro.DataCore.Platform.DataCoreScheduler.Run(() => AddNumericColumn(name, data), ct).ConfigureAwait(false);
             }
             finally
             {
@@ -2128,7 +2128,7 @@ private void OnHostSuspending() => FlushMetadata();
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                await Task.Run(() => AddStringColumn(name, data), ct).ConfigureAwait(false);
+                await AroAro.DataCore.Platform.DataCoreScheduler.Run(() => AddStringColumn(name, data), ct).ConfigureAwait(false);
             }
             finally
             {
@@ -2142,7 +2142,7 @@ private void OnHostSuspending() => FlushMetadata();
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                return await Task.Run(() => Clear(), ct).ConfigureAwait(false);
+                return await AroAro.DataCore.Platform.DataCoreScheduler.Run(() => Clear(), ct).ConfigureAwait(false);
             }
             finally
             {
@@ -2154,7 +2154,7 @@ private void OnHostSuspending() => FlushMetadata();
         /// 异步执行原生 LiteDB SQL-like 命令（在后台线程运行）
         /// </summary>
         /// <remarks>
-        /// <para>⚠️ Performance note: Runs on a background thread via Task.Run to avoid blocking
+        /// <para>⚠️ Performance note: Runs on a background thread via DataCoreScheduler (thread pool; inline on WebGL) to avoid blocking
         /// the Unity main thread. Use this for complex queries on large datasets.</para>
         /// </remarks>
         public async Task<RawResult> ExecuteRawAsync(string sql, object[] args, CancellationToken ct = default)
@@ -2163,7 +2163,7 @@ private void OnHostSuspending() => FlushMetadata();
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                return await Task.Run(() => ExecuteRaw(sql, args), ct).ConfigureAwait(false);
+                return await AroAro.DataCore.Platform.DataCoreScheduler.Run(() => ExecuteRaw(sql, args), ct).ConfigureAwait(false);
             }
             finally
             {
@@ -2175,7 +2175,7 @@ private void OnHostSuspending() => FlushMetadata();
         /// 异步导出为 CSV 字符串（在后台线程运行）
         /// </summary>
         /// <remarks>
-        /// <para>⚠️ Performance note: Runs on a background thread via Task.Run to avoid blocking
+        /// <para>⚠️ Performance note: Runs on a background thread via DataCoreScheduler (thread pool; inline on WebGL) to avoid blocking
         /// the Unity main thread. Recommended for datasets with &gt;10000 rows.</para>
         /// </remarks>
         public async Task<string> ExportToCsvAsync(char delimiter = ',', bool includeHeader = true, CancellationToken ct = default)
@@ -2184,7 +2184,7 @@ private void OnHostSuspending() => FlushMetadata();
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                return await Task.Run(() => ExportToCsv(delimiter, includeHeader), ct).ConfigureAwait(false);
+                return await AroAro.DataCore.Platform.DataCoreScheduler.Run(() => ExportToCsv(delimiter, includeHeader), ct).ConfigureAwait(false);
             }
             finally
             {
@@ -2196,7 +2196,7 @@ private void OnHostSuspending() => FlushMetadata();
         /// 异步从 CSV 字符串导入数据（在后台线程运行）
         /// </summary>
         /// <remarks>
-        /// <para>⚠️ Performance note: Runs on a background thread via Task.Run to avoid blocking
+        /// <para>⚠️ Performance note: Runs on a background thread via DataCoreScheduler (thread pool; inline on WebGL) to avoid blocking
         /// the Unity main thread. Recommended for large CSV imports.</para>
         /// </remarks>
         public async Task ImportFromCsvAsync(string csvContent, bool hasHeader = true, char delimiter = ',', CancellationToken ct = default)
@@ -2205,7 +2205,7 @@ private void OnHostSuspending() => FlushMetadata();
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                await Task.Run(() => ImportFromCsv(csvContent, hasHeader, delimiter), ct).ConfigureAwait(false);
+                await AroAro.DataCore.Platform.DataCoreScheduler.Run(() => ImportFromCsv(csvContent, hasHeader, delimiter), ct).ConfigureAwait(false);
             }
             finally
             {

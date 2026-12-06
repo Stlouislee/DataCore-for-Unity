@@ -309,48 +309,48 @@ namespace AroAro.DataCore
         /// 异步清空所有数据（在后台线程运行）
         /// </summary>
         /// <remarks>
-        /// <para>⚠️ Performance note: Runs on a background thread via Task.Run to avoid blocking
+        /// <para>⚠️ Performance note: Runs on a background thread via DataCoreScheduler (thread pool; inline on WebGL) to avoid blocking
         /// the Unity main thread. Use this instead of <see cref="ClearAll"/> when working with
         /// large datasets to prevent frame drops.</para>
         /// </remarks>
         /// <param name="ct">取消令牌</param>
         public Task ClearAllAsync(CancellationToken ct = default)
         {
-            return Task.Run(() => ClearAll(), ct);
+            return AroAro.DataCore.Platform.DataCoreScheduler.Run(() => ClearAll(), ct);
         }
 
         /// <summary>
         /// 异步执行检查点（在后台线程运行）
         /// </summary>
         /// <remarks>
-        /// <para>⚠️ Performance note: Runs on a background thread via Task.Run to avoid blocking
+        /// <para>⚠️ Performance note: Runs on a background thread via DataCoreScheduler (thread pool; inline on WebGL) to avoid blocking
         /// the Unity main thread. Checkpoint flushes data to disk and may be slow for large databases.</para>
         /// </remarks>
         /// <param name="ct">取消令牌</param>
         public Task CheckpointAsync(CancellationToken ct = default)
         {
-            return Task.Run(() => Checkpoint(), ct);
+            return AroAro.DataCore.Platform.DataCoreScheduler.Run(() => Checkpoint(), ct);
         }
 
         /// <summary>
         /// 异步在事务中执行操作（在后台线程运行）
         /// </summary>
         /// <remarks>
-        /// <para>⚠️ Performance note: Runs on a background thread via Task.Run to avoid blocking
+        /// <para>⚠️ Performance note: Runs on a background thread via DataCoreScheduler (thread pool; inline on WebGL) to avoid blocking
         /// the Unity main thread. The entire action executes atomically inside a transaction.</para>
         /// </remarks>
         /// <param name="action">要执行的操作</param>
         /// <param name="ct">取消令牌</param>
         public Task ExecuteInTransactionAsync(Action action, CancellationToken ct = default)
         {
-            return Task.Run(() => ExecuteInTransaction(action), ct);
+            return AroAro.DataCore.Platform.DataCoreScheduler.Run(() => ExecuteInTransaction(action), ct);
         }
 
         /// <summary>
         /// 异步在事务中执行操作并返回结果（在后台线程运行）
         /// </summary>
         /// <remarks>
-        /// <para>⚠️ Performance note: Runs on a background thread via Task.Run to avoid blocking
+        /// <para>⚠️ Performance note: Runs on a background thread via DataCoreScheduler (thread pool; inline on WebGL) to avoid blocking
         /// the Unity main thread. The entire function executes atomically inside a transaction.</para>
         /// </remarks>
         /// <typeparam name="T">返回值类型</typeparam>
@@ -359,14 +359,14 @@ namespace AroAro.DataCore
         /// <returns>操作结果</returns>
         public Task<T> ExecuteInTransactionAsync<T>(Func<T> func, CancellationToken ct = default)
         {
-            return Task.Run(() => ExecuteInTransaction(func), ct);
+            return AroAro.DataCore.Platform.DataCoreScheduler.Run(() => ExecuteInTransaction(func), ct);
         }
 
         /// <summary>
         /// 异步执行原生 LiteDB SQL 查询（在后台线程运行）
         /// </summary>
         /// <remarks>
-        /// <para>⚠️ Performance note: Runs on a background thread via Task.Run to avoid blocking
+        /// <para>⚠️ Performance note: Runs on a background thread via DataCoreScheduler (thread pool; inline on WebGL) to avoid blocking
         /// the Unity main thread. Recommended for complex queries on large datasets.</para>
         /// </remarks>
         /// <param name="datasetName">数据集名称</param>
@@ -386,7 +386,7 @@ namespace AroAro.DataCore
         /// 异步导出数据集为 CSV 字符串（在后台线程运行）
         /// </summary>
         /// <remarks>
-        /// <para>⚠️ Performance note: Runs on a background thread via Task.Run to avoid blocking
+        /// <para>⚠️ Performance note: Runs on a background thread via DataCoreScheduler (thread pool; inline on WebGL) to avoid blocking
         /// the Unity main thread. Recommended for datasets with &gt;10000 rows.</para>
         /// </remarks>
         /// <param name="datasetName">数据集名称</param>
@@ -406,7 +406,7 @@ namespace AroAro.DataCore
         /// 异步从 CSV 字符串导入数据到数据集（在后台线程运行）
         /// </summary>
         /// <remarks>
-        /// <para>⚠️ Performance note: Runs on a background thread via Task.Run to avoid blocking
+        /// <para>⚠️ Performance note: Runs on a background thread via DataCoreScheduler (thread pool; inline on WebGL) to avoid blocking
         /// the Unity main thread. Recommended for large CSV imports.</para>
         /// </remarks>
         /// <param name="datasetName">数据集名称</param>

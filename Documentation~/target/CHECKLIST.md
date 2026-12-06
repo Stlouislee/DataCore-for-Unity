@@ -28,10 +28,10 @@
 
 ## 0. 工程基础（P0）
 
-- [ ] **0-01** 拆分程序集：`DataCore.Core`（`noEngineReferences: true`，不引用 LiteDB、Microsoft.Data.Analysis）、`DataCore.LiteDb`、`DataCore.Unity`、`DataCore.Editor`。〔§21 约束 1，§17.3〕
-- [ ] **0-02** `DataCore.Tests~` 直接编译 Core 与 Provider 程序集，不再需要 `UnityStubs`。〔§17.3；旧 #79〕
-- [ ] **0-03** CI 增加 Core 程序集的 IL2CPP/AOT 兼容检查（禁止 `dynamic`、运行时代码生成、未保留的反射）。〔§17〕
-- [ ] **0-04** `RawResult` 等公开 API 不再暴露 `LiteDB.BsonValue`。〔§21 约束 1；旧 #22〕
+- [x] **0-01** 拆分程序集：`DataCore.Core`（`noEngineReferences: true`，不引用 LiteDB、Microsoft.Data.Analysis）、`DataCore.LiteDb`、`DataCore.Unity`、`DataCore.Editor`。〔§21 约束 1，§17.3〕 (#169)
+- [x] **0-02** `DataCore.Tests~` 直接编译 Core 与 Provider 程序集，不再需要 `UnityStubs`。〔§17.3；旧 #79〕 (#169)
+- [x] **0-03** CI 增加 Core 程序集的 IL2CPP/AOT 兼容检查（禁止 `dynamic`、运行时代码生成、未保留的反射）。〔§17〕 (#169)
+- [x] **0-04** `RawResult` 等公开 API 不再暴露 `LiteDB.BsonValue`。〔§21 约束 1；旧 #22〕 (#169)
 
 ## 1. 产品定义
 
@@ -435,8 +435,8 @@
 - [ ] **17.2-04** 执行选择考虑平台、算法能力、资源预算（`MemoryBudgetMB`）、远程执行许可（`AllowRemoteExecution`）。— P4
 - [ ] **17.2-06** `ExecutionOptions` 支持 `PreferredBackend`（含 Auto）、`MemoryBudgetMB`、`AllowRemoteExecution`，§17.2 示例可运行。— P4
 - [ ] **17.2-05** 无合适后端时返回 `CapabilityNotSupported`；不静默换算法、不自动把本地数据发到远端、不崩溃。— P2
-- [ ] **17.3-01** Core 可在 .NET Server、命令行工具、测试、独立计算服务中运行。— P0
-- [ ] **17.3-02** UnityEngine 依赖只存在于 Integration 层。— P0
+- [x] **17.3-01** Core 可在 .NET Server、命令行工具、测试、独立计算服务中运行。— P0 (#169)
+- [x] **17.3-02** UnityEngine 依赖只存在于 Integration 层。— P0 (#169)
 
 ## 18. 资源与性能
 
@@ -499,7 +499,7 @@
 ## 21. 包架构
 
 - [ ] **21-01** 逻辑模块按 §21 全部列出（Core；Models；Catalog、Metadata、Profiling、Validation、Provenance；Query；Computation；Reactive；Interaction；Streaming、Workspace、Session、Project、Versioning、Synchronization、Security；Providers；Platform；Unity；Integration；Editor；Tests）。依赖方向：Editor、Unity、Integration → Runtime → Core Contracts ← Providers ← Platform。— P0 起逐步落实
-- [ ] **21-02** 约束：Core 不依赖 UnityEngine、LiteDB、AI SDK。— P0
+- [x] **21-02** 约束：Core 不依赖 UnityEngine、LiteDB、AI SDK。— P0 (#169)
 - [ ] **21-03** 约束：Provider 实现 Core 契约。— P1/P2
 - [ ] **21-04** 约束：上层功能统一通过 DataCore Runtime 访问。— P3/P4
 

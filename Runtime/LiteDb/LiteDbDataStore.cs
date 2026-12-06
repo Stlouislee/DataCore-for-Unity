@@ -722,7 +722,7 @@ namespace AroAro.DataCore.LiteDb
 
             if (!Path.IsPathRooted(path))
             {
-                return Path.Combine(AroAro.DataCore.Platform.DataCoreHost.PersistentDataPath, path);
+                return Path.GetFullPath(Path.Combine(AroAro.DataCore.Platform.DataCoreHost.PersistentDataPath, path));
             }
             return path;
         }

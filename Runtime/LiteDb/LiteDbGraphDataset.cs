@@ -22,7 +22,7 @@ namespace AroAro.DataCore.LiteDb
         private bool _disposed;
         private int _pendingMetadataUpdates;
         private const int MetadataUpdateBatchSize = 10; // Reduced from 100 to minimize crash-time data loss (fix #77)
-        private System.Threading.Timer _idleFlushTimer;
+        private AroAro.DataCore.Platform.IDataTimer _idleFlushTimer;
         private const int IdleFlushDelayMs = 2000; // Auto-flush after 2 seconds of inactivity
 
         internal LiteDbGraphDataset(LiteDatabase database, GraphMetadata metadata)
@@ -35,7 +35,7 @@ namespace AroAro.DataCore.LiteDb
             _nodes.EnsureIndex(n => n.NodeId, true);
             _edges.EnsureIndex(e => e.FromNodeId);
             _edges.EnsureIndex(e => e.ToNodeId);
-            _idleFlushTimer = new System.Threading.Timer(_ => FlushMetadata(), null, Timeout.Infinite, Timeout.Infinite);
+            _idleFlushTimer = AroAro.DataCore.Platform.DataCoreScheduler.CreateTimer(FlushMetadata);
             RegisterLifecycleCallbacks();
         }
 
@@ -524,11 +524,11 @@ namespace AroAro.DataCore.LiteDb
             {
                 ForceUpdateMetadata();
                 _pendingMetadataUpdates = 0;
-                _idleFlushTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+                _idleFlushTimer?.Cancel();
             }
             else
             {
-                _idleFlushTimer?.Change(IdleFlushDelayMs, Timeout.Infinite);
+                _idleFlushTimer?.Schedule(IdleFlushDelayMs);
             }
         }
 
@@ -569,7 +569,7 @@ namespace AroAro.DataCore.LiteDb
             AroAro.DataCore.Platform.DataCoreHost.Quitting -= OnHostSuspending;
         }
 
-private void OnHostSuspending() => FlushMetadata();
+        private void OnHostSuspending() => FlushMetadata();
 
 
 
@@ -583,7 +583,7 @@ private void OnHostSuspending() => FlushMetadata();
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                await Task.Run(() => AddNode(id, properties), ct).ConfigureAwait(false);
+                await AroAro.DataCore.Platform.DataCoreScheduler.Run(() => AddNode(id, properties), ct).ConfigureAwait(false);
             }
             finally
             {
@@ -597,7 +597,7 @@ private void OnHostSuspending() => FlushMetadata();
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                return await Task.Run(() => AddNodes(nodes), ct).ConfigureAwait(false);
+                return await AroAro.DataCore.Platform.DataCoreScheduler.Run(() => AddNodes(nodes), ct).ConfigureAwait(false);
             }
             finally
             {
@@ -608,7 +608,7 @@ private void OnHostSuspending() => FlushMetadata();
         public async Task<IEnumerable<string>> GetOutNeighborsAsync(string nodeId, CancellationToken ct = default)
         {
             ct.ThrowIfCancellationRequested();
-            return await Task.Run(() => GetOutNeighbors(nodeId), ct).ConfigureAwait(false);
+            return await AroAro.DataCore.Platform.DataCoreScheduler.Run(() => GetOutNeighbors(nodeId), ct).ConfigureAwait(false);
         }
 
         public async Task AddEdgeAsync(string fromId, string toId, IDictionary<string, object> properties = null, CancellationToken ct = default)
@@ -617,7 +617,7 @@ private void OnHostSuspending() => FlushMetadata();
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                await Task.Run(() => AddEdge(fromId, toId, properties), ct).ConfigureAwait(false);
+                await AroAro.DataCore.Platform.DataCoreScheduler.Run(() => AddEdge(fromId, toId, properties), ct).ConfigureAwait(false);
             }
             finally
             {
@@ -631,7 +631,7 @@ private void OnHostSuspending() => FlushMetadata();
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                return await Task.Run(() => AddEdges(edges), ct).ConfigureAwait(false);
+                return await AroAro.DataCore.Platform.DataCoreScheduler.Run(() => AddEdges(edges), ct).ConfigureAwait(false);
             }
             finally
             {
@@ -645,7 +645,7 @@ private void OnHostSuspending() => FlushMetadata();
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                return await Task.Run(() => RemoveNode(id), ct).ConfigureAwait(false);
+                return await AroAro.DataCore.Platform.DataCoreScheduler.Run(() => RemoveNode(id), ct).ConfigureAwait(false);
             }
             finally
             {
@@ -659,7 +659,7 @@ private void OnHostSuspending() => FlushMetadata();
             await _writeLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
-                await Task.Run(() => Clear(), ct).ConfigureAwait(false);
+                await AroAro.DataCore.Platform.DataCoreScheduler.Run(() => Clear(), ct).ConfigureAwait(false);
             }
             finally
             {

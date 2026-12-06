@@ -1,3 +1,47 @@
+## 0.7.0 (P0 — engine-independent Core)
+
+The package is now four assemblies, so the data model and query engine can run without Unity
+(servers, tools, tests) and cannot accidentally depend on LiteDB or UnityEngine.
+
+| Assembly | Folder | Contains | References |
+| --- | --- | --- | --- |
+| `AroAro.DataCore.Core` | `Runtime/Core` | contracts, in-memory engine, expressions, events, platform hooks | nothing (no UnityEngine) |
+| `AroAro.DataCore.LiteDb` | `Runtime/LiteDb` | LiteDB storage | Core, `LiteDB.dll` |
+| `AroAro.DataCore.Runtime` | `Runtime/Composition` | `DataCoreStore`, Session/DataFrame | Core, LiteDb, DataFrame DLLs |
+| `AroAro.DataCore.Unity` | `Runtime/Unity` | components, importers, samples, Unity wiring | all of the above, UnityEngine |
+
+### ⚠️ Migration
+- **Assembly references.** An asmdef that referenced `AroAro.DataCore` must now reference the
+  assemblies whose types it uses — usually `AroAro.DataCore.Core` and `AroAro.DataCore.Runtime`,
+  plus `AroAro.DataCore.Unity` for `DataCoreEditorComponent`, importers and samples. Unity asmdef
+  references are not transitive, so referencing only `.Unity` does not expose Core types.
+  Projects without asmdefs (Assembly-CSharp) need no change.
+- **Session event arguments.** `SessionDatasetAddedEventArgs.Session` and the other session event
+  arguments are typed `ISessionInfo` (`Id`, `Name`). Cast to `ISession` for the rest:
+  `if (e.Session is ISession s) ...`.
+- **Logging.** Core and LiteDB log through `DataCoreLog`. Inside Unity (edit and play mode) it goes
+  to the console as before; elsewhere warnings go to standard error. Call `DataCoreLog.SetSink`
+  to redirect.
+- **Paths.** Relative database paths resolve against `DataCoreHost.PersistentDataPath`
+  (`Application.persistentDataPath` in Unity, also in edit mode; the current directory elsewhere).
+  If you create a store in your own `SubsystemRegistration` callback, call
+  `UnityHostBootstrap.InstallHost()` first.
+
+### Changes
+- Async helpers run through `DataCoreScheduler` instead of `Task.Run`; on WebGL work runs inline
+  and timers (the LiteDB metadata idle flush) fire from the player loop. Previously the idle-flush
+  timer never fired on WebGL.
+- Relative database paths are normalized (`Path.GetFullPath`).
+- Architecture tests check the asmdefs and the compiled IL: Core references only the base library
+  and uses no threads, file system, sockets, reflection or runtime code generation; LiteDB and
+  the composition layer use no raw threads or timers.
+- The headless test project builds the real assemblies (`Build~/*.csproj`, one per asmdef)
+  instead of compiling sources against Unity stubs.
+
+### Removed
+- `CaliforniaHousingDatasetCacheTests` (needed Unity's `Resources`); sample datasets are rebuilt on
+  the extension registry in a later phase.
+
 ## 0.6.0 (Query pushdown — filtering and grouping near the data)
 
 Queries used to materialise every row before looking at any of them, and the indexes

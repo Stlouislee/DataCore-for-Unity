@@ -25,14 +25,14 @@ namespace AroAro.DataCore.Events
     /// </list>
     ///
     /// <para><b>无硬依赖。</b> 本类型只使用 BCL 的 <see cref="SynchronizationContext"/>。
-    /// Unity 存在时会通过 <c>[RuntimeInitializeOnLoadMethod]</c> 自动捕获主线程；不存在时
+    /// Unity 集成（<c>UnityHostBootstrap</c>）在运行时启动时捕获主线程；不存在时
     /// （纯 .NET 测试宿主）什么都不会发生，一切退化为同步调用。</para>
     ///
     /// <para><b>Manual hosts.</b> 编辑器工具或测试可以显式调用 <see cref="Capture()"/>
     /// 把当前线程登记为主线程，并周期性调用 <see cref="Pump"/>。</para>
     ///
     /// <para><b>Exceptions.</b> 通过本调度器投递的回调抛出的异常 <b>不会</b> 冒泡到触发事件的代码
-    /// （后台线程上根本无处可冒泡），而是交给 <see cref="ExceptionHandler"/>；未设置时写入 Unity 控制台。
+    /// （后台线程上根本无处可冒泡），而是交给 <see cref="ExceptionHandler"/>；未设置时按 <see cref="RethrowUnhandled"/> 决定重新抛出（默认）或写入 <c>DataCoreLog</c>（Unity 宿主下即 Unity 控制台）。
     /// 未选择主线程投递的订阅者行为不变 —— 异常照常向调用方传播。</para>
     /// </remarks>
     public static class DataCoreMainThread
@@ -43,7 +43,7 @@ namespace AroAro.DataCore.Events
 
         /// <summary>
         /// 未捕获主线程时，<see cref="Post"/> 中回调抛出的异常由此委托上报。
-        /// 默认写入 Unity 控制台（若可用）。
+        /// 未设置时见 <see cref="RethrowUnhandled"/>。
         /// </summary>
         public static Action<Exception> ExceptionHandler { get; set; }
 
