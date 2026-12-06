@@ -22,7 +22,12 @@ namespace AroAro.DataCore.Connectivity
         /// <summary>Imported, then re-imported at an interval.</summary>
         ScheduledRefresh,
         /// <summary>Imported, then kept current from the source's live changes.</summary>
-        LiveSubscription
+        LiveSubscription,
+        /// <summary>
+        /// Imported; local edits are tracked and written back to the source only by an explicit
+        /// <see cref="DataSource.PushChangesAsync"/>, with write permission (SPEC §6 Synchronization: 受控写回).
+        /// </summary>
+        Synchronization
     }
 
     /// <summary>What an import does when the local dataset already exists (default: refuse, never silently overwrite).</summary>
@@ -111,6 +116,10 @@ namespace AroAro.DataCore.Connectivity
                     _timer = Context.Platform.Scheduler.CreateTimer(OnTimer);
                     _timer.Schedule((int)Options.RefreshInterval.TotalMilliseconds);
                     break;
+                case SourceMode.Synchronization:
+                    await RefreshAsync(Options.IfExists, ct).ConfigureAwait(false);
+                    _local = Context.Changes.Subscribe(Track, Target);
+                    break;
                 case SourceMode.LiveSubscription:
                     await RefreshAsync(Options.IfExists, ct).ConfigureAwait(false);
                     _subscription = Connector.Subscribe(new SubscriptionRequest(Ref) { Since = _cursor });
@@ -122,6 +131,64 @@ namespace AroAro.DataCore.Connectivity
         }
 
         private string _cursor;
+        private IDisposable _local;
+        private readonly Dictionary<string, (RowKey Key, bool Inserted, bool Deleted)> _pending = new Dictionary<string, (RowKey, bool, bool)>(StringComparer.Ordinal);
+
+        /// <summary>Local changes not yet written back (Synchronization mode).</summary>
+        public int PendingChanges { get { lock (_pending) return _pending.Count; } }
+
+        private void Track(DataChangeSet cs)
+        {
+            if (cs.Source == "source:" + Name) return;                  // our own refreshes
+            lock (_pending)
+                foreach (var c in cs.Changes)
+                {
+                    var k = c.Key.ToStorageString();
+                    bool wasNew = _pending.TryGetValue(k, out var prev) ? prev.Inserted : c.IsInsert;
+                    if (c.IsDelete && wasNew) { _pending.Remove(k); continue; }   // created and removed locally: nothing to send
+                    _pending[k] = (c.Key, wasNew, c.IsDelete);
+                }
+        }
+
+        /// <summary>
+        /// Writes the local changes back to the source (Synchronization mode): an explicit command that
+        /// needs <see cref="SourceOptions.AllowWrite"/> and write-back permission (SPEC §19). New records
+        /// go as appends, changed ones as upserts, removed ones as deletes; a connector that writes whole
+        /// files gets the whole table. What the connector refuses stays pending, with the reason thrown.
+        /// </summary>
+        public async Task<WriteResult> PushChangesAsync(CancellationToken ct = default)
+        {
+            if (Mode != SourceMode.Synchronization) throw new InvalidOperationException($"'{Name}' is not in Synchronization mode.");
+            var table = (DataTable)Context.Datasets[Target];
+            List<(string K, (RowKey Key, bool Inserted, bool Deleted) V)> items;
+            lock (_pending) items = _pending.Select(kv => (kv.Key, kv.Value)).ToList();
+            if (items.Count == 0) return new WriteResult(0);
+            var schema = table.Schema;
+            object[] Row(DataRecord r) => schema.Fields.Select(f => r[f.Name]).ToArray();
+            int written = 0;
+            if (Descriptor.Name == "file")
+            {
+                var all = table.Records.Select(Row).ToList();
+                written = (await WriteAsync(schema, all, ChangeOperation.Replace, ct).ConfigureAwait(false)).Written;
+                lock (_pending) foreach (var it in items) _pending.Remove(it.K);
+                return new WriteResult(written);
+            }
+            foreach (var group in new[]
+            {
+                (Op: ChangeOperation.Append, Items: items.Where(x => x.V.Inserted && !x.V.Deleted).ToList()),
+                (Op: ChangeOperation.Upsert, Items: items.Where(x => !x.V.Inserted && !x.V.Deleted).ToList()),
+                (Op: ChangeOperation.Delete, Items: items.Where(x => x.V.Deleted).ToList())
+            })
+            {
+                if (group.Items.Count == 0) continue;
+                var rows = group.Op == ChangeOperation.Delete
+                    ? group.Items.Select(x => schema.Fields.Select(f => schema.PrimaryKey.Contains(f.Name) ? x.V.Key.Parts[schema.PrimaryKey.ToList().IndexOf(f.Name)] : null).ToArray()).ToList()
+                    : group.Items.Select(x => table.Find(x.V.Key)).Where(r => r != null).Select(Row).ToList();
+                written += (await WriteAsync(schema, rows, group.Op, ct).ConfigureAwait(false)).Written;
+                lock (_pending) foreach (var it in group.Items) _pending.Remove(it.K);
+            }
+            return new WriteResult(written);
+        }
 
         private void OnTimer()
         {
@@ -214,6 +281,7 @@ namespace AroAro.DataCore.Connectivity
             if (_disposed) return;
             _disposed = true;
             _subscription?.Dispose();
+            _local?.Dispose();
             _timer?.Dispose();
             if (_querySource != null) Context.Queries.UnregisterSource(Name);
             if (Provider != null) Context.Queries.UnregisterProvider(Provider);
@@ -382,6 +450,17 @@ namespace AroAro.DataCore.Connectivity
 
         /// <summary>Registers a connector type from the registry by name (e.g. <c>file</c>, <c>http</c>, <c>gateway</c>).</summary>
         public DataSource Register(string name, string connectorType, SourceOptions options) => Register(name, Context.Connectors.Create(connectorType), options);
+
+        /// <summary>Connects a connector with these options on this context's platform without registering it (SPEC §16 Connection Manager: 测试连接).</summary>
+        public Task<ConnectionStatus> TestAsync(IDataConnector connector, ConnectionOptions options, CancellationToken ct = default)
+        {
+            if (connector is DataConnectorBase b) b.Attach(Context.Platform);
+            return connector.ConnectAsync(options ?? new ConnectionOptions(), ct);
+        }
+
+        /// <summary>The datasets a connected connector offers, and the schema of one (预览远程 Schema).</summary>
+        public Task<IReadOnlyList<DatasetDescriptor>> DiscoverAsync(IDataConnector connector, CancellationToken ct = default) => connector.DiscoverAsync(ct);
+        public Task<Schema> PreviewSchemaAsync(IDataConnector connector, string dataset, CancellationToken ct = default) => connector.GetSchemaAsync(new DatasetRef(dataset), ct);
 
         public bool Remove(string name)
         {

@@ -54,6 +54,25 @@ namespace AroAro.DataCore.Tooling
         private static string KeyField(Dataset ds, string collection)
             => ds is DataTable t ? t.Schema.PrimaryKey.FirstOrDefault() : collection == "edges" ? DataGraph.EdgeIdField : ((DataGraph)ds).NodeSchema.PrimaryKey[0];
 
+        /// <summary>
+        /// A value typed in an editor field, as a value of <paramref name="type"/>: empty is null, text is
+        /// read as JSON where it can be (numbers, booleans, GeoJSON …) and as a JSON string otherwise
+        /// (timestamps, dates, ids).
+        /// </summary>
+        public static object ParseValue(string text, DataType type, TypeResolver types = null)
+        {
+            if (string.IsNullOrEmpty(text)) return null;
+            if (type.IsText) return text;
+            Serialization.JsonNode node;
+            try { node = Serialization.JsonNode.Parse(text); }
+            catch (FormatException) { node = Serialization.JsonNode.From(text); }
+            try { return DataValues.FromJson(node, type, types); }
+            catch (Exception ex) when (ex is FormatException || ex is DataTypeMismatchException || ex is InvalidOperationException)
+            {
+                return DataValues.FromJson(Serialization.JsonNode.From(text), type, types);
+            }
+        }
+
         /// <summary>A node, its properties, its edges both ways and its neighbours.</summary>
         public static GraphNodeView Node(DataContext context, string graph, object id)
         {

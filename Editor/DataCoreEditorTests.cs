@@ -10,11 +10,8 @@ namespace AroAro.DataCore.Editor
         public static void CreateDataCoreGameObject()
         {
             var go = new GameObject("Data Core");
-            var dataCore = go.AddComponent<DataCoreEditorComponent>();
-            
-            // Add self-test component for easy testing
-            go.AddComponent<DataCoreSelfTest>();
-            
+            go.AddComponent<DataCoreEditorComponent>();
+            // No test components on user objects (SPEC §16-19): run the self-test from Tools/DataCore/Run Self-Test.
             Selection.activeGameObject = go;
             Undo.RegisterCreatedObjectUndo(go, "Create Data Core");
         }
@@ -73,10 +70,24 @@ namespace AroAro.DataCore.Editor
         [MenuItem("Tools/DataCore/Run Self-Test")]
         public static void RunSelfTest()
         {
-            var go = new GameObject("DataCore Test Runner");
-            var test = go.AddComponent<DataCoreSelfTest>();
-            test.RunTests();
-            Object.DestroyImmediate(go);
+            RunSelfTestIsolated();
+        }
+
+        /// <summary>
+        /// Runs the self-test on a hidden, unsaved object that is always destroyed — even when a test
+        /// throws — so nothing is left in, or saved with, the user's scene (SPEC §16-19).
+        /// </summary>
+        public static void RunSelfTestIsolated()
+        {
+            var go = new GameObject("DataCore Test Runner") { hideFlags = HideFlags.HideAndDontSave };
+            try
+            {
+                var test = go.AddComponent<DataCoreSelfTest>();
+                test.hideFlags = HideFlags.HideAndDontSave;
+                test.RunTests();
+            }
+            catch (System.Exception ex) { Debug.LogException(ex); }
+            finally { Object.DestroyImmediate(go); }
         }
 
         [MenuItem("Tools/DataCore/Create Data Core GameObject")]

@@ -1,0 +1,24 @@
+{
+  "name": "AroAro.DataCore.EditorTests",
+  "rootNamespace": "AroAro.DataCore.Tests",
+  "references": [
+    "AroAro.DataCore.Core",
+    "AroAro.DataCore.Runtime",
+    "AroAro.DataCore.Unity",
+    "AroAro.DataCore.Editor"
+  ],
+  "optionalUnityReferences": [
+    "TestAssemblies"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": false,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}
