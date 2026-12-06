@@ -19,7 +19,7 @@ using Xunit;
 namespace DataCore.Tests.Sync;
 
 /// <summary>A provider in front of a server that can go offline or fail on a chosen call (network trouble).</summary>
-internal sealed class FlakyProvider : ISyncProvider
+public sealed class FlakyProvider : ISyncProvider
 {
     private readonly ISyncProvider _inner;
     public FlakyProvider(ISyncProvider inner) { _inner = inner; }

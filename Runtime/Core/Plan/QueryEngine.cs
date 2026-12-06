@@ -172,6 +172,8 @@ namespace AroAro.DataCore.Plan
         /// </summary>
         public QueryStream Stream(PlanNode plan, ParameterValues parameters = null, QueryOptions options = null, int batchSize = 1024)
         {
+            // Streaming exists so results need not fit in memory: no result-row cap unless the caller sets one.
+            options ??= new QueryOptions { MaxResultRows = long.MaxValue };
             var env = new QueryEnvironment(_context, parameters, options, Functions, this);
             var physical = Compile(plan, env, "");
             return new QueryStream(ResultSchema(physical.Fields), physical, env, batchSize);

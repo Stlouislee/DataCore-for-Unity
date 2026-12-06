@@ -62,6 +62,7 @@ public class ToolingTests : IDisposable
         _ctx.Jobs.RunAndWait("describe", new Dictionary<string, AroAro.DataCore.Compute.OperatorInput> { ["input"] = "sales" });
         for (int i = 0; i < 20; i++) _ctx.Queries.Execute(Query.From("sales").Where("id", Equal, i).Plan);
 
+        _ = view.Result;                                                                  // computed (and cached) on read
         var s = _ctx.Diagnostics.Snapshot();
         Assert.Equal("tooling", s.Context);
         Assert.True(s.ChangeSubscribers >= 1);

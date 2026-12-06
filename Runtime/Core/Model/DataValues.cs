@@ -521,6 +521,15 @@ namespace AroAro.DataCore.Model
         {
             if (a == null) return b == null ? 0 : -1;
             if (b == null) return 1;
+            // Same-type fast paths: identical results to the general rules below.
+            switch (a)
+            {
+                case long qla when b is long qlb: return qla.CompareTo(qlb);
+                case int qia when b is int qib: return qia.CompareTo(qib);
+                case double qda when b is double qdb: return qda.CompareTo(qdb);
+                case string qsa when b is string qsb: return string.CompareOrdinal(qsa, qsb);
+                case DateTimeOffset qta when b is DateTimeOffset qtb: return qta.UtcDateTime.CompareTo(qtb.UtcDateTime);
+            }
             if (TryNumeric(a, out bool ea, out decimal da, out double xa) && TryNumeric(b, out bool eb, out decimal db, out double xb))
             {
                 bool fa = a is double || a is float, fb = b is double || b is float;
@@ -695,6 +704,16 @@ namespace AroAro.DataCore.Model
         {
             if (ReferenceEquals(a, b)) return true;
             if (a == null || b == null) return false;
+            // Same-type fast paths (keys and fields are mostly one type): same answers as the general rule below.
+            switch (a)
+            {
+                case long qla when b is long qlb: return qla == qlb;
+                case int qia when b is int qib: return qia == qib;
+                case string qsa when b is string qsb: return string.Equals(qsa, qsb, StringComparison.Ordinal);
+                case double qda when b is double qdb: return qda.CompareTo(qdb) == 0;
+                case bool qba when b is bool qbb: return qba == qbb;
+                case DateTimeOffset qta when b is DateTimeOffset qtb: return qta.UtcDateTime == qtb.UtcDateTime;
+            }
             if (a is byte[] ba && b is byte[] bb) return ba.SequenceEqual(bb);
             if (a is IReadOnlyDictionary<string, object> sa && b is IReadOnlyDictionary<string, object> sb)
                 return sa.Count == sb.Count && sa.All(p => sb.TryGetValue(p.Key, out var v) && Equals(p.Value, v));
@@ -732,6 +751,10 @@ namespace AroAro.DataCore.Model
                 case IReadOnlyList<object> l:
                     unchecked { int h = 29; foreach (var i in l) h = h * 31 + GetHashCode(i); return h; }
                 case string str: return str.GetHashCode();
+                // Numbers hash as their double (equal across representations); computed without Convert.
+                case long l: { double d = l; return d == 0 ? 0 : d.GetHashCode(); }
+                case int i: { double d = i; return d == 0 ? 0 : d.GetHashCode(); }
+                case double dv: return dv == 0 ? 0 : dv.GetHashCode();
             }
             if (IsNumber(value))
             {
