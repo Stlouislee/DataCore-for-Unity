@@ -90,8 +90,11 @@ namespace AroAro.DataCore.Agent
         private readonly DataContext _ctx;
         private readonly Dictionary<string, AgentTool> _tools = new Dictionary<string, AgentTool>(StringComparer.Ordinal);
 
-        public AgentToolbox(DataContext context, AgentToolOptions options = null)
+        public AgentToolbox(DataContext context, AgentToolOptions options = null) : this(context, options, nested: false) { }
+
+        private AgentToolbox(DataContext context, AgentToolOptions options, bool nested)
         {
+            _nested = nested;
             _ctx = context ?? throw new ArgumentNullException(nameof(context));
             Options = options ?? new AgentToolOptions();
             RegisterBuiltIns();
@@ -103,7 +106,31 @@ namespace AroAro.DataCore.Agent
         public IReadOnlyList<AgentTool> Tools { get { lock (_tools) return _tools.Values.Where(Allowed).OrderBy(t => t.Name, StringComparer.Ordinal).ToList(); } }
 
         /// <summary>All tool definitions as a JSON array (for LLM tool lists).</summary>
-        public JsonNode ToolSchemas() => JsonNode.Array(Tools.Select(t => t.ToJson()));
+        public JsonNode ToolSchemas() => JsonNode.Array(Tools.Select(t =>
+        {
+            var j = JsonNode.Parse(t.ToJson().ToJson());
+            if (!WorkspaceTools.Contains(t.Name) && !_nested)
+                j["input_schema"]["properties"].Set("workspace", Schemas.Str("Run in this workspace instead of the main data (see list_workspaces)"));
+            return j;
+        }));
+
+        private static readonly HashSet<string> WorkspaceTools = new HashSet<string>(StringComparer.Ordinal)
+            { "list_workspaces", "create_workspace", "compare_workspaces", "merge_workspace", "checkpoint_workspace", "rollback_workspace", "remove_workspace" };
+
+        private readonly bool _nested;
+        private readonly Dictionary<string, AgentToolbox> _byWorkspace = new Dictionary<string, AgentToolbox>(StringComparer.Ordinal);
+
+
+        private AgentToolbox ForWorkspace(string name)
+        {
+            if (_nested) throw new AgentToolException("invalid_arguments", "Already inside a workspace.");
+            var ws = _ctx.Workspaces.TryGet(name, out var w) ? w : throw new AgentToolException("not_found", $"No workspace named '{name}'.");
+            lock (_byWorkspace)
+            {
+                if (!_byWorkspace.TryGetValue(name, out var tb) || tb._ctx != ws.Context) _byWorkspace[name] = tb = new AgentToolbox(ws.Context, Options, nested: true);
+                return tb;
+            }
+        }
 
         /// <summary>Adds an application tool next to the built-in ones.</summary>
         public void Register(AgentTool tool)
@@ -129,6 +156,13 @@ namespace AroAro.DataCore.Agent
             if (!Allowed(t)) throw new AgentToolException("not_permitted", $"Tool '{tool}' {(t.Effect == ToolEffect.Mutate ? "changes datasets" : "changes shared state")} and is not permitted for this agent.");
             arguments ??= JsonNode.Object();
             if (arguments.Kind != JsonKind.Object) throw new AgentToolException("invalid_arguments", "Arguments must be a JSON object.");
+            if (arguments.Has("workspace") && !WorkspaceTools.Contains(t.Name))
+            {
+                // The same tool, in a workspace: never touches the main data (SPEC §11.2).
+                var rest = JsonNode.Object();
+                foreach (var m in arguments.Members) if (m.Key != "workspace") rest.Set(m.Key, m.Value);
+                return ForWorkspace(arguments["workspace"].AsString()).Invoke(tool, rest);
+            }
             try { return t.Handler(arguments); }
             catch (AgentToolException) { throw; }
             catch (KeyNotFoundException ex) { throw new AgentToolException("invalid_arguments", ex.Message, ex); }
@@ -273,6 +307,9 @@ namespace AroAro.DataCore.Agent
                     return JsonNode.Object().Set("deleted", (long)n).Set("version", t.Version);
                 });
 
+            if (!_nested) RegisterWorkspaceTools();
+            RegisterProvenanceTools();
+
             // Artifacts
             Add("materialize", "artifacts", ToolEffect.Mutate, "Saves a query result, or an operator job's output, as a new table.",
                 Schemas.Obj(new[] { "dataset" }, ("dataset", Schemas.Str("Name of the new table")), ("plan", Schemas.Any()), ("job_id", Schemas.Str()), ("output", Schemas.Str("Job output port")),
@@ -285,6 +322,130 @@ namespace AroAro.DataCore.Agent
                     return JsonNode.Object().Set("format", format).Set("rows", (long)r.Count).Set("content", format == "json" ? r.ToJson().ToJson() : Csv(r));
                 });
         }
+
+        private void RegisterWorkspaceTools()
+        {
+            Add("list_workspaces", "workspace", ToolEffect.Read, "Lists workspaces with their base, datasets, base versions and checkpoints.",
+                Schemas.Obj(), _ => JsonNode.Array(_ctx.Workspaces.All.Select(w => JsonNode.Object().Set("name", w.Name).Set("base", w.Parent?.Name ?? "(main)")
+                    .Set("datasets", JsonNode.Array(w.Context.Datasets.All.Select(d => JsonNode.From(d.Name))))
+                    .Set("base_versions", VersionsJson(w.BaseVersions))
+                    .Set("checkpoints", JsonNode.Array(w.Checkpoints.Select(c => JsonNode.From(c.Name)))))));
+            Add("create_workspace", "workspace", ToolEffect.Interact,
+                "Creates a workspace: a fork of the main data (or of another workspace) that changes independently. Cheap: data is shared until changed.",
+                Schemas.Obj(new[] { "name" }, ("name", Schemas.Str()), ("from", Schemas.Str("Workspace to fork; default the main data")),
+                    ("datasets", Schemas.Arr(Schemas.Str(), "Fork only these datasets")), ("empty", Schemas.Bool("Start empty"))), a =>
+                {
+                    var name = a.Required("name").AsString();
+                    var w = a.GetBoolean("empty") ? _ctx.Workspaces.Create(name)
+                        : _ctx.Workspaces.Fork(name, a.Has("from") ? _ctx.Workspaces[a.Required("from").AsString()] : null, a["datasets"]?.Items.Select(i => i.AsString()));
+                    return JsonNode.Object().Set("name", w.Name).Set("datasets", JsonNode.Array(w.Context.Datasets.All.Select(d => JsonNode.From(d.Name))));
+                });
+            Add("compare_workspaces", "workspace", ToolEffect.Read, "Differences between two workspaces (omit one for the main data), per dataset, record and field.",
+                Schemas.Obj(("a", Schemas.Str()), ("b", Schemas.Str()), ("max_records", Schemas.Int())), a =>
+                {
+                    Workspaces.Workspace W(string k) => a.Has(k) ? _ctx.Workspaces[a.Required(k).AsString()] : null;
+                    return DiffJson(_ctx.Workspaces.Compare(W("a"), W("b")), (int)a.GetInt64("max_records", 50));
+                });
+            Add("checkpoint_workspace", "workspace", ToolEffect.Interact, "Saves a named checkpoint of a workspace.",
+                Schemas.Obj(new[] { "name", "checkpoint" }, ("name", Schemas.Str()), ("checkpoint", Schemas.Str()), ("note", Schemas.Str())), a =>
+                {
+                    var cp = _ctx.Workspaces[a.Required("name").AsString()].Checkpoint(a.Required("checkpoint").AsString(), a.GetString("note"));
+                    return JsonNode.Object().Set("checkpoint", cp.Name).Set("versions", VersionsJson(cp.Versions));
+                });
+            Add("rollback_workspace", "workspace", ToolEffect.Interact, "Returns a workspace to a checkpoint.",
+                Schemas.Obj(new[] { "name", "checkpoint" }, ("name", Schemas.Str()), ("checkpoint", Schemas.Str())), a =>
+                {
+                    _ctx.Workspaces[a.Required("name").AsString()].Rollback(a.Required("checkpoint").AsString());
+                    return JsonNode.Object().Set("rolled_back", true);
+                });
+            Add("merge_workspace", "workspace", ToolEffect.Mutate,
+                "Merges a workspace into its base (three-way, field by field). Conflicts: policy fail (default: nothing applied, conflicts listed), prefer_source or prefer_target.",
+                Schemas.Obj(new[] { "name" }, ("name", Schemas.Str()), ("policy", Schemas.Str("fail | prefer_source | prefer_target"))), a =>
+                {
+                    var policy = a.GetString("policy", "fail") switch
+                    {
+                        "prefer_source" => Workspaces.ConflictPolicy.PreferSource,
+                        "prefer_target" => Workspaces.ConflictPolicy.PreferTarget,
+                        "fail" => Workspaces.ConflictPolicy.Fail,
+                        var other => throw new AgentToolException("invalid_arguments", $"Unknown policy '{other}'.")
+                    };
+                    var r = _ctx.Workspaces[a.Required("name").AsString()].MergeIntoBase(new Workspaces.MergeOptions { Policy = policy });
+                    return JsonNode.Object().Set("applied", r.Applied).Set("changes", r.Diff.Summary)
+                        .Set("conflicts", JsonNode.Array(r.Conflicts.Select(c => JsonNode.Object().Set("kind", c.Kind.ToString()).Set("dataset", c.Dataset)
+                            .SetIf("key", c.Key?.ToString()).SetIf("field", c.Field).Set("resolved", c.Resolved).Set("description", c.ToString()))));
+                });
+            Add("remove_workspace", "workspace", ToolEffect.Interact, "Removes a workspace (the main data is not affected).",
+                Schemas.Obj(new[] { "name" }, ("name", Schemas.Str())), a => JsonNode.Object().Set("removed", _ctx.Workspaces.Remove(a.Required("name").AsString())));
+        }
+
+        private void RegisterProvenanceTools()
+        {
+            Add("get_lineage", "provenance", ToolEffect.Read, "How a dataset was produced: sources and versions, query or operator, parameters, seed; whether it can be reproduced; upstream and downstream datasets.",
+                Schemas.Obj(new[] { "dataset" }, ("dataset", Schemas.Str())), a =>
+                {
+                    var name = a.Required("dataset").AsString();
+                    var latest = _ctx.Lineage.Latest(name);
+                    var o = JsonNode.Object().Set("dataset", name)
+                        .Set("upstream", JsonNode.Array(_ctx.Lineage.Upstream(name).Select(JsonNode.From)))
+                        .Set("downstream", JsonNode.Array(_ctx.Lineage.Downstream(name).Select(JsonNode.From)));
+                    if (latest == null) return o.Set("lineage", JsonNode.Null).Set("note", "No recorded computation produced this dataset (source data).");
+                    var check = _ctx.Lineage.Check(latest);
+                    return o.Set("lineage", latest.ToJson()).Set("reproducible", check.IsReproducible).Set("reasons", JsonNode.Array(check.Reasons.Select(JsonNode.From)));
+                });
+            Add("get_versions", "provenance", ToolEffect.Read, "Current version of a dataset, its pinned versions and the recorded versions produced by computations.",
+                Schemas.Obj(new[] { "dataset" }, ("dataset", Schemas.Str())), a =>
+                {
+                    var d = _ctx.Datasets[a.Required("dataset").AsString()];
+                    return JsonNode.Object().Set("dataset", d.Name).Set("version", d.Version)
+                        .Set("pinned", JsonNode.Array(_ctx.Versions.Pins.Where(p => p.Dataset == d.Name).Select(p => JsonNode.Object().Set("version", p.Version).Set("query_as", p.SourceName).SetIf("reason", p.Reason))))
+                        .Set("produced", JsonNode.Array(_ctx.Lineage.For(d.Name).Select(r => JsonNode.Object().Set("version", r.OutputVersion ?? -1).Set("by", r.Operator ?? r.Kind).Set("at", r.StartedAt.ToString("o")))));
+                });
+            Add("pin_version", "provenance", ToolEffect.Interact, "Keeps the current version of a dataset so results depending on it stay reproducible; it can be queried as name@vN.",
+                Schemas.Obj(new[] { "dataset" }, ("dataset", Schemas.Str()), ("reason", Schemas.Str())), a =>
+                {
+                    var p = _ctx.Versions.Pin(a.Required("dataset").AsString(), a.GetString("reason"));
+                    return JsonNode.Object().Set("dataset", p.Dataset).Set("version", p.Version).Set("query_as", p.SourceName);
+                });
+            Add("execution_history", "provenance", ToolEffect.Read, "Recent computations (operator runs and materializations), newest first.",
+                Schemas.Obj(("limit", Schemas.Int())), a => JsonNode.Array(_ctx.Lineage.History.Take((int)Math.Max(1, Math.Min(a.GetInt64("limit", 50), 500))).Select(r => r.ToJson())));
+            Add("save_artifact", "artifacts", ToolEffect.Interact, "Keeps a result: text content (e.g. a report or export) or a reference to a dataset version.",
+                Schemas.Obj(new[] { "name" }, ("name", Schemas.Str()), ("content", Schemas.Str()), ("dataset", Schemas.Str()), ("media_type", Schemas.Str()),
+                    ("kind", Schemas.Str("export | report | file | model")), ("description", Schemas.Str())), a =>
+                {
+                    var name = a.Required("name").AsString();
+                    Provenance.DataArtifact art;
+                    if (a.Has("dataset")) art = _ctx.Artifacts.SaveDataset(name, a.Required("dataset").AsString(), a.GetString("description"));
+                    else
+                    {
+                        var kind = Enum.TryParse<Provenance.ArtifactKind>(a.GetString("kind", "export"), true, out var k) && k != Provenance.ArtifactKind.Dataset ? k
+                            : throw new AgentToolException("invalid_arguments", "kind must be export, report, file or model.");
+                        art = _ctx.Artifacts.SaveText(name, a.Required("content").AsString(), a.GetString("media_type", "text/plain"), kind, a.GetString("description"));
+                    }
+                    return ArtifactJson(art, withContent: false);
+                });
+            Add("list_artifacts", "artifacts", ToolEffect.Read, "Saved artifacts.",
+                Schemas.Obj(), _ => JsonNode.Array(_ctx.Artifacts.All.Select(x => ArtifactJson(x, withContent: false))));
+            Add("get_artifact", "artifacts", ToolEffect.Read, "An artifact with its text content.",
+                Schemas.Obj(new[] { "name" }, ("name", Schemas.Str())), a => ArtifactJson(_ctx.Artifacts[a.Required("name").AsString()], withContent: true));
+        }
+
+        private static JsonNode ArtifactJson(Provenance.DataArtifact x, bool withContent)
+        {
+            var o = JsonNode.Object().Set("name", x.Name).Set("kind", x.Kind.ToString().ToLowerInvariant()).Set("media_type", x.MediaType)
+                .SetIf("description", x.Description).SetIf("dataset", x.Dataset).SetIf("lineage_id", x.LineageId).Set("created", x.Created.ToString("o"));
+            if (x.DatasetVersion.HasValue) o.Set("dataset_version", x.DatasetVersion.Value);
+            if (withContent && x.Content != null) o.Set("content", x.MediaType.StartsWith("text/") || x.MediaType.Contains("json") || x.MediaType.Contains("csv") ? x.Text : Convert.ToBase64String(x.Content));
+            return o;
+        }
+
+        private JsonNode DiffJson(Workspaces.WorkspaceDiff d, int maxRecords)
+            => JsonNode.Object().Set("summary", d.Summary).Set("datasets", JsonNode.Array(d.Datasets.Select(x => JsonNode.Object().Set("name", x.Name)
+                .Set("added", x.Added).Set("removed", x.Removed).Set("schema_changed", x.SchemaChanged)
+                .Set("inserted", (long)x.Inserted).Set("updated", (long)x.Updated).Set("deleted", (long)x.Deleted)
+                .Set("records", JsonNode.Array(x.Records.Take(maxRecords).Select(r => JsonNode.Object().Set("key", r.Key.ToString())
+                    .Set("change", r.IsInsert ? "insert" : r.IsDelete ? "delete" : "update")
+                    .Set("fields", JsonNode.Array(r.Fields.Select(f => JsonNode.Object().Set("field", f.Field)
+                        .Set("before", Provenance.LineageStore.ValueJson(f.Before)).Set("after", Provenance.LineageStore.ValueJson(f.After)))))))))));
 
         // ── Handlers ───────────────────────────────────────────────
 
@@ -563,12 +724,7 @@ namespace AroAro.DataCore.Agent
                 string port = a.GetString("output") ?? job.Result.Outputs.First(o => o.Value.Kind == PortKind.Table).Key;
                 return DatasetSummary(_ctx.Jobs.Materialize(job.Result, port, dataset, description));
             }
-            var r = _ctx.Queries.Execute(CheckedPlan(Plan(a)), Params(a), QueryOptions());
-            var b = Schema.Builder();
-            foreach (var f in r.Schema.Fields) b.Add(new Field(f.Name, f.Type).WithUnit(f.Unit).WithSemanticType(f.SemanticType).WithDescription(f.Description));
-            var t = _ctx.Datasets.CreateTable(dataset, b.Build(), description ?? "Materialized query result");
-            t.InsertMany(r.ToDictionaries().Select(x => (IDictionary<string, object>)x));
-            return DatasetSummary(t);
+            return DatasetSummary(_ctx.Queries.Materialize(CheckedPlan(Plan(a)), dataset, description, Params(a), QueryOptions()));
         }
 
         private static string Csv(QueryResult r)

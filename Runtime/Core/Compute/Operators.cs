@@ -293,6 +293,12 @@ namespace AroAro.DataCore.Compute
         public IReadOnlyDictionary<string, OperatorValue> Outputs { get; }
         public IReadOnlyDictionary<string, object> Metrics { get; }
 
+        /// <summary>
+        /// Optional record-level lineage: per output port, for each output row the indexes of the
+        /// rows of the (single) table input it came from (SPEC §13.3 记录级映射).
+        /// </summary>
+        public IReadOnlyDictionary<string, IReadOnlyList<int[]>> RowLineage { get; set; }
+
         public RowSet Table(string port) => Outputs.TryGetValue(port, out var v) && v.Kind == PortKind.Table ? v.Table : throw new KeyNotFoundException($"No table output '{port}'.");
         public object Scalar(string port) => Outputs.TryGetValue(port, out var v) && v.Kind == PortKind.Scalar ? v.Scalar : throw new KeyNotFoundException($"No scalar output '{port}'.");
 

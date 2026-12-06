@@ -303,6 +303,15 @@ namespace AroAro.DataCore.Workspaces
                 return new MergeResult(false, plan.Conflicts, plan.Diff, null);
             }
             StateWriter.Apply(target, plan.Writes, plan.Drops, source: "merge:" + source.Name);
+            foreach (var w in plan.Writes)
+                if (target.TryGetDatasetById(w.Id, out var written))
+                    target.Lineage.Record(new Provenance.LineageRecord
+                    {
+                        Kind = "merge", Output = written.Name, OutputVersion = written.Version, StartedAt = DateTimeOffset.UtcNow, FinishedAt = DateTimeOffset.UtcNow,
+                        Status = "succeeded", Environment = target.Lineage.Environment(null),
+                        Sources = theirs.TryGetValue(w.Id, out var t) ? new[] { new Provenance.SourceVersion("workspace:" + source.Name + "/" + t.Name, t.Version) } : Array.Empty<Provenance.SourceVersion>(),
+                        Parameters = Serialization.JsonNode.Object().Set("policy", (options.Policy).ToString()).Set("conflicts", (long)plan.Conflicts.Count)
+                    });
             // The merged state is the new common ancestor.
             var merged = DatasetState.CaptureAll(target, d => theirs.ContainsKey(d.Id) || basePoint.ContainsKey(d.Id));
             source.ResetForkPoint(merged);

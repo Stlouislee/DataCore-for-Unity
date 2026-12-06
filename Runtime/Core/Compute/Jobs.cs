@@ -79,6 +79,12 @@ namespace AroAro.DataCore.Compute
         public Exception Error { get; private set; }
         public Task<OperatorResult> Task { get; internal set; }
 
+        /// <summary>How this run is produced: sources and versions, operator, parameters, seed, backend (SPEC §13.3).</summary>
+        public AroAro.DataCore.Provenance.LineageRecord Provenance { get; internal set; }
+
+        /// <summary>Record keys of each dataset table input, in row order (for record-level lineage).</summary>
+        internal Dictionary<string, IReadOnlyList<string>> InputKeys { get; } = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+
         /// <summary>Raised when status or progress changes.</summary>
         public event Action<DataJob> Changed;
 
@@ -163,13 +169,25 @@ namespace AroAro.DataCore.Compute
             var bound = OperatorRegistry.BindParameters(d, parameters);
             string backend = SelectBackend(d, options);
             PreCheckMemory(d, inputs ?? new Dictionary<string, OperatorInput>(), options); // before reading anything
-            var values = Resolve(inputs ?? new Dictionary<string, OperatorInput>());
+            var sources = new List<AroAro.DataCore.Provenance.SourceVersion>();
+            var inputKeys = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+            var values = Resolve(inputs ?? new Dictionary<string, OperatorInput>(), sources, inputKeys);
             var validation = op.Validate(values, bound);
             if (!validation.IsValid) throw new OperatorException($"Operator '{d.Name}': {string.Join(" ", validation.Errors)}");
             CheckMemory(d, values, options);
 
             var cts = options.Timeout.HasValue ? new CancellationTokenSource(options.Timeout.Value) : new CancellationTokenSource();
             var job = new DataJob(d.Name, backend, cts);
+            foreach (var kv in inputKeys) job.InputKeys[kv.Key] = kv.Value;
+            bool remote = backend == "remote" || backend.StartsWith("remote:", StringComparison.Ordinal) || _context.Platform.Compute.Any(c => c.Name == backend && c.IsRemote);
+            var prm = AroAro.DataCore.Serialization.JsonNode.Object();
+            foreach (var kv in bound.OrderBy(k => k.Key, StringComparer.Ordinal)) prm.Set(kv.Key, AroAro.DataCore.Provenance.LineageStore.ValueJson(kv.Value));
+            job.Provenance = new AroAro.DataCore.Provenance.LineageRecord
+            {
+                Kind = "operator", Operator = d.Name, OperatorVersion = d.Version, Parameters = prm, Sources = sources,
+                StartedAt = DateTimeOffset.UtcNow, Seed = options.Seed, Backend = backend, Environment = _context.Lineage.Environment(backend),
+                Deterministic = d.Deterministic, External = remote
+            };
             lock (_jobs)
             {
                 _jobs.Add(job);
@@ -200,39 +218,68 @@ namespace AroAro.DataCore.Compute
                 foreach (var port in op.Descriptor.Outputs.Where(p => !p.Optional))
                     if (!result.Outputs.ContainsKey(port.Name)) throw new OperatorException($"Operator '{op.Descriptor.Name}' did not produce output '{port.Name}'.");
                 job.Finished(result, null, false);
+                History(job, "succeeded");
                 _context.Diagnostics.Record("job", "succeeded", op.Descriptor.Name);
                 return result;
             }
             catch (OperationCanceledException ex)
             {
                 job.Finished(null, ex, true);
+                History(job, "cancelled");
                 _context.Diagnostics.Record("job", "cancelled", op.Descriptor.Name);
                 throw;
             }
             catch (Exception ex)
             {
                 job.Finished(null, ex, false);
+                History(job, "failed");
                 _context.Diagnostics.Record("job", "failed: " + ex.Message, op.Descriptor.Name);
                 throw;
             }
         }
 
-        internal IReadOnlyDictionary<string, OperatorValue> Resolve(IReadOnlyDictionary<string, OperatorInput> inputs)
+        private void History(DataJob job, string status)
+        {
+            var p = job.Provenance;
+            if (p == null || _context.IsDisposed) return;
+            p.Status = status;
+            p.FinishedAt = DateTimeOffset.UtcNow;
+            _context.Lineage.Record(p);
+        }
+
+        internal IReadOnlyDictionary<string, OperatorValue> Resolve(IReadOnlyDictionary<string, OperatorInput> inputs,
+            List<AroAro.DataCore.Provenance.SourceVersion> sources = null, Dictionary<string, IReadOnlyList<string>> inputKeys = null)
         {
             var values = new Dictionary<string, OperatorValue>(StringComparer.Ordinal);
             foreach (var kv in inputs)
             {
                 var i = kv.Value;
                 if (i.Value != null) values[kv.Key] = i.Value;
-                else if (i.Query != null) values[kv.Key] = OperatorValue.Of(RowSet.From(_context.Queries.Execute(i.Query)));
+                else if (i.Query != null)
+                {
+                    var qr = _context.Queries.Execute(i.Query);
+                    sources?.AddRange(qr.DatasetVersions.Select(v => new AroAro.DataCore.Provenance.SourceVersion(v.Key, v.Value)));
+                    values[kv.Key] = OperatorValue.Of(RowSet.From(qr));
+                }
                 else
                 {
                     if (!_context.Datasets.TryGet(i.Dataset, out var ds) && _context.Views.TryGet(i.Dataset, out var view))
                     {
-                        values[kv.Key] = OperatorValue.Of(RowSet.From(view.Result ?? throw new OperatorException($"View '{i.Dataset}' has no result: {view.Error?.Message}")));
+                        var vr = view.Result ?? throw new OperatorException($"View '{i.Dataset}' has no result: {view.Error?.Message}");
+                        sources?.AddRange(vr.DatasetVersions.Where(v => v.Key != i.Dataset).Select(v => new AroAro.DataCore.Provenance.SourceVersion(v.Key, v.Value)));
+                        values[kv.Key] = OperatorValue.Of(RowSet.From(vr));
                         continue;
                     }
                     ds ??= _context.Datasets[i.Dataset];
+                    if (ds is DataTable dt)
+                    {
+                        var snap = dt.Snapshot();
+                        sources?.Add(new AroAro.DataCore.Provenance.SourceVersion(dt.Name, snap.Version));
+                        if (inputKeys != null) inputKeys[kv.Key] = snap.Records.Select(r => r.Key.ToString()).ToList();
+                        values[kv.Key] = OperatorValue.Of(RowSet.From(snap));
+                        continue;
+                    }
+                    sources?.Add(new AroAro.DataCore.Provenance.SourceVersion(ds.Name, ds.Version));
                     values[kv.Key] = ds is DataGraph g ? OperatorValue.Of(GraphInput.From(g))
                         : ds is DataTable t ? OperatorValue.Of(RowSet.From(t.Snapshot()))
                         : throw new OperatorException($"Dataset '{i.Dataset}' cannot be an operator input.");
@@ -323,12 +370,27 @@ namespace AroAro.DataCore.Compute
             var rows = result.Table(output);
             var schema = rows.Schema;
             var t = _context.Datasets.CreateTable(datasetName, StripKeys(schema), description);
-            t.InsertMany(rows.Rows.Select(r => (IDictionary<string, object>)schema.Fields.Select((f, i) => (f.Name, r[i])).ToDictionary(x => x.Name, x => x.Item2)));
+            var written = t.InsertMany(rows.Rows.Select(r => (IDictionary<string, object>)schema.Fields.Select((f, i) => (f.Name, r[i])).ToDictionary(x => x.Name, x => x.Item2)));
+            // Lineage: from the job that produced the result (record-level when the operator maps rows).
+            DataJob job;
+            lock (_jobs) job = _jobs.LastOrDefault(j => j.Result == result);
+            var rec = job?.Provenance?.CopyFor(t.Name, t.Version, output) ?? new AroAro.DataCore.Provenance.LineageRecord
+            {
+                Kind = "operator", Output = t.Name, OutputVersion = t.Version, OutputPort = output, StartedAt = DateTimeOffset.UtcNow,
+                Status = "unknown", Deterministic = false, Environment = _context.Lineage.Environment(null)
+            };
+            if (job != null && result.RowLineage != null && result.RowLineage.TryGetValue(output, out var map) && job.InputKeys.Count == 1)
+            {
+                var keys = job.InputKeys.Values.Single();
+                rec.RowMap = Enumerable.Range(0, Math.Min(written.Count, map.Count))
+                    .ToDictionary(i => written[i].Key.ToString(), i => (IReadOnlyList<string>)map[i].Where(x => x < keys.Count).Select(x => keys[x]).ToList());
+            }
+            _context.Lineage.Record(rec);
             return t;
         }
 
         /// <summary>Output rows need not be unique on any field; materialized tables get generated keys.</summary>
-        private static Schema StripKeys(Schema s)
+        internal static Schema StripKeys(Schema s)
         {
             var b = Schema.Builder();
             foreach (var f in s.Fields) b.Add(new Field(f.Name, f.Type, true).WithDescription(f.Description).WithUnit(f.Unit).WithSemanticType(f.SemanticType));

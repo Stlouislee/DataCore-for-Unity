@@ -135,6 +135,28 @@ namespace AroAro.DataCore.Model
             get { ThrowIfDisposed(); if (_sessions == null) lock (_lazy) _sessions ??= new AroAro.DataCore.Workspaces.SessionCollection(this); return _sessions; }
         }
 
+        private AroAro.DataCore.Provenance.LineageStore _lineage;
+        private AroAro.DataCore.Provenance.VersionStore _versions;
+        private AroAro.DataCore.Provenance.ArtifactStore _artifacts;
+
+        /// <summary>How results were produced (SPEC §13.3).</summary>
+        public AroAro.DataCore.Provenance.LineageStore Lineage
+        {
+            get { ThrowIfDisposed(); if (_lineage == null) lock (_lazy) _lineage ??= new AroAro.DataCore.Provenance.LineageStore(this); return _lineage; }
+        }
+
+        /// <summary>Pinned dataset versions (SPEC §12.3 Version Pinning).</summary>
+        public AroAro.DataCore.Provenance.VersionStore Versions
+        {
+            get { ThrowIfDisposed(); if (_versions == null) lock (_lazy) _versions ??= new AroAro.DataCore.Provenance.VersionStore(this); return _versions; }
+        }
+
+        /// <summary>Computed outcomes kept for later (SPEC §4 DataArtifact, §12 Artifact Store).</summary>
+        public AroAro.DataCore.Provenance.ArtifactStore Artifacts
+        {
+            get { ThrowIfDisposed(); if (_artifacts == null) lock (_lazy) _artifacts ??= new AroAro.DataCore.Provenance.ArtifactStore(this); return _artifacts; }
+        }
+
         private SampleDatasetCatalog _samples;
 
         /// <summary>Sample datasets, built-in and registered (SPEC §20 extension through the same registry).</summary>
