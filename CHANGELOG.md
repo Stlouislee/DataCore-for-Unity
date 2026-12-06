@@ -1,3 +1,43 @@
+## 0.8.0 (P1 — core data model)
+
+A new data model in `AroAro.DataCore.Model` (Core assembly), built to the target spec. The
+existing `DataCoreStore` / `ITabularDataset` API is unchanged and keeps working; it will be
+deprecated once the new model covers queries and sessions (CHECKLIST 0-05).
+
+### New Features
+- **`DataContext`** — an isolated environment owning datasets, catalog, change feed,
+  transactions and storage. Several contexts can run side by side and share nothing.
+- **Type system** (`DataType`, `DataValues`): bool, (u)int32/64, float32/64, decimal, string,
+  categorical, date, time, timestamp (UTC instants, zone metadata), duration, uuid, entity id,
+  list, struct, map, coordinate, binary, blob reference, and custom types via
+  `IDataTypeProvider`. Writes convert only losslessly (no int64 above 2^53 into float64, no
+  decimals through double, no implicit string parsing); `DataValues.Cast` parses and formats
+  explicitly. `null` is the single missing value; NaN/∞ in float fields become `null`.
+- **`Schema`** with field roles (primary key, event time, …), units, semantic types, CRS,
+  descriptions, sources, defaults, nullability, uniqueness, indexes, foreign keys, metadata
+  and a version; JSON form follows the spec's example. `SchemaCompatibility` classifies changes.
+- **`DataTable`** — records keyed by primary key (or a generated key), never by position:
+  `Insert/InsertMany/Upsert/Patch/Delete/DeleteWhere/Replace/AlterSchema`, `Find`, `FindBy`,
+  immutable `Snapshot()`. Batches are atomic.
+- **`DataGraph`** — nodes keyed by id; edges with their own id and type, multi-edges allowed;
+  removing a node removes its edges atomically.
+- **Transactions** — `BeginTransaction`/`Transact`: atomic across datasets, read-your-writes,
+  invisible to others until commit, optimistic conflict detection (`DataConflictException`),
+  and a failed storage commit leaves memory unchanged.
+- **Change sets** — every commit publishes `DataChangeSet`s (dataset, base/new version,
+  operation, record changes, event time, received time, source) on the context's `Changes`
+  feed; subscriptions are disposable and end with the context.
+- **`DataCatalog`** — datasets and other resources with schema and metadata; search by text,
+  kind, tag, semantic type, field role, metadata.
+- **Storage providers** — `IStorageProvider` with `InMemoryStorageProvider` (reference) and
+  `LiteDbStorageProvider` (Direct mode, works on Android/Quest); both pass the same contract
+  tests, including exact round trips of every type. Records load lazily per dataset.
+- **Platform** — `IDataPlatform` (capabilities, scheduler, file system, network, compute,
+  credentials); the Unity integration describes the running platform. Missing services raise
+  `CapabilityNotSupportedException`.
+- **`ExtensionRegistry`** — extensions declare point, name, version, capabilities, platforms
+  and dependencies.
+
 ## 0.7.0 (P0 — engine-independent Core)
 
 The package is now four assemblies, so the data model and query engine can run without Unity

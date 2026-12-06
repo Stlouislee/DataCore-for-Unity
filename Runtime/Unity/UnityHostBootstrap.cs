@@ -41,6 +41,7 @@ namespace AroAro.DataCore.UnityIntegration
             DataCoreLog.SetSink(Write, Debug.LogException);
             DataCoreHost.PersistentDataPath = Application.persistentDataPath;
             DataCoreMainThread.RethrowUnhandled = false;
+            DataPlatform.Current = CreatePlatform();
             if (_hostInstalled) return;
             _hostInstalled = true;
             Application.focusChanged += OnFocusChanged;
@@ -75,6 +76,22 @@ namespace AroAro.DataCore.UnityIntegration
             }
         }
 #endif
+
+        /// <summary>The Unity platform's capabilities and services (SPEC §17.1).</summary>
+        public static IDataPlatform CreatePlatform()
+        {
+#if UNITY_WEBGL && !UNITY_EDITOR
+            const string name = "webgl"; const bool threads = false, files = false, sockets = false;
+#elif UNITY_ANDROID && !UNITY_EDITOR
+            const string name = "android"; const bool threads = true, files = true, sockets = true;
+#elif (UNITY_IOS || UNITY_TVOS || UNITY_VISIONOS) && !UNITY_EDITOR
+            const string name = "ios"; const bool threads = true, files = true, sockets = true;
+#else
+            const string name = "desktop"; const bool threads = true, files = true, sockets = true;
+#endif
+            var caps = new PlatformCapabilities(name, threads, files, sockets, http: true, gpuCompute: SystemInfo.supportsComputeShaders);
+            return new DataPlatform(caps, fileSystem: files ? new ManagedFileSystem(Application.persistentDataPath) : null);
+        }
 
         private static void OnFocusChanged(bool hasFocus)
         {
