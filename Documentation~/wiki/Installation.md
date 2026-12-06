@@ -44,11 +44,22 @@
 
 DataCore ships with the following pre-compiled managed DLLs. You do not need to install these separately:
 
-### Core Data & Math
-- **NumSharp.Core.dll**: High-performance N-dimensional array processing.
-- **Apache.Arrow.dll**: Industry-standard columnar memory format.
-- **LiteDB.dll**: Serverless embedded document database.
-- **Microsoft.Data.Analysis.dll**: DataFrame support for Unity.
+### Used directly
+- **LiteDB.dll**: serverless embedded document database. The persistent backend, and the engine that
+  filtering and grouping are pushed down into when the query can be shown to mean the same thing
+  there as in memory.
+- **Microsoft.Data.Analysis.dll**: the `DataFrame` type used by the tabular backend.
+
+### Present because the two above need them
+Referenced by no DataCore code:
+
+- **Apache.Arrow.dll**, **Microsoft.ML.DataView.dll**, **System.Collections.Immutable.dll**
+
+They are listed because they read as dead weight and get deleted. What follows is a
+`TypeLoadException` at runtime, not a compile error.
+
+`NumSharp.Core.dll` was listed here and is not shipped, not referenced by any code, and not
+required — the entry described a dependency that never existed.
 
 ## Verifying the Installation
 

@@ -18,10 +18,6 @@
 
   <!-- Reference Unity plugin DLLs directly (they have the correct API for the source code) -->
   <ItemGroup>
-    <Reference Include="NumSharp.Core">
-      <HintPath>../Runtime/Plugins/NumSharp.Core.dll</HintPath>
-      <Private>true</Private>
-    </Reference>
     <Reference Include="Microsoft.Data.Analysis">
       <HintPath>../Runtime/Plugins/Microsoft.Data.Analysis.dll</HintPath>
       <Private>true</Private>

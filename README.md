@@ -36,13 +36,22 @@ Add to your `Packages/manifest.json`:
 
 ## Dependencies
 
-This package includes precompiled DLLs:
+This package ships precompiled DLLs in `Runtime/Plugins`. They are available as soon as it is
+installed; nothing needs to be added to the project.
 
-- **Apache.Arrow.dll** - Tabular data serialization
-- **LiteDB.dll** - Embedded document database
-- **Microsoft.Data.Analysis.dll** - DataFrame support
+Used directly:
 
-These dependencies are included in the package and will be automatically available after installation.
+- **LiteDB.dll** — the embedded document database behind the persistent backend, and the engine
+  that filtering and grouping are pushed down into when the query can be shown to mean the same
+  thing there as in memory
+- **Microsoft.Data.Analysis.dll** — the `DataFrame` type used by the tabular backend
+
+Present because the two above need them, and not referenced by any DataCore code:
+
+- **Apache.Arrow.dll**, **Microsoft.ML.DataView.dll**, **System.Collections.Immutable.dll**
+
+Listing the transitive ones matters because they are easy to mistake for dead weight and delete —
+and the failure that follows is a `TypeLoadException` at runtime, not a compile error.
 
 ## Quick start
 
@@ -180,15 +189,26 @@ var expensiveHouses = housingData.Query()
 
 ## Performance Features
 
-### Lazy Loading
-DataCore supports lazy loading for better performance with large datasets:
+### Query pushdown
+
+Filtering and grouping run inside LiteDB rather than in memory when — and only when — the engine
+can be shown to give the same answer. `LiteDbPredicateCompiler` compiles a `Predicate` tree into a
+`BsonExpression` or **declines**, and a declined query falls back to the in-memory reference
+implementation rather than being approximated.
+
+The check is deliberately conservative. LiteDB's default collation is case-insensitive where
+`PredicateEvaluator` is ordinal and case-sensitive, so string comparisons are either translated
+through an anchored, escaped `IS_MATCH` or not pushed down at all. A pushed-down grouping is
+verified before it is returned.
 
 ```csharp
-// Register metadata without loading data
-store.RegisterMetadata("large-dataset", DataSetKind.Tabular, "path/to/large-dataset.arrow");
+using AroAro.DataCore.Query;
 
-// Data is loaded on first access
-var dataset = store.Get<Tabular.TabularData>("large-dataset");
+// Nothing to switch on. A query pushes down when it can and produces identical
+// results either way - the difference is how many rows were read to get them.
+List<Dictionary<string, object>> totals = dataset
+    .Aggregate(GroupKey.Of("region"), AggregateSpec.Sum("revenue", "total"))
+    .ToDictionaries();
 ```
 
 ### CSV Import
@@ -218,7 +238,9 @@ dataCore.ImportCsvToTabular("path/to/file.csv", "MyDataset", true, ',');
 - **Event System**: Monitor dataset changes and algorithm execution with comprehensive events
 
 ### Performance
-- **Lazy Loading**: Load large datasets only when needed
+- **Query pushdown**: filters and simple groupings run inside LiteDB when — and only when — the
+  engine can be shown to give the same answer as the in-memory reference; otherwise the query is
+  declined and falls back rather than being approximated
 - **Optimized Processing**: Efficient batch processing for CSV import
 - **Memory Efficient**: Better handling of large datasets
 
@@ -251,15 +273,6 @@ void OnDatasetModified(object sender, DatasetModifiedEventArgs args)
     // Handle dataset modifications
     Console.WriteLine($"Dataset modified: {args.DatasetName}");
 }
-```
-
-### Using Lazy Loading
-```csharp
-// Register metadata for delayed loading
-store.RegisterMetadata("big-data", DataSetKind.Tabular, "path/to/big-data.arrow");
-
-// Data loads automatically on first access
-var data = store.Get<Tabular.TabularData>("big-data");
 ```
 
 ### Using the Algorithm Framework

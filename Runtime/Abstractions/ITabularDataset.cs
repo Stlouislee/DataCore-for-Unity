@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
-using NumSharp;
 
 namespace AroAro.DataCore
 {
@@ -48,12 +47,6 @@ namespace AroAro.DataCore
         void AddNumericColumn(string name, double[] data);
 
         /// <summary>
-        /// 添加数值列 (NDArray)
-        /// </summary>
-        [Obsolete("Use AddNumericColumn(name, double[]) instead. Will be removed in v1.0.")]
-        void AddNumericColumn(string name, NDArray data);
-
-        /// <summary>
         /// 添加字符串列
         /// </summary>
         void AddStringColumn(string name, string[] data);
@@ -69,18 +62,25 @@ namespace AroAro.DataCore
         bool HasColumn(string name);
 
         /// <summary>
-        /// 获取数值列数据 (NDArray)
+        /// 获取数值列的 <b>快照</b> 数组。
         /// </summary>
-        [Obsolete("Use GetNumericColumnRaw(name) instead. Will be removed in v1.0.")]
-        NDArray GetNumericColumn(string name);
-
-        /// <summary>
-        /// 获取原始 double[] 数组（无克隆，无包装）
-        /// </summary>
+        /// <remarks>
+        /// <para><b>Ownership contract:</b> 调用方拥有返回的数组。实现 <b>必须</b> 返回一份拷贝
+        /// （或本来就是新构造的数组），修改返回值 <b>不会</b> 影响数据集，反之亦然。
+        /// 因此下面这种写法是安全的：</para>
+        /// <code>
+        /// var v = input.GetNumericColumnRaw("x");
+        /// v[0] = 0;                       // 不会写穿到 input
+        /// output.AddNumericColumn("x", v); // 也不会与 input 共享存储
+        /// </code>
+        /// <para>⚠️ 0.5.0 之前内存后端 (<c>TabularData</c>) 返回内部数组本身，而 LiteDB 后端返回新数组 ——
+        /// 同一段代码在两个后端上一个会写穿源数据集、一个不会。需要零拷贝的高频路径请改用
+        /// <c>TabularData.GetNumericColumnBuffer</c>（仅内存实现提供，且明确标注了别名风险）。</para>
+        /// </remarks>
         double[] GetNumericColumnRaw(string name);
 
         /// <summary>
-        /// 获取字符串列数据
+        /// 获取字符串列数据（快照；缺失单元格为 <c>null</c>）。
         /// </summary>
         string[] GetStringColumn(string name);
 
@@ -94,12 +94,16 @@ namespace AroAro.DataCore
         #region 行操作
 
         /// <summary>
-        /// 添加行
+        /// 添加行。行里出现的新键 <b>必须</b> 被登记为列。
         /// </summary>
+        /// <remarks>
+        /// ⚠️ 0.5.0 之前 LiteDB 后端不做登记，导致 <see cref="ColumnNames"/> 为空、
+        /// <c>Query().ToDictionaries()</c> 返回一串没有任何键的空字典 —— 全程不报错。
+        /// </remarks>
         void AddRow(IDictionary<string, object> values);
 
         /// <summary>
-        /// 批量添加行
+        /// 批量添加行。所有行里出现的新键 <b>必须</b> 被登记为列（同 <see cref="AddRow"/>）。
         /// </summary>
         int AddRows(IEnumerable<IDictionary<string, object>> rows);
 
@@ -143,8 +147,12 @@ namespace AroAro.DataCore
         ITabularQuery Query();
 
         /// <summary>
-        /// 简单过滤查询
+        /// 简单过滤查询，返回匹配的数据集行索引。
         /// </summary>
+        /// <remarks>
+        /// 实现必须支持 <see cref="QueryOp"/> 的全部成员，或显式抛出
+        /// <see cref="NotSupportedException"/>；不允许静默返回"全部行"或"零行"。
+        /// </remarks>
         int[] Where(string column, QueryOp op, object value);
 
         #endregion
@@ -152,8 +160,12 @@ namespace AroAro.DataCore
         #region CSV 导入导出
 
         /// <summary>
-        /// 从 CSV 字符串导入数据
+        /// 从 CSV 字符串导入数据。
         /// </summary>
+        /// <remarks>
+        /// 数值列中空白或无法解析的单元格统一写入 <see cref="double.NaN"/>（不是 0），
+        /// 并被所有聚合函数跳过。见 <see cref="MissingValue"/>。
+        /// </remarks>
         void ImportFromCsv(string csvContent, bool hasHeader = true, char delimiter = ',');
 
         /// <summary>
@@ -166,29 +178,49 @@ namespace AroAro.DataCore
         #region 统计函数
 
         /// <summary>
-        /// 计算数值列的和
+        /// 计算数值列的和。
         /// </summary>
+        /// <remarks>
+        /// 缺失值（<see cref="double.NaN"/> / ±Infinity）被 <b>跳过</b>，不会把整列结果污染成 NaN；
+        /// 全列缺失时返回 0。被排除的数量可用 <see cref="CountMissing"/> 查询。
+        /// 完整策略见 <see cref="MissingValue"/>。
+        /// </remarks>
         double Sum(string column);
 
         /// <summary>
-        /// 计算数值列的平均值
+        /// 计算数值列的平均值（跳过缺失值；无有限值时返回 0）。
         /// </summary>
         double Mean(string column);
 
         /// <summary>
-        /// 获取数值列的最大值
+        /// 获取数值列的最大值（跳过缺失值；无有限值时返回 0）。
         /// </summary>
         double Max(string column);
 
         /// <summary>
-        /// 获取数值列的最小值
+        /// 获取数值列的最小值（跳过缺失值；无有限值时返回 0）。
         /// </summary>
         double Min(string column);
 
         /// <summary>
-        /// 计算数值列的标准差
+        /// 计算数值列的样本标准差（Bessel 校正，跳过缺失值；有限值少于 2 个时返回 0）。
         /// </summary>
         double Std(string column);
+
+        /// <summary>
+        /// 统计某列中缺失值的数量 —— 即被上面各聚合函数排除的单元格数量。
+        /// </summary>
+        /// <remarks>
+        /// 数值列统计非有限值（NaN / ±Infinity），字符串列统计 <c>null</c>（空字符串不算缺失）。
+        /// 这是"聚合静默跳过缺失值"这一策略的可观测出口：
+        /// <code>
+        /// var mean = ds.Mean("price");
+        /// if (ds.CountMissing("price") > 0)
+        ///     Debug.LogWarning($"price 有 {ds.CountMissing("price")} 个空值被排除在均值之外");
+        /// </code>
+        /// </remarks>
+        /// <exception cref="KeyNotFoundException">列不存在</exception>
+        int CountMissing(string column);
 
         #endregion
 

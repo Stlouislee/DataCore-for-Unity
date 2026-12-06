@@ -79,12 +79,14 @@ Interface for table-like datasets providing row and column operations.
 - `void AddNumericColumn(string name, double[] data)`: Adds a column of numeric values.
 - `void AddStringColumn(string name, string[] data)`: Adds a column of string values.
 - `bool HasColumn(string name)`: Checks if a column exists.
-- `NDArray GetNumericColumn(string name)`: Returns column data as a NumSharp NDArray.
-- `string[] GetStringColumn(string name)`: Returns column data as a string array.
+- `double[] GetNumericColumnRaw(string name)`: Returns a **snapshot** of the column. The caller owns the array — mutating it does not affect the dataset (true for both backends). Missing cells are `double.NaN`.
+- `double[] TabularData.GetNumericColumnBuffer(string name)`: In-memory backend only. Zero-copy access to the **live** backing array — writes go straight into the dataset. Use only for read-heavy hot paths.
+- `string[] GetStringColumn(string name)`: Returns column data as a string array (missing cells are `null`).
+- `int CountMissing(string column)`: Number of cells excluded from the aggregates (`NaN`/`±Infinity` for numeric columns, `null` for string columns).
 
 #### Row Operations
-- `void AddRow(IDictionary<string, object> values)`: Adds a single row.
-- `int AddRows(IEnumerable<IDictionary<string, object>> rows)`: Batch adds multiple rows (significantly faster).
+- `void AddRow(IDictionary<string, object> values)`: Adds a single row. Keys not yet in the schema are registered as new columns (earlier rows are back-filled with missing values).
+- `int AddRows(IEnumerable<IDictionary<string, object>> rows)`: Batch adds multiple rows (significantly faster). Registers columns the same way.
 - `bool UpdateRow(int rowIndex, IDictionary<string, object> values)`: Updates data at a specific index.
 - `bool DeleteRow(int rowIndex)`: Removes a row by index.
 
@@ -130,6 +132,10 @@ Used for defining comparison operations in both Tabular and Graph queries.
 - `Contains`: String contains substring.
 - `StartsWith`: String starts with prefix.
 - `EndsWith`: String ends with suffix.
+- `IsNull`: Cell is missing — `null` or a non-finite number. Ignores the `value` argument.
+- `IsNotNull`: Cell is present. Ignores the `value` argument.
+
+Every implementation handles every member, or throws `NotSupportedException`. No operator silently degrades to "no filter" or "no match".
 
 ---
 
@@ -138,19 +144,38 @@ Fluent API for filtering and sorting tabular data.
 
 #### Filtering
 - `Where(string column, QueryOp op, object value)`: General filter.
-- `WhereEquals(column, value)` / `WhereNotEquals(column, value)`: Comparison shortcuts.
+- `WhereEquals(column, value)` / `WhereNotEquals(column, value)`: Comparison shortcuts. Numeric comparison coerces both sides to `double` and compares **exactly** — a stored `30.0` matches the queried `30`, and `1000` does not match `1000.00005`.
+- `WhereApproxEquals(column, value, epsilon)` (extension): Opt-in tolerant numeric equality.
 - `WhereBetween(string column, object min, object max)`: Range filter.
-- `WhereIn(string column, IEnumerable<object> values)`: Set membership.
+- `WhereIn(string column, IEnumerable<object> values)`: Set membership (same cross-type numeric rules as `WhereEquals`).
+- `WhereEndsWith(column, value)` (extension): Suffix filter.
+- `WhereIsNull(column)` / `WhereIsNotNull(column)`: Missing-value filters.
 
 #### Sorting & Projection
 - `OrderBy(string column)` / `OrderByDescending(string column)`: Sorting.
+- `Page(int pageNumber, int pageSize)`: Paging. **`pageNumber` is 1-based**; values below 1 throw `ArgumentOutOfRangeException`.
 - `Select(params string[] columns)`: Limit the columns in the result.
 
 #### Execution
 - `IEnumerable<IDictionary<string, object>> Execute()`: Returns matching rows as dictionaries.
-- `int[] ToRowIndices()`: Returns the indices of matching rows.
+- `int[] ToRowIndices()`: Returns the **dataset** row indices of matching rows, aligned item-for-item with `ToDictionaries()` and subject to the same ordering and paging.
 - `int Count()`: Returns number of matches.
 - `bool Any()`: Checks if any row matches.
+
+#### Aggregates
+- `Sum` / `Average` / `Min` / `Max`: Skip missing values (`NaN`, `±Infinity`) instead of propagating them; return `0` when no finite value exists.
+
+---
+
+### Missing values
+
+`MissingValue` documents the package-wide policy: a missing numeric cell is `double.NaN`, a missing string cell is `null`, every aggregate skips non-finite values, and `ITabularDataset.CountMissing(column)` reports how many were excluded.
+
+---
+
+### Events and threading
+
+Events are raised on the thread that mutated the data — which for the `*Async` APIs is a thread-pool thread. Calling a Unity API from there crashes on Android/IL2CPP. Pass `onMainThread: true` to any `DataCoreEventManager.Subscribe*` to have the callback marshalled through `DataCoreMainThread`; `Unsubscribe*` needs no extra argument. With no Unity player loop (edit mode, tests, headless) callbacks run synchronously in place, so nothing is dropped.
 
 ---
 

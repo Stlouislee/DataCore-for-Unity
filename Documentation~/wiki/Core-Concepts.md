@@ -112,7 +112,9 @@ Transactions and storage are handled by **LiteDB**, a serverless NoSQL database 
 
 **Persistence Features**:
 - **Automatic**: Data is synced to disk during the Unity lifestyle (e.g., exiting Play Mode).
-- **Fast**: Binary serialization for tabular data (using Apache Arrow concepts).
+- **Fast**: LiteDB's own BSON binary serialization. Apache.Arrow ships in the package but nothing in
+  DataCore uses it — it is a transitive dependency of Microsoft.Data.Analysis, and neither the format
+  nor its concepts take any part in persistence.
 - **Safe**: ACID-compliant transactions ensure no data corruption on crashes.
 
 ## Data Workflow

@@ -24,7 +24,9 @@ namespace AroAro.DataCore.Session
             {
                 try
                 {
-                    // 优先尝试数值列
+                    // 优先尝试数值列。GetNumericColumnRaw 返回的是调用方拥有的快照
+                    // （见 ITabularDataset.GetNumericColumnRaw），因此 DataFrame 的写入
+                    // 不会渗回源 TabularData。
                     var doubleData = tabular.GetNumericColumnRaw(columnName);
                     df.Columns.Add(new DoubleDataFrameColumn(columnName, doubleData));
                 }
@@ -64,7 +66,10 @@ namespace AroAro.DataCore.Session
                 {
                     if (column is PrimitiveDataFrameColumn<double> doubleColumn)
                     {
-                        var values = doubleColumn.ToArray();
+                        // DataFrame columns are nullable; missing cells become 0.0, matching
+                        // DataFrameAdapter.ToTabularData. This used to compile only because the
+                        // removed NDArray overload accepted double?[] via an implicit conversion.
+                        var values = doubleColumn.Select(v => v.GetValueOrDefault(0.0)).ToArray();
                         tabular.AddNumericColumn(column.Name, values);
                     }
                     else if (column is PrimitiveDataFrameColumn<float> floatColumn)

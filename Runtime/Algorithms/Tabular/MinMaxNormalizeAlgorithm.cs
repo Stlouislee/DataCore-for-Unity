@@ -12,8 +12,13 @@ namespace AroAro.DataCore.Algorithms.Tabular
     /// Formula:  x_norm = (x - col_min) / (col_max - col_min) * (max - min) + min
     /// 
     /// Output: a new TabularData with normalized columns.
-    /// Metrics: per-column original min/max values, columns processed.
-    /// 
+    /// Metrics: per-column original min/max values, columns processed, missing values excluded.
+    ///
+    /// Missing values (NaN / ±Infinity — see <see cref="MissingValue"/>) are excluded from the
+    /// min/max scan and passed through to the output as NaN; they are never scaled and never
+    /// influence the scaling of their neighbours. The count is reported in the
+    /// <c>missingValues</c> metric (total) and in each column's <c>missingValues</c> detail.
+    ///
     /// Parameters:
     ///   columns    (string[], default null) – columns to normalize; null = all numeric
     ///   rangeMin   (double, default 0.0)    – target range minimum
@@ -88,6 +93,7 @@ namespace AroAro.DataCore.Algorithms.Tabular
 
             var columnMetrics = new Dictionary<string, object>();
             int processed = 0;
+            int totalMissing = 0;
 
             foreach (var colName in allColumns)
             {
@@ -97,44 +103,54 @@ namespace AroAro.DataCore.Algorithms.Tabular
 
                 if (colType == ColumnType.Numeric)
                 {
+                    // GetNumericColumnRaw hands back a snapshot the caller owns, so it is safe to
+                    // hand straight to the output dataset (see ITabularDataset.GetNumericColumnRaw).
                     double[] values = input.GetNumericColumnRaw(colName);
 
                     if (numericColumns.Contains(colName))
                     {
-                        // Normalize this column
-                        double colMin = double.MaxValue;
-                        double colMax = double.MinValue;
+                        // Missing cells (NaN / ±Infinity) must not take part in the min/max scan:
+                        // `NaN < colMin` and `NaN > colMax` are both false, so a single blank cell
+                        // used to leave colMin at double.MaxValue, drive colRange negative and send
+                        // the whole column down the "all values identical" branch — silently
+                        // flattening the measure to a constant.
+                        bool hasFinite = MissingValue.TryMinMax(values, out var colMin, out var colMax, out var missingCount);
+                        totalMissing += missingCount;
 
-                        for (int i = 0; i < values.Length; i++)
-                        {
-                            if (values[i] < colMin) colMin = values[i];
-                            if (values[i] > colMax) colMax = values[i];
-                        }
-
-                        double colRange = colMax - colMin;
+                        double colRange = hasFinite ? colMax - colMin : 0.0;
                         double[] normalized = new double[values.Length];
 
-                        if (colRange > 0)
+                        if (!hasFinite)
+                        {
+                            // Nothing to scale against — keep the column as all-missing rather than
+                            // inventing values.
+                            for (int i = 0; i < normalized.Length; i++)
+                                normalized[i] = MissingValue.Numeric;
+                        }
+                        else if (colRange > 0)
                         {
                             for (int i = 0; i < values.Length; i++)
                             {
-                                normalized[i] = ((values[i] - colMin) / colRange) * targetRange + rangeMin;
+                                normalized[i] = MissingValue.IsMissing(values[i])
+                                    ? MissingValue.Numeric
+                                    : ((values[i] - colMin) / colRange) * targetRange + rangeMin;
                             }
                         }
                         else
                         {
-                            // All values are the same → map to rangeMin
+                            // All finite values are the same → map to rangeMin, preserve missing cells
                             for (int i = 0; i < normalized.Length; i++)
-                                normalized[i] = rangeMin;
+                                normalized[i] = MissingValue.IsMissing(values[i]) ? MissingValue.Numeric : rangeMin;
                         }
 
                         output.AddNumericColumn(colName, normalized);
 
                         columnMetrics[colName] = new Dictionary<string, double>
                         {
-                            ["originalMin"] = colMin,
-                            ["originalMax"] = colMax,
+                            ["originalMin"] = hasFinite ? colMin : MissingValue.Numeric,
+                            ["originalMax"] = hasFinite ? colMax : MissingValue.Numeric,
                             ["originalRange"] = colRange,
+                            ["missingValues"] = missingCount,
                         };
 
                         processed++;
@@ -161,6 +177,8 @@ namespace AroAro.DataCore.Algorithms.Tabular
                 ["totalColumns"] = allColumns.Count,
                 ["rangeMin"] = rangeMin,
                 ["rangeMax"] = rangeMax,
+                // Number of cells excluded from the min/max scan and left as NaN in the output.
+                ["missingValues"] = totalMissing,
                 ["columnDetails"] = columnMetrics,
             };
 
