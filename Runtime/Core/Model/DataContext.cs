@@ -157,6 +157,47 @@ namespace AroAro.DataCore.Model
             get { ThrowIfDisposed(); if (_artifacts == null) lock (_lazy) _artifacts ??= new AroAro.DataCore.Provenance.ArtifactStore(this); return _artifacts; }
         }
 
+        private AroAro.DataCore.Connectivity.ConnectorRegistry _connectors;
+        private AroAro.DataCore.Connectivity.FormatRegistry _formats;
+        private AroAro.DataCore.Connectivity.SourceCollection _sources;
+
+        /// <summary>Connector types (SPEC §6 Connector Registry).</summary>
+        public AroAro.DataCore.Connectivity.ConnectorRegistry Connectors
+        {
+            get { ThrowIfDisposed(); if (_connectors == null) lock (_lazy) _connectors ??= new AroAro.DataCore.Connectivity.ConnectorRegistry(this); return _connectors; }
+        }
+
+        /// <summary>File formats (SPEC §20 IDataFormatProvider).</summary>
+        public AroAro.DataCore.Connectivity.FormatRegistry Formats
+        {
+            get { ThrowIfDisposed(); if (_formats == null) lock (_lazy) _formats ??= new AroAro.DataCore.Connectivity.FormatRegistry(this); return _formats; }
+        }
+
+        private AroAro.DataCore.Streaming.StreamCollection _streams;
+        private AroAro.DataCore.Connectivity.TransportRegistry _transports;
+
+        /// <summary>Streaming transports (SPEC §20 IDataTransport).</summary>
+        public AroAro.DataCore.Connectivity.TransportRegistry Transports
+        {
+            get { ThrowIfDisposed(); if (_transports == null) lock (_lazy) _transports ??= new AroAro.DataCore.Connectivity.TransportRegistry(this); return _transports; }
+        }
+
+        /// <summary>Live data streams (SPEC §10).</summary>
+        public AroAro.DataCore.Streaming.StreamCollection Streams
+        {
+            get { ThrowIfDisposed(); if (_streams == null) lock (_lazy) _streams ??= new AroAro.DataCore.Streaming.StreamCollection(this); return _streams; }
+        }
+
+        /// <summary>Registered external sources (SPEC §4 DataSource, §6 接入模式).</summary>
+        public AroAro.DataCore.Connectivity.SourceCollection Sources
+        {
+            get { ThrowIfDisposed(); if (_sources == null) lock (_lazy) _sources ??= new AroAro.DataCore.Connectivity.SourceCollection(this); return _sources; }
+        }
+
+        /// <summary>Where this context's project was last saved or opened from (<c>DataProject</c>).</summary>
+        public string ProjectPath { get; internal set; }
+        internal AroAro.DataCore.Platform.IFileSystem ProjectFileSystem { get; set; }
+
         private SampleDatasetCatalog _samples;
 
         /// <summary>Sample datasets, built-in and registered (SPEC §20 extension through the same registry).</summary>
@@ -551,6 +592,8 @@ namespace AroAro.DataCore.Model
         public void Dispose()
         {
             if (_disposed) return;
+            _sources?.Dispose();
+            _streams?.Dispose();
             _sessions?.EndAll();
             _workspaces?.Dispose();
             _disposed = true;

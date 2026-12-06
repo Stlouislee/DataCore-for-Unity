@@ -127,3 +127,103 @@ namespace AroAro.DataCore.Compute
         }
     }
 }
+
+namespace AroAro.DataCore.Compute
+{
+    /// <summary>
+    /// Resampling of a time series to a fixed interval (SPEC §10 重采样): buckets by time (per group,
+    /// if given), aggregates each value field (mean, sum, min, max, last, count) and fills empty buckets
+    /// (none, previous, linear).
+    /// </summary>
+    internal sealed class Resample : OperatorBase
+    {
+        public override OperatorDescriptor Descriptor { get; } = new OperatorDescriptor
+        {
+            Name = "resample", Domain = "time-series", Cost = CostHint.NLogN,
+            Description = "Resamples a time series to fixed intervals: aggregate per bucket, fill gaps.",
+            Inputs = new[] { new PortDescriptor("input", PortKind.Table) },
+            Outputs = new[] { new PortDescriptor("output", PortKind.Table) },
+            Parameters = new[]
+            {
+                new OperatorParameter("time", DataType.String, "Timestamp field", true),
+                new OperatorParameter("interval_seconds", DataType.Float64, "Bucket size in seconds", true),
+                new OperatorParameter("fields", DataType.ListOf(DataType.String), "Numeric fields to aggregate", true),
+                new OperatorParameter("group", DataType.String, "Optional series key (one series per value)", false),
+                new OperatorParameter("aggregate", DataType.String, "mean | sum | min | max | last | count", false, "mean", new object[] { "mean", "sum", "min", "max", "last", "count" }),
+                new OperatorParameter("fill", DataType.String, "none | previous | linear", false, "none", new object[] { "none", "previous", "linear" })
+            }
+        };
+
+        protected override IEnumerable<string> ValidateMore(IReadOnlyDictionary<string, OperatorValue> i, IReadOnlyDictionary<string, object> p)
+        {
+            foreach (var e in BuiltInOperators.MissingFields(i, "input", BuiltInOperators.ParamFields(p, "time", "fields", "group"))) yield return e;
+            foreach (var e in BuiltInOperators.NonNumeric(i, "input", BuiltInOperators.ParamFields(p, "fields"))) yield return e;
+            if (p.TryGetValue("interval_seconds", out var s) && s is double d && !(d > 0)) yield return "interval_seconds must be positive.";
+        }
+
+        public override Schema OutputSchema(string port, IReadOnlyDictionary<string, Schema> s, IReadOnlyDictionary<string, object> p)
+        {
+            var input = s["input"];
+            var b = Schema.Builder();
+            if (p.TryGetValue("group", out var g) && g != null) b.Add(input[(string)g]);
+            b.Add(new Field((string)p["time"], DataType.Timestamp).WithRole(FieldRoles.EventTime));
+            foreach (var f in BuiltInOperators.ParamFields(p, "fields")) b.Add(f, (string)p["aggregate"] == "count" ? DataType.Int64 : DataType.Float64);
+            return b.Build();
+        }
+
+        protected override OperatorResult Execute(OperatorContext c, CancellationToken ct)
+        {
+            var t = c.Table("input");
+            string time = c.Param<string>("time"), group = c.Param<string>("group"), agg = c.Param<string>("aggregate"), fill = c.Param<string>("fill");
+            long size = (long)(c.Param<double>("interval_seconds") * TimeSpan.TicksPerSecond);
+            var fields = BuiltInOperators.List(c, "fields");
+            int ti = t.Index(time), gi = group == null ? -1 : t.Index(group);
+            var fi = fields.Select(t.Index).ToArray();
+            var rows = new List<object[]>();
+            foreach (var series in t.Rows.Where(r => r[ti] != null).GroupBy(r => gi < 0 ? null : r[gi], ValueEqualityComparer.Instance).OrderBy(g => g.Key, Comparer<object>.Create(DataValues.Compare)))
+            {
+                ct.ThrowIfCancellationRequested();
+                var buckets = series.GroupBy(r => ((DateTimeOffset)r[ti]).UtcTicks / size).ToDictionary(g => g.Key, g => g.OrderBy(r => (DateTimeOffset)r[ti]).ToList());
+                long first = buckets.Keys.Min(), last = buckets.Keys.Max();
+                var values = new List<(long Bucket, double?[] V)>();
+                for (long k = first; k <= last; k++)
+                {
+                    var v = new double?[fi.Length];
+                    if (buckets.TryGetValue(k, out var members))
+                        for (int j = 0; j < fi.Length; j++)
+                        {
+                            var xs = members.Select(r => r[fi[j]]).Where(x => x != null).Select(TypeRules.ToDouble).ToList();
+                            v[j] = agg == "count" ? xs.Count : xs.Count == 0 ? (double?)null
+                                : agg == "sum" ? xs.Sum() : agg == "min" ? xs.Min() : agg == "max" ? xs.Max() : agg == "last" ? xs.Last() : xs.Average();
+                        }
+                    values.Add((k, v));
+                }
+                for (int j = 0; j < fi.Length; j++)
+                {
+                    if (fill == "previous") { double? prev = null; foreach (var x in values) { if (x.V[j] == null) x.V[j] = prev; else prev = x.V[j]; } }
+                    if (fill == "linear")
+                        for (int a = 0; a < values.Count; a++)
+                        {
+                            if (values[a].V[j] != null) continue;
+                            int lo = a - 1, hi = a + 1;
+                            while (hi < values.Count && values[hi].V[j] == null) hi++;
+                            if (lo < 0 || hi >= values.Count) { a = hi - 1; continue; }   // leading/trailing gaps stay empty
+                            double y0 = values[lo].V[j].Value, y1 = values[hi].V[j].Value;
+                            for (int m = a; m < hi; m++) values[m].V[j] = y0 + (y1 - y0) * (m - lo) / (hi - lo);
+                            a = hi;
+                        }
+                }
+                foreach (var (bucket, v) in values)
+                {
+                    var row = new List<object>();
+                    if (gi >= 0) row.Add(series.Key);
+                    row.Add(new DateTimeOffset(bucket * size, TimeSpan.Zero));
+                    row.AddRange(v.Select(x => agg == "count" ? (object)(long)(x ?? 0) : x));
+                    rows.Add(row.ToArray());
+                }
+            }
+            var schema = OutputSchema("output", new Dictionary<string, Schema> { ["input"] = t.Schema }, c.Parameters);
+            return OperatorResult.Single("output", RowSet.Build(schema, rows));
+        }
+    }
+}

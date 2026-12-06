@@ -1,0 +1,448 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using AroAro.DataCore.Model;
+using AroAro.DataCore.Plan;
+using AroAro.DataCore.Platform;
+using AroAro.DataCore.Serialization;
+
+namespace AroAro.DataCore.Connectivity
+{
+    /// <summary>How a source's data is used (SPEC §6 数据接入模式).</summary>
+    public enum SourceMode
+    {
+        /// <summary>Copied once into a local dataset, managed independently afterwards.</summary>
+        Import,
+        /// <summary>Read on demand; queries see it by name; filters and limits go to the source when it can.</summary>
+        Reference,
+        /// <summary>Like Reference, with a local cache (TTL) that also serves when the source is unreachable.</summary>
+        CachedReference,
+        /// <summary>Imported, then re-imported at an interval.</summary>
+        ScheduledRefresh,
+        /// <summary>Imported, then kept current from the source's live changes.</summary>
+        LiveSubscription
+    }
+
+    /// <summary>What an import does when the local dataset already exists (default: refuse, never silently overwrite).</summary>
+    public enum ImportConflict { Fail, Replace, Append, Upsert }
+
+    public sealed class SourceOptions
+    {
+        public SourceMode Mode { get; set; } = SourceMode.Reference;
+
+        /// <summary>The dataset at the source (default: the source name).</summary>
+        public string Dataset { get; set; }
+
+        /// <summary>Local dataset for Import / ScheduledRefresh / LiveSubscription (default: the source name).</summary>
+        public string Target { get; set; }
+
+        /// <summary>Key fields of the local dataset (needed for upserts from refreshes and live changes).</summary>
+        public IReadOnlyList<string> Key { get; set; }
+
+        public ImportConflict IfExists { get; set; } = ImportConflict.Fail;
+        public TimeSpan CacheTtl { get; set; } = TimeSpan.FromMinutes(5);
+        public TimeSpan RefreshInterval { get; set; } = TimeSpan.FromMinutes(1);
+
+        /// <summary>External sources are read-only unless this is set (SPEC §19 外部数据源默认只读).</summary>
+        public bool AllowWrite { get; set; }
+
+        /// <summary>Let whole query plans over this source run at the source (connectors with QueryExecution). They are remote execution and need <c>QueryOptions.AllowRemoteExecution</c>.</summary>
+        public bool RemoteExecution { get; set; } = true;
+
+        public ConnectionOptions Connection { get; set; } = new ConnectionOptions();
+
+        public static SourceOptions Import(string target = null, ImportConflict ifExists = ImportConflict.Fail) => new SourceOptions { Mode = SourceMode.Import, Target = target, IfExists = ifExists };
+        public static SourceOptions Live(IReadOnlyList<string> key = null) => new SourceOptions { Mode = SourceMode.LiveSubscription, Key = key, IfExists = ImportConflict.Replace };
+    }
+
+    /// <summary>A registered external source (SPEC §4 DataSource): connector, settings, mode, status.</summary>
+    public sealed class DataSource : IDisposable
+    {
+        private readonly SourceCollection _owner;
+        private IDataSubscription _subscription;
+        private IDataTimer _timer;
+        private ConnectorQuerySource _querySource;
+        internal GatewayExecutionProvider Provider;
+
+        internal DataSource(SourceCollection owner, string name, IDataConnector connector, SourceOptions options)
+        {
+            _owner = owner; Name = name; Connector = connector; Options = options; Descriptor = connector.Describe();
+            Ref = new DatasetRef(options.Dataset ?? name);
+        }
+
+        public string Name { get; }
+        public IDataConnector Connector { get; }
+        public ConnectorDescriptor Descriptor { get; }
+        public SourceOptions Options { get; }
+        public SourceMode Mode => Options.Mode;
+        public DatasetRef Ref { get; }
+        public ConnectionStatus Status { get; private set; } = new ConnectionStatus(ConnectionState.Disconnected);
+        public DateTimeOffset? LastRefresh { get; private set; }
+        public Exception LastError { get; private set; }
+
+        /// <summary>Local dataset holding the data (Import, ScheduledRefresh, LiveSubscription).</summary>
+        public string Target => Options.Target ?? Name;
+
+        /// <summary>Raised after every refresh or applied live change (any thread).</summary>
+        public event Action<DataSource> Updated;
+        public event Action<ConnectionStatus> StatusChanged;
+
+        private DataContext Context => _owner.Context;
+
+        internal async Task StartAsync(CancellationToken ct)
+        {
+            Status = await Connector.ConnectAsync(Options.Connection, ct).ConfigureAwait(false);
+            switch (Mode)
+            {
+                case SourceMode.Reference:
+                case SourceMode.CachedReference:
+                    _querySource = new ConnectorQuerySource(this);
+                    Context.Queries.RegisterSource(_querySource, listInCatalog: false);
+                    if (Descriptor.Can(ConnectorCapabilities.QueryExecution) && Options.RemoteExecution)
+                        Context.Queries.RegisterProvider(Provider = new GatewayExecutionProvider(this));
+                    break;
+                case SourceMode.Import:
+                    await RefreshAsync(Options.IfExists, ct).ConfigureAwait(false);
+                    break;
+                case SourceMode.ScheduledRefresh:
+                    await RefreshAsync(Options.IfExists, ct).ConfigureAwait(false);
+                    _timer = Context.Platform.Scheduler.CreateTimer(OnTimer);
+                    _timer.Schedule((int)Options.RefreshInterval.TotalMilliseconds);
+                    break;
+                case SourceMode.LiveSubscription:
+                    await RefreshAsync(Options.IfExists, ct).ConfigureAwait(false);
+                    _subscription = Connector.Subscribe(new SubscriptionRequest(Ref) { Since = _cursor });
+                    _subscription.Changed += Apply;
+                    _subscription.StatusChanged += s => { Status = s; StatusChanged?.Invoke(s); };
+                    _subscription.Start();
+                    break;
+            }
+        }
+
+        private string _cursor;
+
+        private void OnTimer()
+        {
+            if (_disposed) return;
+            _ = RefreshAsync(Options.Key != null ? ImportConflict.Upsert : ImportConflict.Replace, CancellationToken.None).ContinueWith(t =>
+            {
+                if (!_disposed) _timer?.Schedule((int)Options.RefreshInterval.TotalMilliseconds);
+            }, TaskScheduler.Default);
+        }
+
+        /// <summary>Reads the whole dataset from the source into the local target.</summary>
+        public async Task RefreshAsync(ImportConflict ifExists = ImportConflict.Replace, CancellationToken ct = default)
+        {
+            if (Mode == SourceMode.Reference || Mode == SourceMode.CachedReference) { _querySource.Expire(); Updated?.Invoke(this); return; }
+            try
+            {
+                if (Connector is FileConnector fc && fc.ReadFile(Ref) is FormatResult fr && fr.IsGraph)
+                {
+                    _owner.WriteGraph(this, fr, ifExists);
+                    LastRefresh = DateTimeOffset.UtcNow;
+                    Updated?.Invoke(this);
+                    return;
+                }
+                var rows = new List<object[]>();
+                Schema schema = null;
+                string token = null;
+                bool paging = Descriptor.Can(ConnectorCapabilities.Paging);
+                do
+                {
+                    var r = await Connector.ReadAsync(new ReadRequest(Ref) { PageToken = token }, ct).ConfigureAwait(false);
+                    schema ??= r.Schema;
+                    rows.AddRange(r.Rows);
+                    _cursor = r.Cursor ?? _cursor;
+                    token = paging ? r.NextPageToken : null;
+                } while (token != null);
+                _owner.Write(this, schema, rows, ifExists, ChangeOperation.Replace, null);
+                LastRefresh = DateTimeOffset.UtcNow;
+                LastError = null;
+                Updated?.Invoke(this);
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException))
+            {
+                LastError = ex;
+                Context.Diagnostics.Record("source", "refresh failed: " + ex.Message, Name);
+                throw;
+            }
+        }
+
+        private void Apply(ChangeBatch batch)
+        {
+            if (_disposed) return;
+            if (batch.Operation == ChangeOperation.Delete && Options.Key == null)
+            {
+                Context.Diagnostics.Record("source", "deletes need key fields (SourceOptions.Key); batch ignored", Name);
+                return;
+            }
+            try
+            {
+                _owner.Write(this, batch.Schema, batch.Rows, Options.Key != null ? ImportConflict.Upsert : ImportConflict.Append, batch.Operation,
+                    batch.EventTimes?.FirstOrDefault(t => t.HasValue));
+                LastRefresh = DateTimeOffset.UtcNow;
+                Updated?.Invoke(this);
+            }
+            catch (Exception ex)
+            {
+                LastError = ex;
+                Context.Diagnostics.Record("source", "live change failed: " + ex.Message, Name);
+            }
+        }
+
+        /// <summary>
+        /// Writes rows to the external source — only if <see cref="SourceOptions.AllowWrite"/> (SPEC §19).
+        /// Not allowed inside a DataCore transaction: the remote side has its own consistency
+        /// boundary (<see cref="ConnectorDescriptor.Consistency"/>), not a shared ACID transaction (SPEC §12.2).
+        /// </summary>
+        public Task<WriteResult> WriteAsync(Schema schema, IReadOnlyList<object[]> rows, ChangeOperation operation = ChangeOperation.Append, CancellationToken ct = default)
+        {
+            if (!Options.AllowWrite) throw new CapabilityNotSupportedException("source-write:" + Name, "external sources are read-only unless AllowWrite is set.");
+            if (!Descriptor.Can(ConnectorCapabilities.Write)) throw new CapabilityNotSupportedException("connector-write:" + Descriptor.Name, "this connector cannot write.");
+            if (Context.CurrentTransaction != null)
+                throw new InvalidOperationException($"Writes to the external source '{Name}' cannot join a DataCore transaction; its consistency boundary is {Descriptor.Consistency}.");
+            return Connector.WriteAsync(new WriteRequest(Ref, operation, schema, rows), ct);
+        }
+
+        private bool _disposed;
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _subscription?.Dispose();
+            _timer?.Dispose();
+            if (_querySource != null) Context.Queries.UnregisterSource(Name);
+            if (Provider != null) Context.Queries.UnregisterProvider(Provider);
+        }
+
+        /// <summary>Reads a remote dataset for queries: pages lazily (data larger than memory is never copied whole), pushes filters and limits down.</summary>
+        internal sealed class ConnectorQuerySource : IPushdownSource
+        {
+            private readonly DataSource _src;
+            private Schema _schema;
+            private (DateTimeOffset At, List<object[]> Rows, Schema Schema) _cache;
+
+            public ConnectorQuerySource(DataSource src) { _src = src; }
+            public string Name => _src.Name;
+            public string EngineName => "connector:" + _src.Descriptor.Name;
+
+            /// <summary>Reading brings data in; it does not send local data out (whole-plan execution is the remote part).</summary>
+            public bool IsRemote => false;
+            private bool Cached => _src.Mode == SourceMode.CachedReference;
+
+            public Schema Schema => _schema ??= Cached ? Fill().Schema : Async.Wait(_src.Connector.GetSchemaAsync(_src.Ref, CancellationToken.None));
+
+            public void Invalidate() { _cache = default; _schema = null; }
+
+            /// <summary>Reads the source again on next use, keeping the old cache for offline fallback.</summary>
+            public void Expire() { if (_cache.Rows != null) _cache = (DateTimeOffset.MinValue, _cache.Rows, _cache.Schema); }
+
+            private (DateTimeOffset At, List<object[]> Rows, Schema Schema) Fill()
+            {
+                var c = _cache;
+                if (c.Rows != null && DateTimeOffset.UtcNow - c.At < _src.Options.CacheTtl) return c;
+                try
+                {
+                    var rows = Pages(null, null, CancellationToken.None, out var schema).ToList();
+                    _cache = (DateTimeOffset.UtcNow, rows, schema);
+                    _src.LastRefresh = _cache.At;
+                    return _cache;
+                }
+                catch (Exception ex) when (c.Rows != null && !(ex is OperationCanceledException))
+                {
+                    // Offline: serve the last cache (SPEC §12.3 Offline Access).
+                    _src.LastError = ex;
+                    _src.Context.Diagnostics.Record("source", "unreachable, serving cache: " + ex.Message, _src.Name);
+                    return c;
+                }
+            }
+
+            private IEnumerable<object[]> Pages(ScalarExpr filter, long? limit, CancellationToken ct, out Schema schema)
+            {
+                var first = Async.Wait(_src.Connector.ReadAsync(new ReadRequest(_src.Ref) { Filter = filter, Limit = limit }, ct));
+                schema = first.Schema;
+                return Rest(first, filter, limit, ct);
+            }
+
+            private bool Paging => _src.Descriptor.Can(ConnectorCapabilities.Paging);
+
+            private IEnumerable<object[]> Rest(DataResult page, ScalarExpr filter, long? limit, CancellationToken ct)
+            {
+                long n = 0;
+                while (true)
+                {
+                    foreach (var r in page.Rows) { if (limit.HasValue && n >= limit) yield break; n++; yield return r; }
+                    if (!Paging || page.NextPageToken == null || (limit.HasValue && n >= limit)) yield break;
+                    ct.ThrowIfCancellationRequested();
+                    page = Async.Wait(_src.Connector.ReadAsync(new ReadRequest(_src.Ref) { Filter = filter, Limit = limit.HasValue ? limit - n : null, PageToken = page.NextPageToken }, ct));
+                }
+            }
+
+            public IEnumerable<object[]> Scan(CancellationToken ct) => Cached ? Fill().Rows : Pages(null, null, ct, out _);
+
+            public bool CanFilter(ScalarExpr predicate)
+                => !Cached && _src.Descriptor.Can(ConnectorCapabilities.Pushdown) && _src.Connector is IPushdownConnector p && p.CanFilter(predicate);
+
+            public IEnumerable<object[]> ScanWhere(ScalarExpr predicate, long? limit, CancellationToken ct)
+            {
+                if (Cached) return null;
+                var first = Async.Wait(_src.Connector.ReadAsync(new ReadRequest(_src.Ref) { Filter = predicate, Limit = limit }, ct));
+                if (predicate != null && !first.FilterApplied) return null;   // declined at run time: the engine filters
+                return Rest(first, predicate, limit, ct);
+            }
+        }
+    }
+
+    /// <summary>Runs whole plans over a source at the source (SPEC §7.2 远程引擎).</summary>
+    internal sealed class GatewayExecutionProvider : IExecutionProvider
+    {
+        private readonly DataSource _src;
+        public GatewayExecutionProvider(DataSource src) { _src = src; }
+        public string Name => "remote:" + _src.Name;
+        public bool IsRemote => true;
+
+        public bool CanExecute(PlanNode plan)
+        {
+            bool any = false;
+            bool Ok(PlanNode p)
+            {
+                if (p is ScanNode s) { if (s.Dataset != _src.Name) return false; any = true; return true; }
+                if (p is ComputeNode || p is ExtensionOperatorNode || false) return false;
+                return p.Expressions.All(LocalFree) && p.Inputs.All(Ok);
+            }
+            return Ok(plan) && any && !(plan is ScanNode);
+        }
+
+        /// <summary>
+        /// Expressions that do not depend on local state: parameters, list parameters, selections and
+        /// subqueries (which may read local data) stay local — the plan then runs here (SPEC §17.2: no
+        /// silent change of where data goes, and remote results must mean the same thing).
+        /// </summary>
+        private static bool LocalFree(ScalarExpr e)
+            => !(e is ParameterExpr || e is SelectionExpr || e is InSubqueryExpr || e is ExistsExpr || (e is InExpr i && i.ListParameter != null)) && e.Children.All(LocalFree);
+
+        public IEnumerable<object[]> Execute(PlanNode plan, IReadOnlyList<QueryField> fields, ParameterValues parameters, CancellationToken ct)
+        {
+            var remote = Rename(plan);
+            var r = Async.Wait(_src.Connector.ReadAsync(new ReadRequest(_src.Ref) { Plan = remote }, ct));
+            var order = fields.Select(f => r.Schema.IndexOf(f.BaseName)).ToArray();
+            return r.Rows.Select(row => order.Select(i => i >= 0 ? row[i] : null).ToArray());
+        }
+
+        private PlanNode Rename(PlanNode p)
+            => p is ScanNode s ? new ScanNode(_src.Ref.Path, s.Alias) : p.WithInputs(p.Inputs.Select(Rename).ToList());
+    }
+
+    /// <summary>The external sources of a context (SPEC §22 <c>dc.Sources.Register</c>).</summary>
+    public sealed class SourceCollection : IDisposable
+    {
+        private readonly Dictionary<string, DataSource> _items = new Dictionary<string, DataSource>(StringComparer.Ordinal);
+
+        internal SourceCollection(DataContext context) { Context = context; }
+
+        internal DataContext Context { get; }
+
+        public IReadOnlyList<DataSource> All { get { lock (_items) return _items.Values.OrderBy(s => s.Name, StringComparer.Ordinal).ToList(); } }
+        public bool TryGet(string name, out DataSource s) { lock (_items) return _items.TryGetValue(name ?? "", out s); }
+        public DataSource this[string name] => TryGet(name, out var s) ? s : throw new ResourceNotFoundException("source", name);
+
+        /// <summary>Registers a source and connects it (blocking). Prefer <see cref="RegisterAsync"/> on platforms without threads.</summary>
+        public DataSource Register(string name, IDataConnector connector, SourceOptions options = null)
+            => RegisterAsync(name, connector, options).GetAwaiter().GetResult();
+
+        public async Task<DataSource> RegisterAsync(string name, IDataConnector connector, SourceOptions options = null, CancellationToken ct = default)
+        {
+            if (string.IsNullOrEmpty(name)) throw new ArgumentException("A source needs a name.", nameof(name));
+            if (connector == null) throw new ArgumentNullException(nameof(connector));
+            options ??= new SourceOptions();
+            if (connector is DataConnectorBase b) b.Attach(Context.Platform);
+            if (connector is FileConnector f) f.Formats = Context.Formats;
+            var src = new DataSource(this, name, connector, options);
+            lock (_items)
+            {
+                if (_items.ContainsKey(name)) throw new InvalidOperationException($"A source named '{name}' already exists.");
+                _items[name] = src;
+            }
+            try { await src.StartAsync(ct).ConfigureAwait(false); }
+            catch
+            {
+                lock (_items) _items.Remove(name);
+                src.Dispose();
+                throw;
+            }
+            Context.Catalog.Register(new CatalogEntry(ResourceKinds.Connector, "source:" + name, name, src, src.Descriptor.Description,
+                new[] { src.Descriptor.Name, src.Mode.ToString().ToLowerInvariant() },
+                new Dictionary<string, string> { ["connector"] = src.Descriptor.Name, ["mode"] = src.Mode.ToString(), ["remote"] = src.Descriptor.IsRemote ? "true" : "false" }));
+            return src;
+        }
+
+        /// <summary>Registers a connector type from the registry by name (e.g. <c>file</c>, <c>http</c>, <c>gateway</c>).</summary>
+        public DataSource Register(string name, string connectorType, SourceOptions options) => Register(name, Context.Connectors.Create(connectorType), options);
+
+        public bool Remove(string name)
+        {
+            DataSource s;
+            lock (_items) { if (!_items.TryGetValue(name ?? "", out s)) return false; _items.Remove(name); }
+            s.Dispose();
+            Context.Catalog.Unregister(ResourceKinds.Connector, "source:" + name);
+            return true;
+        }
+
+        /// <summary>Writes source rows into the local target according to the import policy.</summary>
+        internal void Write(DataSource src, Schema schema, IReadOnlyList<object[]> rows, ImportConflict policy, ChangeOperation op, DateTimeOffset? eventTime)
+        {
+            var ctx = Context;
+            string target = src.Target;
+            var options = new WriteOptions { Source = "source:" + src.Name, EventTime = eventTime };
+            IEnumerable<IDictionary<string, object>> Records(Schema s) => rows.Select(r => (IDictionary<string, object>)schema.Fields.Select((f, i) => (f.Name, r[i])).Where(x => s.Contains(x.Name)).ToDictionary(x => x.Name, x => x.Item2));
+            if (!ctx.Datasets.TryGet(target, out var existing))
+            {
+                // Live sources may not know their schema until data arrives: create the table with the first rows.
+                if (schema.Fields.Count == 0 || (rows.Count == 0 && src.Options.Key != null && src.Options.Key.Any(k => !schema.Contains(k)))) return;
+                var b = Schema.Builder();
+                foreach (var f in schema.Fields) b.Add(src.Options.Key != null && src.Options.Key.Contains(f.Name) ? new Field(f.Name, f.Type, false) : new Field(f.Name, f.Type));
+                if (src.Options.Key != null) b.PrimaryKey(src.Options.Key.ToArray());
+                var t = ctx.Datasets.CreateTable(target, b.Build(), $"From source '{src.Name}' ({src.Descriptor.Name})");
+                t.InsertMany(Records(t.Schema), options);
+                return;
+            }
+            if (!(existing is DataTable table)) throw new InvalidOperationException($"'{target}' is not a table.");
+            switch (policy)
+            {
+                case ImportConflict.Fail: throw new InvalidOperationException($"Dataset '{target}' already exists; choose Replace, Append or Upsert (imports never overwrite silently).");
+                case ImportConflict.Replace: table.Replace(Records(table.Schema), options); break;
+                case ImportConflict.Append: table.InsertMany(Records(table.Schema), options); break;
+                case ImportConflict.Upsert:
+                    if (op == ChangeOperation.Delete) { var keys = Records(table.Schema).Select(r => table.Schema.PrimaryKey.Select(k => r[k]).ToArray()).ToList(); ctx.Transact(() => { foreach (var k in keys) table.Delete(k); }); }
+                    else table.UpsertMany(Records(table.Schema), options);
+                    break;
+            }
+        }
+
+        /// <summary>Graph files (GraphML) become graphs: nodes with their attributes, edges with theirs.</summary>
+        internal void WriteGraph(DataSource src, FormatResult r, ImportConflict policy)
+        {
+            var ctx = Context;
+            if (ctx.Datasets.TryGet(src.Target, out _))
+            {
+                if (policy != ImportConflict.Replace) throw new InvalidOperationException($"Dataset '{src.Target}' already exists; graphs are re-imported with Replace.");
+                ctx.Datasets.Drop(src.Target);
+            }
+            var eb = Schema.Builder();
+            foreach (var f in r.EdgeSchema.Fields.Skip(2)) eb.Add(f);
+            var g = ctx.Datasets.CreateGraph(src.Target, r.Schema, eb.Build(), $"From source '{src.Name}'");
+            var nodeFields = r.Schema.Fields.Skip(1).ToList();
+            g.AddNodes(r.Rows.Select(n => ((object)n[0], (IDictionary<string, object>)nodeFields.Select((f, i) => (f.Name, n[i + 1])).Where(x => x.Item2 != null).ToDictionary(x => x.Name, x => x.Item2))));
+            var edgeFields = r.EdgeSchema.Fields.Skip(2).ToList();
+            g.AddEdges(r.Edges.Select(e => ((object)e[0], (object)e[1], (string)null, (IDictionary<string, object>)edgeFields.Select((f, i) => (f.Name, e[i + 2])).Where(x => x.Item2 != null).ToDictionary(x => x.Name, x => x.Item2))));
+        }
+
+        public void Dispose()
+        {
+            foreach (var s in All) s.Dispose();
+        }
+    }
+}

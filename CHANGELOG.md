@@ -1,3 +1,60 @@
+## 0.13.0 (P6 — connectors and live data)
+
+### New Features
+- **Connectors** (`AroAro.DataCore.Connectivity`): `IDataConnector` (Describe, Connect, Discover,
+  GetSchema, Read, Subscribe, Write — all cancellable) with declared capabilities (read, write,
+  paging, pushdown, subscribe, incremental, query execution) and consistency boundary; a connector
+  registry (`context.Connectors`) for third parties.
+- **Sources** (`context.Sources.Register`): Import (never overwrites silently: Fail/Replace/Append/Upsert),
+  Reference (read on demand; filters and limits pushed down; paged, so large remote data is never
+  copied whole), Cached Reference (TTL, serves the cache offline), Scheduled Refresh, Live Subscription.
+  External sources are read-only unless `AllowWrite`; their writes cannot join a DataCore transaction.
+- **Built-in connectors**: files (CSV, TSV, JSON, JSONL, GeoJSON, GraphML → graphs, Excel .xlsx;
+  encoding/delimiter/header options), HTTP/REST (paging styles, bearer/api-key/basic auth from the
+  credential store, retry with backoff and Retry-After, incremental reads, polling subscriptions),
+  the DataCore HTTP Gateway (client and transport-free `GatewayServer`; pushdown and whole plans run
+  remotely as a remote engine), SQL databases through ADO.NET (`SqlConnector` + dialects: SQLite,
+  PostgreSQL, MySQL, SQL Server; semantics-preserving filter pushdown, paging, guarded writes),
+  messages over transports (`MessageConnector`), compute results, in-memory arrays. Runtime assembly:
+  C# collections, DataFrames, Arrow IPC files, WebSocket and SSE transports (`UseRuntimeConnectivity()`).
+  Unity: NativeArray columns.
+- **Formats** (`context.Formats`, `IDataFormatProvider`) for reading and export.
+- **Transports** (`IDataTransport`, `context.Transports`): WebSocket, SSE, and an in-process broker
+  with MQTT-style topics (app, game and simulation events as a source); MQTT/OPC UA clients plug in.
+- **Streams** (`context.Streams`, §10): event, processing and presentation time kept apart;
+  de-duplication, allowed lateness with watermark, retention by age and count, upsert by key or
+  append; overflow policies KeepAll (default), CoalesceByKey, DropOldest (counted), Backpressure;
+  independent compute and publish cadences; `StreamReplay`; windows via `time_bucket`; stream–static
+  and stream–stream joins through ordinary queries.
+- **Time ranges**: `TimeRange` (absolute or relative such as `LastHour`), `Query.WithinTimeRange`
+  (finds the event_time field by role), `in_time_range` and `time_bucket` functions.
+- **Operators**: `resample` (time series to fixed intervals with fill).
+- **Incremental evaluation**: views that count/sum/min/max one dataset absorb appended rows without
+  recomputing; other changes recompute as before.
+- **SPEC §22**: `DataCoreContext.Create()`, `view.Compute(op)`, `workspace.ComputeAsync(op, new { … })`,
+  `workspace.SaveAsync()`; the example runs as written. Workspaces read their base's reference sources.
+- **Unity**: `DataSourceComponent`, `DataStreamComponent`.
+
+### Review fixes (PR #175)
+- Remote execution never ships plans that depend on local state (parameters, list parameters,
+  selections, subqueries); they run locally instead.
+- Gateway: `limit` means rows still wanted on both sides; limit 0 and bad tokens are handled (400s,
+  no endless paging). HTTP paging stops on repeated tokens and after `max_pages`.
+- Incremental cursors take the field's real maximum (numbers as numbers); SQL incremental reads are
+  not split into pages (no rows lost between equal cursor values); the cursor is bound with the field's
+  type; paged SQL reads have a stable order; string range filters are not pushed down (collation);
+  SQL writes accept appends only.
+- Cached references keep the cache as offline fallback after a refresh request.
+- Messages: a bad message is skipped and reported, never thrown at the publisher; undeclared
+  numbers are float64; reconnects never leave two live connections. SSE connections close on dispose.
+- Streams: keyed state follows the latest event time (late events do not roll it back; counted as
+  `Superseded`); a bad event is counted `Invalid` while the rest of its batch is stored; text event
+  times are parsed, never replaced by now; batches are applied one at a time, in order; waiting
+  producers are not counted twice as rejected.
+- `resample` linear fill handles leading gaps; `time_bucket` aligns to the Unix epoch; time ranges are
+  `[from, to)` for absolute and relative ranges; xlsx cells without references are read in order;
+  CSV columns with leading zeros stay text. `DataSourceComponent` cleans up if disabled while connecting.
+
 ## 0.12.0 (P5 — workspaces, projects, versions, lineage)
 
 ### New Features

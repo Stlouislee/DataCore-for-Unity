@@ -63,6 +63,7 @@ namespace AroAro.DataCore.UnityIntegration
                     if (!string.IsNullOrEmpty(storageFile))
                         options.Storage = new LiteDbStorageProvider(Path.Combine(UnityEngine.Application.persistentDataPath, storageFile));
                     _context = DataContext.Create(options);
+                    _context.UseRuntimeConnectivity();   // Arrow files, WebSocket and SSE transports
                     _ownsContext = true;
                     UnityBindingAdapters.Register(_context);
                 }

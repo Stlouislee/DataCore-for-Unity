@@ -51,6 +51,11 @@ namespace AroAro.DataCore.Plan
         /// <summary>Optional authorization check run before every query (SPEC §7.2, §19).</summary>
         public IQueryAuthorizer Authorizer { get; set; }
 
+        public bool UnregisterProvider(IExecutionProvider provider)
+        {
+            lock (_providers) return _providers.Remove(provider);
+        }
+
         /// <summary>Adds an execution provider; providers are consulted in registration order.</summary>
         public void RegisterProvider(IExecutionProvider provider)
         {
@@ -798,6 +803,17 @@ namespace AroAro.DataCore.Plan
             SourcesRead = env.SourcesRead.ToList();
             InputStamps = new Dictionary<string, long>(env.Stamps);
         }
+
+        private QueryResult(QueryResult from, IReadOnlyList<object[]> rows, IReadOnlyDictionary<string, long> versions, IReadOnlyDictionary<string, long> stamps, TimeSpan elapsed)
+        {
+            Schema = from.Schema; _rows = rows; _plan = from._plan; Elapsed = elapsed; ScannedRows = from.ScannedRows;
+            IsDeterministic = from.IsDeterministic; UsesRemote = from.UsesRemote; DatasetVersions = versions;
+            ParameterVersions = from.ParameterVersions; SelectionVersions = from.SelectionVersions; SourcesRead = from.SourcesRead; InputStamps = stamps;
+        }
+
+        /// <summary>The same result with other rows and input versions (incremental view updates).</summary>
+        internal QueryResult With(IReadOnlyList<object[]> rows, IReadOnlyDictionary<string, long> versions, IReadOnlyDictionary<string, long> stamps, TimeSpan elapsed)
+            => new QueryResult(this, rows, versions, stamps, elapsed);
 
         /// <summary>Global stamp of every input the result was computed from (reactive dependency tracking).</summary>
         public IReadOnlyDictionary<string, long> InputStamps { get; }

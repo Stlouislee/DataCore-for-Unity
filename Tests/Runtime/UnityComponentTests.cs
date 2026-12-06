@@ -139,6 +139,33 @@ namespace AroAro.DataCore.Tests
         }
 
         [UnityTest]
+        public IEnumerator Stream_And_Source_Components_Feed_Live_Data_Into_Views()
+        {
+            var streamGo = Make<DataStreamComponent>("telemetry", _host.gameObject);
+            streamGo.Create(Schema.Builder().Add("machine_id", DataType.String).Add("temp", DataType.Float64).Build(),
+                new AroAro.DataCore.Streaming.StreamOptions { KeyField = "machine_id", PublishInterval = TimeSpan.FromMilliseconds(50) });
+            long published = -1;
+            streamGo.onPublished.AddListener(v => published = v);
+            for (int i = 0; i < 100; i++) Assert.IsTrue(streamGo.Publish(("machine_id", "M" + (i % 2)), ("temp", 60.0 + i)));
+            yield return Until(() => published >= 0 && Ctx.Datasets.GetTable("telemetry").Count == 2);
+            Assert.AreEqual(159.0, Ctx.Datasets.GetTable("telemetry").Find("M1")["temp"]);   // latest state per machine
+
+            var src = Make<DataSourceComponent>("plant", _host.gameObject);
+            src.gameObject.SetActive(false);
+            src.Configure("messages", AroAro.DataCore.Connectivity.SourceMode.LiveSubscription, "unity/plant/#", new Dictionary<string, string>
+            {
+                ["endpoint"] = "memory://unity",
+                ["schema"] = Schema.Builder().Add("machine_id", DataType.String).Add("load", DataType.Float64).Build().ToJson().ToJson()
+            });
+            string status = null;
+            src.onStatus.AddListener(s => status = s);
+            src.gameObject.SetActive(true);
+            yield return Until(() => status == "Connected");
+            AroAro.DataCore.Connectivity.InMemoryBroker.Shared.Publish("unity/plant/m1", "{\"machine_id\":\"M1\",\"load\":0.7}");
+            yield return Until(() => Ctx.Datasets.TryGet("plant", out var t) && ((DataTable)t).Count == 1);
+        }
+
+        [UnityTest]
         public IEnumerator Workspace_Component_Scopes_Everything_Below_It()
         {
             var wsGo = new GameObject("what-if");

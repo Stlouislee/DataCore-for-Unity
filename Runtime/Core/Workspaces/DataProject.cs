@@ -67,6 +67,8 @@ namespace AroAro.DataCore.Workspaces
                 .Set("datacore_version", DataCoreInfo.Version)
                 .Set("datasets", datasets).Set("workspaces", workspaces);
             WriteJson(fs, Combine(path, "manifest.json"), manifest);   // last: a project is complete once its manifest is written
+            context.ProjectPath = path;
+            context.ProjectFileSystem = fileSystem;
         }
 
         /// <summary>Writes one context's content; returns the dataset names.</summary>
@@ -172,6 +174,8 @@ namespace AroAro.DataCore.Workspaces
             if (options.Storage == null) options.Storage = new EphemeralStorageProvider();
             options.Name ??= manifest.GetString("name");
             var ctx = DataContext.Create(options);
+            ctx.ProjectPath = path;
+            ctx.ProjectFileSystem = fileSystem;
             try
             {
                 ReadContext(fs, path, ctx);
@@ -295,6 +299,13 @@ namespace AroAro.DataCore.Workspaces
             => new StoredDataset(n.Required("id").AsString(), n.Required("name").AsString(), n.Required("kind").AsString(), n.GetInt64("version"), n.Required("definition"));
 
         internal static string Combine(params string[] parts) => string.Join("/", parts.Where(p => !string.IsNullOrEmpty(p)).Select(p => p.TrimEnd('/', '\\')));
+
+        internal static string SafeFileName(string name)
+        {
+            var sb = new StringBuilder();
+            foreach (var ch in name) sb.Append(char.IsLetterOrDigit(ch) || ch == '-' || ch == '_' ? ch : '_');
+            return sb.Length == 0 ? "project" : sb.ToString();
+        }
 
         /// <summary>Ids used as path segments must be plain (a tampered project cannot reach outside its directory).</summary>
         internal static string CheckId(string id)
