@@ -86,10 +86,21 @@ namespace AroAro.DataCore.Reactive
         public string Description { get; }
 
         public long Version { get { lock (_sync) return _version; } }
+
+        private long _stamp = DataStamp.Next();
+
+        /// <summary>Global stamp of the current state (see <see cref="DataStamp"/>).</summary>
+        public long Stamp { get { lock (_sync) return _stamp; } }
         public SelectionKind Kind { get { lock (_sync) return _state.Kind; } }
 
-        /// <summary>Selected ids (point and graph selections; empty otherwise).</summary>
-        public IReadOnlyCollection<object> Ids { get { lock (_sync) return _state.Ids.ToList(); } }
+        /// <summary>Selected ids (point selections; for graph selections, nodes and edges together).</summary>
+        public IReadOnlyCollection<object> Ids { get { lock (_sync) return _state.Ids.Concat(_state.EdgeIds).ToList(); } }
+
+        /// <summary>Selected node ids (graph selections; the ids of a point selection).</summary>
+        public IReadOnlyCollection<object> NodeIds { get { lock (_sync) return _state.Ids.ToList(); } }
+
+        /// <summary>Selected edge ids (graph selections).</summary>
+        public IReadOnlyCollection<object> EdgeIds { get { lock (_sync) return _state.EdgeIds.ToList(); } }
 
         public ScalarExpr Predicate { get { lock (_sync) return _state.Predicate; } }
         public string RangeField { get { lock (_sync) return _state.RangeField; } }
@@ -98,7 +109,7 @@ namespace AroAro.DataCore.Reactive
         public CompositeOperator? Operator { get { lock (_sync) return _state.Kind == SelectionKind.Composite ? _state.Operator : (CompositeOperator?)null; } }
         public IReadOnlyList<DataSelection> Operands { get { lock (_sync) return _state.Operands; } }
 
-        public bool IsEmpty { get { lock (_sync) return _state.Kind == SelectionKind.Empty || ((_state.Kind == SelectionKind.Point || _state.Kind == SelectionKind.Graph) && _state.Ids.Count == 0); } }
+        public bool IsEmpty { get { lock (_sync) return _state.Kind == SelectionKind.Empty || ((_state.Kind == SelectionKind.Point || _state.Kind == SelectionKind.Graph) && _state.Ids.Count == 0 && _state.EdgeIds.Count == 0); } }
 
         public IReadOnlyList<SelectionChange> History { get { lock (_sync) return _history.ToList(); } }
 
@@ -115,25 +126,27 @@ namespace AroAro.DataCore.Reactive
 
         public void Add(object id, string source = null)
         {
+            SelectionChange change;
             lock (_sync)
             {
                 var s = _state.Kind == SelectionKind.Point ? _state.CopyIds() : new State(SelectionKind.Point);
                 s.Ids.Add(NormalizeId(id));
-                Apply(s, source, "add " + DataValues.ToCanonicalString(id));
+                change = Apply(s, source, "add " + DataValues.ToCanonicalString(id));
             }
-            Raise();
+            Raise(change);
         }
 
         public void Remove(object id, string source = null)
         {
+            SelectionChange change;
             lock (_sync)
             {
                 if (_state.Kind != SelectionKind.Point) return;
                 var s = _state.CopyIds();
                 if (!s.Ids.Remove(NormalizeId(id))) return;
-                Apply(s, source, "remove " + DataValues.ToCanonicalString(id));
+                change = Apply(s, source, "remove " + DataValues.ToCanonicalString(id));
             }
-            Raise();
+            Raise(change);
         }
 
         /// <summary>Adds the id if absent, removes it if present (click-to-toggle).</summary>
@@ -158,15 +171,16 @@ namespace AroAro.DataCore.Reactive
 
         /// <summary>Graph nodes and/or edges (a path is its node and edge ids).</summary>
         public void SetGraph(IEnumerable<object> nodeIds, IEnumerable<object> edgeIds = null, string source = null)
-            => Update(new State(SelectionKind.Graph) { Ids = Normalize((nodeIds ?? Enumerable.Empty<object>()).Concat(edgeIds ?? Enumerable.Empty<object>())) }, source, "graph");
+            => Update(new State(SelectionKind.Graph) { Ids = Normalize(nodeIds), EdgeIds = Normalize(edgeIds) }, source, "graph");
 
         /// <summary>Combines other selections; follows their changes.</summary>
         public void SetComposite(CompositeOperator op, IReadOnlyList<DataSelection> operands, string source = null)
         {
             if (operands == null || operands.Count < 2) throw new ArgumentException("A composite needs at least two selections.", nameof(operands));
             if (operands.Any(o => o == this || o.DependsOn(this))) throw new InvalidOperationException("A selection cannot contain itself.");
+            foreach (var o in Operands ?? Array.Empty<DataSelection>()) o.Changed -= OnOperandChanged;
             Update(new State(SelectionKind.Composite) { Operator = op, Operands = operands.ToArray() }, source, op.ToString().ToLowerInvariant());
-            foreach (var o in operands) o.Changed += OnOperandChanged;
+            foreach (var o in operands.Distinct()) o.Changed += OnOperandChanged;
         }
 
         public void Clear(string source = null) => Update(State.Empty, source, "clear");
@@ -176,8 +190,9 @@ namespace AroAro.DataCore.Reactive
             bool still;
             lock (_sync) still = _state.Kind == SelectionKind.Composite && _state.Operands.Contains(operand);
             if (!still) { operand.Changed -= OnOperandChanged; return; }
-            lock (_sync) Apply(_state, change.Source, $"operand '{operand.Name}' changed");
-            Raise();
+            SelectionChange mine;
+            lock (_sync) mine = Apply(_state, change.Source, $"operand '{operand.Name}' changed");
+            Raise(mine);
         }
 
         internal bool DependsOn(DataSelection other)
@@ -188,26 +203,24 @@ namespace AroAro.DataCore.Reactive
 
         private void Update(State next, string source, string description)
         {
-            lock (_sync) Apply(next, source, description);
-            Raise();
+            SelectionChange change;
+            lock (_sync) change = Apply(next, source, description);
+            Raise(change);
         }
 
-        private SelectionChange _pending;
-
-        private void Apply(State next, string source, string description)
+        private SelectionChange Apply(State next, string source, string description)
         {
             _state = next;
             _version++;
-            _pending = new SelectionChange(_version, next.Kind, source, DateTimeOffset.UtcNow, description);
-            _history.Add(_pending);
+            _stamp = DataStamp.Next();
+            var change = new SelectionChange(_version, next.Kind, source, DateTimeOffset.UtcNow, description);
+            _history.Add(change);
             if (_history.Count > 64) _history.RemoveAt(0);
+            return change;
         }
 
-        private void Raise()
+        private void Raise(SelectionChange change)
         {
-            SelectionChange change;
-            lock (_sync) { change = _pending; _pending = null; }
-            if (change == null) return;
             var h = Changed;
             if (h == null) return;
             foreach (Action<DataSelection, SelectionChange> d in h.GetInvocationList())
@@ -243,9 +256,10 @@ namespace AroAro.DataCore.Reactive
                 case SelectionKind.Point:
                 case SelectionKind.Graph:
                     if (field == null) throw new QueryValidationException($"Selection '{Name}' selects ids; say which field holds them.");
-                    if (s.Ids.Count == 0) return null;
+                    var all = s.Ids.Concat(s.EdgeIds).ToList();
+                    if (all.Count == 0) return null;
                     var convert = EntityType != null && dataset != null ? Context.Identity.Mapping(dataset, EntityType)?.ToFieldValue : null;
-                    return new InExpr(new ColumnExpr(field), s.Ids.Select(i => (ScalarExpr)new LiteralExpr(convert != null ? convert(i) : i)).ToArray());
+                    return new InExpr(new ColumnExpr(field), all.Select(i => (ScalarExpr)new LiteralExpr(convert != null ? convert(i) : i)).ToArray());
                 case SelectionKind.Predicate: return s.Predicate;
                 case SelectionKind.Range:
                     {
@@ -255,26 +269,27 @@ namespace AroAro.DataCore.Reactive
                     }
                 case SelectionKind.Composite:
                     {
+                        // An empty operand means "no constraint" (the cross-filter reading of an unbrushed view):
+                        // it is the identity of intersection, absorbs union, and as the first operand of a
+                        // difference stands for everything.
                         var parts = s.Operands.Select(o => o.ToPredicate(field, dataset)).ToList();
                         switch (s.Operator)
                         {
                             case CompositeOperator.Union:
-                                var present = parts.Where(p => p != null).ToList();
-                                return present.Count == 0 ? null : present.Aggregate((a, b) => new BinaryExpr(BinaryOperator.Or, a, b));
+                                return parts.Any(p => p == null) ? null : parts.Aggregate((a, b) => new BinaryExpr(BinaryOperator.Or, a, b));
                             case CompositeOperator.Intersect:
-                                if (parts.Any(p => p == null)) return Never;
-                                return BinaryExpr.AndAll(parts);
+                                var constrained = parts.Where(p => p != null).ToList();
+                                return constrained.Count == 0 ? null : BinaryExpr.AndAll(constrained);
                             default:
-                                if (parts[0] == null) return null;
-                                var rest = parts.Skip(1).Where(p => p != null).Select(p => (ScalarExpr)new UnaryExpr(UnaryOperator.Not, Coalesce(p)));
-                                return BinaryExpr.AndAll(new[] { parts[0] }.Concat(rest));
+                                var rest = parts.Skip(1).Where(p => p != null).Select(p => (ScalarExpr)new UnaryExpr(UnaryOperator.Not, Coalesce(p))).ToList();
+                                var head = parts[0] == null ? Enumerable.Empty<ScalarExpr>() : new[] { parts[0] };
+                                var all2 = head.Concat(rest).ToList();
+                                return all2.Count == 0 ? null : BinaryExpr.AndAll(all2);
                         }
                     }
                 default: return null;
             }
         }
-
-        private static readonly ScalarExpr Never = new LiteralExpr(false);
 
         /// <summary>Missing counts as "not matched", so NOT(p) keeps rows where p is missing.</summary>
         private static ScalarExpr Coalesce(ScalarExpr p) => new CallExpr("coalesce", new[] { p, new LiteralExpr(false) });
@@ -290,8 +305,9 @@ namespace AroAro.DataCore.Reactive
             switch (s.Kind)
             {
                 case SelectionKind.Point:
+                    o.Set("ids", Ordered(s.Ids)); break;
                 case SelectionKind.Graph:
-                    o.Set("ids", JsonNode.Array(s.Ids.OrderBy(i => i, Comparer<object>.Create(DataValues.Compare)).Select(i => new LiteralExpr(i).ToJson()))); break;
+                    o.Set("nodes", Ordered(s.Ids)).Set("edges", Ordered(s.EdgeIds)); break;
                 case SelectionKind.Predicate: o.Set("predicate", s.Predicate.ToJson()); break;
                 case SelectionKind.Range:
                     o.Set("field", s.RangeField);
@@ -311,7 +327,10 @@ namespace AroAro.DataCore.Reactive
             {
                 case "empty": Clear(source); break;
                 case "point": SetIds(json.Required("ids").Items.Select(i => ((LiteralExpr)ScalarExpr.FromJson(i)).Value), source); break;
-                case "graph": SetGraph(json.Required("ids").Items.Select(i => ((LiteralExpr)ScalarExpr.FromJson(i)).Value), null, source); break;
+                case "graph":
+                    SetGraph(json.Required("nodes").Items.Select(i => ((LiteralExpr)ScalarExpr.FromJson(i)).Value),
+                        json.Required("edges").Items.Select(i => ((LiteralExpr)ScalarExpr.FromJson(i)).Value), source);
+                    break;
                 case "predicate": SetPredicate(ScalarExpr.FromJson(json.Required("predicate")), source); break;
                 case "range":
                     SetRange(json.Required("field").AsString(),
@@ -326,6 +345,9 @@ namespace AroAro.DataCore.Reactive
             }
         }
 
+        private static Serialization.JsonNode Ordered(IEnumerable<object> ids)
+            => Serialization.JsonNode.Array(ids.OrderBy(i => i, Comparer<object>.Create(DataValues.Compare)).Select(i => new LiteralExpr(i).ToJson()));
+
         public override string ToString() => $"{Name}: {Kind} v{Version}";
 
         private sealed class State
@@ -334,6 +356,7 @@ namespace AroAro.DataCore.Reactive
             public State(SelectionKind kind) { Kind = kind; }
             public SelectionKind Kind;
             public HashSet<object> Ids = new HashSet<object>(ValueEqualityComparer.Instance);
+            public HashSet<object> EdgeIds = new HashSet<object>(ValueEqualityComparer.Instance);
             public ScalarExpr Predicate;
             public string RangeField;
             public object Min, Max;
@@ -357,6 +380,7 @@ namespace AroAro.DataCore.Reactive
         public DataSelection Create(string name, string entityType = null, string description = null)
         {
             if (string.IsNullOrEmpty(name)) throw new ArgumentException("A selection needs a name.", nameof(name));
+            if (_context.Parameters.TryGet(name, out _)) throw new InvalidOperationException($"'{name}' is already a parameter; parameters and selections share one namespace in queries.");
             var s = new DataSelection(_context, name, entityType, description);
             s.Changed += (x, _) => AnyChanged?.Invoke(x);
             lock (_items)

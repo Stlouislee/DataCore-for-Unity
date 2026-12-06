@@ -331,7 +331,20 @@ namespace AroAro.DataCore.Plan
                     throw new CapabilityNotSupportedException("remote-execution", $"source '{source.Name}' is remote and the query does not allow remote execution.");
                 if (source.IsRemote) env.UsesRemote = true;
                 string q = s.Alias ?? s.Dataset;
-                var fields = source.Schema.Fields.Select(f => new QueryField(f.Name, f.Type, q, f)).ToList();
+                if (source is IStampedSource stamped)
+                {
+                    // A view: take its current result and the stamp of exactly that result, together.
+                    var (snapshot, stamp) = stamped.Capture();
+                    env.SourcesRead.Add(source.Name);
+                    env.DatasetsRead.Add(source.Name);
+                    env.Stamps["view:" + source.Name] = stamp;
+                    var vfields = snapshot.Schema.Fields.Select(f => new QueryField(f.Name, f.Type, q, f, source.Name)).ToList();
+                    PhysicalNode vnode = new ValuesScan(vfields, snapshot.Rows);
+                    if (predicate != null) vnode = new FilterOp(vnode, exprs.CompilePredicate(predicate, new Scope(vfields), path), Describe(predicate));
+                    if (limit.HasValue) vnode = new LimitOp(vnode, limit, 0);
+                    return vnode;
+                }
+                var fields = source.Schema.Fields.Select(f => new QueryField(f.Name, f.Type, q, f, source.Name)).ToList();
                 env.DatasetsRead.Add(source.Name);
                 env.SourcesRead.Add(source.Name);
                 ScalarExpr pushed = null, residual = predicate;
@@ -378,6 +391,7 @@ namespace AroAro.DataCore.Plan
             string q = s.Alias ?? s.Dataset;
             env.DatasetsRead.Add(dataset.Name);
             env.VersionsRead[dataset.Name] = dataset.Version;
+            env.Stamps["dataset:" + dataset.Name] = dataset.Stamp; // read before the snapshot: a later commit makes the view stale
             residual = predicate;
             switch (dataset)
             {
@@ -386,7 +400,7 @@ namespace AroAro.DataCore.Plan
                         if (s.Collection != null && s.Collection != DataTable.RowsCollection)
                             throw new QueryValidationException($"Table '{s.Dataset}' has no collection '{s.Collection}'.", "scan");
                         var schema = t.Schema;
-                        var fields = schema.Fields.Select(f => new QueryField(f.Name, f.Type, q, f)).ToList();
+                        var fields = schema.Fields.Select(f => new QueryField(f.Name, f.Type, q, f, dataset.Name)).ToList();
                         // Key or index lookup for an equality conjunct on a key/unique/indexed field.
                         if (predicate != null)
                         {
@@ -413,7 +427,7 @@ namespace AroAro.DataCore.Plan
                         string col = s.Collection ?? DataGraph.NodesCollection;
                         Schema schema = col == DataGraph.NodesCollection ? g.NodeSchema : col == DataGraph.EdgesCollection ? g.EdgeSchema
                             : throw new QueryValidationException($"Graph '{s.Dataset}' has collections 'nodes' and 'edges', not '{col}'.", "scan");
-                        var fields = schema.Fields.Select(f => new QueryField(f.Name, f.Type, q, f)).ToList();
+                        var fields = schema.Fields.Select(f => new QueryField(f.Name, f.Type, q, f, dataset.Name)).ToList();
                         return (fields, () => col == DataGraph.NodesCollection ? (IEnumerable<DataRecord>)g.Snapshot().Nodes : g.Snapshot().Edges, $"{s.Dataset}.{col} full scan");
                     }
                 default:
@@ -422,7 +436,7 @@ namespace AroAro.DataCore.Plan
         }
 
         private static PhysicalNode Requalify(PhysicalNode node, string alias)
-            => new ProjectOp(node, node.Fields.Select(f => new QueryField(f.BaseName, f.Type, alias, f.Source)).ToList(),
+            => new ProjectOp(node, node.Fields.Select(f => new QueryField(f.BaseName, f.Type, alias, f.Source, f.Dataset)).ToList(),
                 node.Fields.Select((f, i) => new Compiled(f.Type, r => r[i])).ToArray());
 
         // ── Aggregation ────────────────────────────────────────────
@@ -688,7 +702,11 @@ namespace AroAro.DataCore.Plan
             ParameterVersions = new Dictionary<string, long>(env.ParametersRead);
             SelectionVersions = new Dictionary<string, long>(env.SelectionsRead);
             SourcesRead = env.SourcesRead.ToList();
+            InputStamps = new Dictionary<string, long>(env.Stamps);
         }
+
+        /// <summary>Global stamp of every input the result was computed from (reactive dependency tracking).</summary>
+        public IReadOnlyDictionary<string, long> InputStamps { get; }
 
         /// <summary>Version of each context parameter the query used (reactive dependency tracking).</summary>
         public IReadOnlyDictionary<string, long> ParameterVersions { get; }

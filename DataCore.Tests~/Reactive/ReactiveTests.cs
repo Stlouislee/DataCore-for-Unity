@@ -249,9 +249,15 @@ public class ReactiveTests : IDisposable
         using var s = bigCount.Subscribe(r => counts.Enqueue((long)r[0, "n"]));
         WaitUntil(() => counts.LastOrDefault() == 3);
         _orders.Insert(R(("id", 7), ("region", "x"), ("category", "y"), ("revenue", 999m)));
-        bigOrders.Refresh().Wait();
-        WaitUntil(() => counts.LastOrDefault() == 4);
+        WaitUntil(() => counts.LastOrDefault() == 4);   // "big" has no subscriber: the change still flows through it
         Assert.Contains("view:big", bigCount.Dependencies);
+
+        // Direct and indirect cycles are rejected when the view is defined.
+        Assert.Throws<QueryValidationException>(() => _ctx.Views.Define("self", Query.From("self")));
+        bigOrders.Dispose();
+        var cyc = Assert.Throws<QueryValidationException>(() => _ctx.Views.Define("big", Query.From("big-count")));
+        Assert.Contains("big → big-count → big", cyc.Message);
+        Assert.False(_ctx.Views.TryGet("big", out _));
     }
 
     [Fact]

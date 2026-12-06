@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using AroAro.DataCore.Model;
+using System.Threading;
 using AroAro.DataCore.Plan;
 
 namespace AroAro.DataCore.Reactive
@@ -44,6 +45,20 @@ namespace AroAro.DataCore.Reactive
 
         internal EntityIdentity(DataContext context) { _context = context; }
 
+        private long _stamp = DataStamp.Next();
+
+        /// <summary>Global stamp of the registered mappings; changes with every Map/Unmap.</summary>
+        public long Stamp => Interlocked.Read(ref _stamp);
+
+        /// <summary>Raised after mappings change (views using entity-typed selections are invalidated).</summary>
+        public event Action Changed;
+
+        private void Touch()
+        {
+            Interlocked.Exchange(ref _stamp, DataStamp.Next());
+            Changed?.Invoke();
+        }
+
         /// <summary>Declares that <paramref name="field"/> of <paramref name="dataset"/> identifies entities of <paramref name="entityType"/>.</summary>
         public EntityMapping Map(string entityType, string dataset, string field, Func<object, object> toFieldValue = null)
         {
@@ -56,12 +71,16 @@ namespace AroAro.DataCore.Reactive
                 _registered.RemoveAll(x => x.EntityType == entityType && x.Dataset == dataset);
                 _registered.Add(m);
             }
+            Touch();
             return m;
         }
 
         public bool Unmap(string entityType, string dataset)
         {
-            lock (_registered) return _registered.RemoveAll(x => x.EntityType == entityType && x.Dataset == dataset) > 0;
+            bool removed;
+            lock (_registered) removed = _registered.RemoveAll(x => x.EntityType == entityType && x.Dataset == dataset) > 0;
+            if (removed) Touch();
+            return removed;
         }
 
         /// <summary>All mappings: registered ones and those declared by schemas.</summary>

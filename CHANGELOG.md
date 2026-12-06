@@ -34,6 +34,25 @@ Views that stay up to date, parameters and selections that drive them, in
 - `table.Query()` returns a query bound to its context (`await query.ExecuteAsync()`); the
   `extend` and `alias` plan nodes; untyped `NULL`.
 
+### Review fixes (PR #172)
+- Every reactive input now carries a global, never-reused stamp (`DataStamp`): datasets,
+  parameters, selections, entity mappings and view results. Views record the stamp of what they
+  actually read (a view read as a source is captured together with its stamp), so a removed and
+  re-created parameter or view of the same name, or an upstream change during a computation,
+  always invalidates. `ViewUpdate.InputVersions` holds these stamps; `ViewUpdate.Sequence` orders updates.
+- Invalidation flows down view chains: a subscribed view over an unsubscribed view sees data changes.
+- View cycles are rejected when a view is defined (`A → B → A`), not only when they recompute on one thread.
+- A view whose computation failed recomputes on any later change (its inputs are unknown).
+- `MinInterval` is a trailing throttle (no starvation, no blocked thread, honoured cooperatively too).
+- Shared computations are keyed by query options as well; `Define` and `Constrain` are atomic.
+- Disposed views never compute or deliver again (debounce, batch end, `Refresh`, queued main-thread callbacks).
+- Interval views without subscribers stay lazy; subscribed auto views with a TTL recompute when it expires.
+- `Subscribe(Action<QueryResult>)` delivers every new result once, also one that is stale on arrival.
+- Selections: empty operands are the identity of intersection (an unbrushed chart no longer clears
+  every other chart); graph selections keep node and edge ids apart and `ExpandBy` starts only from
+  nodes; entity-typed selections work on aliased scans; mapping changes invalidate views; parameter
+  and selection names may not collide.
+
 ## 0.9.0 (P2 — portable queries)
 
 A serializable query IR with a planner, a managed reference engine and pushdown, in

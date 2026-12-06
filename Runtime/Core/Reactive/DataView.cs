@@ -61,15 +61,24 @@ namespace AroAro.DataCore.Reactive
         public static RefreshPolicy OnDemand => new RefreshPolicy { Mode = RefreshMode.OnDemand };
         public static RefreshPolicy Every(TimeSpan interval) => new RefreshPolicy { Mode = RefreshMode.Interval, Interval = interval };
 
-        internal string Key => $"{Mode}|{Debounce.Ticks}|{MinInterval.Ticks}|{Interval.Ticks}|{TimeToLive?.Ticks}";
+        internal string Key
+        {
+            get
+            {
+                var o = QueryOptions;
+                string q = o == null ? "-" : $"{o.MaxResultRows}|{o.MaxScannedRows}|{o.Timeout?.Ticks}|{o.AllowPushdown}|{o.AllowRemoteExecution}";
+                return $"{Mode}|{Debounce.Ticks}|{MinInterval.Ticks}|{Interval.Ticks}|{TimeToLive?.Ticks}|{q}";
+            }
+        }
     }
 
     /// <summary>What subscribers receive (SPEC §8.3: result, versions, status, freshness).</summary>
     public sealed class ViewUpdate
     {
         internal ViewUpdate(DataView view, QueryResult result, long outputVersion, ViewState state, Exception error,
-            IReadOnlyDictionary<string, long> inputVersions, bool isStale)
+            IReadOnlyDictionary<string, long> inputVersions, bool isStale, long sequence)
         {
+            Sequence = sequence;
             View = view;
             Result = result;
             OutputVersion = outputVersion;
@@ -87,10 +96,13 @@ namespace AroAro.DataCore.Reactive
         public ViewState State { get; }
         public Exception Error { get; }
 
-        /// <summary>Version of every input the result was computed from (<c>dataset:…</c>, <c>parameter:…</c>, <c>selection:…</c>, <c>view:…</c>).</summary>
+        /// <summary>Global stamp (<see cref="DataStamp"/>) of every input the result was computed from (<c>dataset:…</c>, <c>parameter:…</c>, <c>selection:…</c>, <c>view:…</c>, <c>identity</c>).</summary>
         public IReadOnlyDictionary<string, long> InputVersions { get; }
 
         public bool IsStale { get; }
+
+        /// <summary>Increases with every update of the view; later updates have larger numbers.</summary>
+        public long Sequence { get; }
     }
 
     /// <summary>
@@ -107,9 +119,16 @@ namespace AroAro.DataCore.Reactive
         private long _applied;
         private IDataTimer _debounce;
         private IDataTimer _interval;
+        private IDataTimer _throttle;
+        private IDataTimer _ttl;
+        private TaskCompletionSource<bool> _throttled;   // a request waiting for the throttle window
         private DateTime _lastStart = DateTime.MinValue;
         private DateTime _lastAccess = DateTime.UtcNow;
         private bool _stale;
+        private bool _disposed;
+        private long _invalidations;          // bumped by every Invalidate
+        private long _invalidationsAtRequest; // value when the newest request started
+        private long _sequence;               // orders snapshots for subscribers
 
         public Computation(ViewCollection owner, string key, PlanNode plan, RefreshPolicy policy, string displayName)
         {
@@ -118,12 +137,19 @@ namespace AroAro.DataCore.Reactive
             DisplayName = displayName;
             Plan = plan;
             Policy = policy;
-            if (policy.Mode == RefreshMode.Interval)
+            if (policy.Mode == RefreshMode.Interval && policy.Interval <= TimeSpan.Zero) throw new ArgumentException("An interval policy needs a positive interval.");
+        }
+
+        /// <summary>Starts timers; called once the view is fully registered.</summary>
+        public void Start()
+        {
+            if (Policy.Mode != RefreshMode.Interval) return;
+            lock (_sync)
             {
-                if (policy.Interval <= TimeSpan.Zero) throw new ArgumentException("An interval policy needs a positive interval.");
-                _interval = owner.Context.Platform.Scheduler.CreateTimer(OnInterval);
-                _interval.Schedule((int)policy.Interval.TotalMilliseconds);
+                if (_disposed || _interval != null) return;
+                _interval = _owner.Context.Platform.Scheduler.CreateTimer(OnInterval);
             }
+            _interval.Schedule((int)Policy.Interval.TotalMilliseconds);
         }
 
         public string Key { get; }
@@ -133,14 +159,20 @@ namespace AroAro.DataCore.Reactive
         public PlanNode Plan { get; }
         public RefreshPolicy Policy { get; }
         public int Handles { get; set; }
+        public bool IsDisposed { get { lock (_sync) return _disposed; } }
 
         public ViewState State { get; private set; } = ViewState.Unloaded;
         public QueryResult Result { get; private set; }
         public Exception Error { get; private set; }
         public long OutputVersion { get; private set; }
+
+        /// <summary>Global stamp of <see cref="Result"/> (see <see cref="DataStamp"/>); what downstream views record.</summary>
+        public long ResultStamp { get; private set; }
         public DateTimeOffset? LastUpdated { get; private set; }
         public TimeSpan LastDuration { get; private set; }
         public long ComputeCount { get; private set; }
+
+        /// <summary>Global stamps of the inputs the current result was computed from.</summary>
         public IReadOnlyDictionary<string, long> InputVersions { get; private set; } = new Dictionary<string, long>();
         public IReadOnlyCollection<string> Dependencies => InputVersions.Keys.ToList();
         public long EstimatedBytes { get; private set; }
@@ -161,6 +193,36 @@ namespace AroAro.DataCore.Reactive
 
         public void Touch() { lock (_sync) _lastAccess = DateTime.UtcNow; }
 
+        /// <summary>The current result and its stamp, read together; computes first if there is none or it is stale and nobody keeps it fresh.</summary>
+        public (QueryResult Result, long Stamp) Capture(DataView handle)
+        {
+            Touch();
+            bool compute;
+            lock (_sync) compute = NeedsComputeOnRead();
+            if (compute) ComputeNow();
+            lock (_sync)
+            {
+                if (Result == null) throw new QueryExecutionException($"View '{handle.Name}' has no result: {Error?.Message ?? State.ToString()}");
+                return (Result, ResultStamp);
+            }
+        }
+
+        /// <summary>Whether a read should compute now (SPEC §8.2 Lazy Evaluation).</summary>
+        internal bool NeedsComputeOnRead()
+        {
+            if (_disposed) return false;
+            if (Result == null) return true;
+            bool stale = _stale || (Policy.TimeToLive.HasValue && LastUpdated.HasValue && DateTimeOffset.UtcNow - LastUpdated.Value > Policy.TimeToLive.Value);
+            if (!stale) return false;
+            switch (Policy.Mode)
+            {
+                case RefreshMode.OnDemand: return true;
+                case RefreshMode.Auto: return _subscribers.Count == 0; // subscribed: the last result while recomputation runs
+                case RefreshMode.Interval: return _subscribers.Count == 0;
+                default: return false; // manual: the last result until Refresh
+            }
+        }
+
         // ── Subscriptions ──────────────────────────────────────────
 
         public IDisposable Subscribe(DataView handle, Action<ViewUpdate> callback, bool onMainThread)
@@ -170,8 +232,9 @@ namespace AroAro.DataCore.Reactive
             ViewUpdate current = null;
             lock (_sync)
             {
+                if (_disposed) throw new ObjectDisposedException("view '" + handle.Name + "'");
                 _subscribers.Add(s);
-                compute = Policy.Mode == RefreshMode.Auto && (State == ViewState.Unloaded || _stale);
+                compute = (Policy.Mode == RefreshMode.Auto || Policy.Mode == RefreshMode.Interval) && (State == ViewState.Unloaded || _stale) && State != ViewState.Computing;
                 if (Result != null) current = Snapshot(handle);
             }
             if (current != null) s.Deliver(current);   // a late subscriber gets the current result at once
@@ -186,17 +249,19 @@ namespace AroAro.DataCore.Reactive
         /// <summary>An input changed: mark stale and schedule per policy (SPEC §8.2 Invalidation, Lazy Evaluation).</summary>
         public void Invalidate(string reason)
         {
-            bool schedule;
-            ViewState before;
+            bool schedule, notify;
             lock (_sync)
             {
-                before = State;
+                if (_disposed) return;
+                _invalidations++;
+                notify = State == ViewState.Ready;
                 _stale = true;
                 if (State == ViewState.Ready) State = ViewState.Stale;
                 schedule = Policy.Mode == RefreshMode.Auto && _subscribers.Count > 0;
             }
             _owner.Diagnostics.Record("view", $"invalidated: {reason}", DisplayName);
-            if (before == ViewState.Ready) Notify();
+            if (notify) Notify();
+            _owner.InvalidateDownstream(this, reason); // views reading this one are stale too, subscribed or not
             if (!schedule) return;
             if (_owner.Batching) { _owner.Defer(this); return; }
             Schedule();
@@ -206,8 +271,13 @@ namespace AroAro.DataCore.Reactive
         {
             if (Policy.Debounce > TimeSpan.Zero)
             {
-                lock (_sync) _debounce ??= _owner.Context.Platform.Scheduler.CreateTimer(() => Request("debounced change"));
-                _debounce.Schedule((int)Math.Max(1, Policy.Debounce.TotalMilliseconds));
+                IDataTimer t;
+                lock (_sync)
+                {
+                    if (_disposed) return;
+                    t = _debounce ??= _owner.Context.Platform.Scheduler.CreateTimer(() => Request("debounced change"));
+                }
+                t.Schedule((int)Math.Max(1, Policy.Debounce.TotalMilliseconds));
                 return;
             }
             Request("input changed");
@@ -215,32 +285,72 @@ namespace AroAro.DataCore.Reactive
 
         private void OnInterval()
         {
+            bool run;
+            lock (_sync)
+            {
+                if (_disposed) return;
+                _stale = true;
+                run = _subscribers.Count > 0; // lazy: without subscribers the next read computes
+            }
             _interval?.Schedule((int)Policy.Interval.TotalMilliseconds);
-            lock (_sync) _stale = true;
-            Request("interval");
+            if (run) Request("interval");
         }
 
         /// <summary>
         /// Starts a computation, cancelling any running one (SPEC §8.2 Cancellation). Each request
         /// has a sequence number; only the newest request's result is ever applied, so an older
         /// computation that finishes late cannot overwrite a newer result (Version Consistency).
+        /// With <see cref="RefreshPolicy.MinInterval"/>, requests inside the window coalesce into one
+        /// that starts when the window ends (trailing throttle).
         /// </summary>
         public Task Request(string reason)
         {
-            long id;
-            CancellationTokenSource cts;
-            TimeSpan wait = TimeSpan.Zero;
+            TaskCompletionSource<bool> waiting = null;
+            IDataTimer timer = null;
+            int due = 0;
             lock (_sync)
             {
+                if (_disposed) return Task.CompletedTask;
                 if (Policy.MinInterval > TimeSpan.Zero)
                 {
                     var since = DateTime.UtcNow - _lastStart;
-                    if (since < Policy.MinInterval) wait = Policy.MinInterval - since;
+                    if (_throttled != null) return _throttled.Task;               // already waiting for the window
+                    if (since < Policy.MinInterval)
+                    {
+                        waiting = _throttled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                        timer = _throttle ??= _owner.Context.Platform.Scheduler.CreateTimer(OnThrottleWindow);
+                        due = (int)Math.Max(1, Math.Ceiling((Policy.MinInterval - since).TotalMilliseconds));
+                    }
                 }
+            }
+            if (waiting != null)
+            {
+                timer.Schedule(due);
+                return waiting.Task;
+            }
+            return Start(reason);
+        }
+
+        private void OnThrottleWindow()
+        {
+            TaskCompletionSource<bool> waiting;
+            lock (_sync) { waiting = _throttled; _throttled = null; }
+            if (waiting == null) return;
+            Start("throttled change").ContinueWith(t => waiting.TrySetResult(true), TaskScheduler.Default);
+        }
+
+        private Task Start(string reason)
+        {
+            long id;
+            CancellationTokenSource cts;
+            lock (_sync)
+            {
+                if (_disposed) return Task.CompletedTask;
                 id = ++_requested;
+                _invalidationsAtRequest = _invalidations;
                 _running?.Cancel();
                 _running = cts = new CancellationTokenSource();
-                _lastStart = DateTime.UtcNow + wait;
+                _lastStart = DateTime.UtcNow;
                 State = ViewState.Computing;
             }
             _owner.Diagnostics.Record("view", $"compute requested ({reason})", DisplayName);
@@ -253,12 +363,7 @@ namespace AroAro.DataCore.Reactive
                 DataCoreFrameLoop.Run(Cooperative(id, cts.Token, done));
                 return done.Task;
             }
-            return scheduler.Run(() =>
-            {
-                if (wait > TimeSpan.Zero) cts.Token.WaitHandle.WaitOne(wait);
-                Execute(id, cts.Token);
-                return true;
-            }, CancellationToken.None);
+            return scheduler.Run(() => { Execute(id, cts.Token); return true; }, CancellationToken.None);
         }
 
         /// <summary>Computes now on the calling thread (on-demand reads).</summary>
@@ -268,9 +373,12 @@ namespace AroAro.DataCore.Reactive
             CancellationTokenSource cts;
             lock (_sync)
             {
+                if (_disposed) return;
                 id = ++_requested;
+                _invalidationsAtRequest = _invalidations;
                 _running?.Cancel();
                 _running = cts = new CancellationTokenSource();
+                _lastStart = DateTime.UtcNow;
                 State = ViewState.Computing;
             }
             Execute(id, cts.Token);
@@ -316,7 +424,6 @@ namespace AroAro.DataCore.Reactive
                 if (!more) break;
                 yield return null; // next slice
             }
-            // Re-run materialized through Execute semantics for versions and explain: use the stream's rows.
             Complete(id, QueryResultFactory.From(stream, rows, sw.Elapsed), null, false, sw.Elapsed);
             done.TrySetResult(true);
         }
@@ -337,44 +444,51 @@ namespace AroAro.DataCore.Reactive
 
         private void Complete(long id, QueryResult result, Exception error, bool cancelled, TimeSpan elapsed)
         {
+            bool ttl = false;
             lock (_sync)
             {
+                if (_disposed) return;
                 if (id != _requested || id < _applied) return; // superseded by a newer request: discard
                 _applied = id;
                 ComputeCount++;
                 LastDuration = elapsed;
                 if (cancelled) { State = ViewState.Cancelled; }
-                else if (error != null) { State = ViewState.Failed; Error = error; }
+                else if (error != null) { State = ViewState.Failed; Error = error; _stale = true; }
                 else
                 {
                     Result = result;
                     Error = null;
                     OutputVersion++;
+                    ResultStamp = DataStamp.Next();
                     LastUpdated = DateTimeOffset.UtcNow;
-                    InputVersions = Versions(result);
+                    InputVersions = result.InputStamps;
                     EstimatedBytes = Estimate(result);
-                    _stale = false;
-                    State = ViewState.Ready;
-                    // An input may have changed while we computed; if so, stay stale and compute again.
-                    if (_owner.HasChangedSince(InputVersions)) { _stale = true; State = ViewState.Stale; }
+                    // Stale again if anything was invalidated after this computation started, or an input
+                    // moved past the stamp the computation read (it will compute again).
+                    _stale = _invalidations != _invalidationsAtRequest || _owner.HasChangedSince(InputVersions);
+                    State = _stale ? ViewState.Stale : ViewState.Ready;
+                    ttl = Policy.TimeToLive.HasValue && _subscribers.Count > 0 && Policy.Mode == RefreshMode.Auto;
                 }
             }
             _owner.Diagnostics.Record("view", cancelled ? "cancelled" : error != null ? "failed: " + error.Message : $"ready ({result.Count} rows, {elapsed.TotalMilliseconds:0.#} ms)", DisplayName);
             _owner.OnComputed(this, result != null);
             Notify();
+            if (ttl) ScheduleTtl();
             bool again;
-            lock (_sync) again = _stale && Policy.Mode == RefreshMode.Auto && _subscribers.Count > 0 && !cancelled && error == null;
+            lock (_sync) again = _stale && !_disposed && Policy.Mode == RefreshMode.Auto && _subscribers.Count > 0 && !cancelled && error == null;
             if (again) Schedule();
         }
 
-        private IReadOnlyDictionary<string, long> Versions(QueryResult r)
+        /// <summary>Subscribed auto views recompute when their result outlives the TTL.</summary>
+        private void ScheduleTtl()
         {
-            var d = new Dictionary<string, long>(StringComparer.Ordinal);
-            foreach (var kv in r.DatasetVersions) d["dataset:" + kv.Key] = kv.Value;
-            foreach (var kv in r.ParameterVersions) d["parameter:" + kv.Key] = kv.Value;
-            foreach (var kv in r.SelectionVersions) d["selection:" + kv.Key] = kv.Value;
-            foreach (var name in r.SourcesRead) if (_owner.TryGetComputation(name, out var upstream)) d["view:" + name] = upstream.OutputVersion;
-            return d;
+            IDataTimer t;
+            lock (_sync)
+            {
+                if (_disposed) return;
+                t = _ttl ??= _owner.Context.Platform.Scheduler.CreateTimer(() => Invalidate("time to live expired"));
+            }
+            t.Schedule((int)Math.Max(1, Policy.TimeToLive.Value.TotalMilliseconds));
         }
 
         private static long Estimate(QueryResult r)
@@ -403,7 +517,7 @@ namespace AroAro.DataCore.Reactive
         }
 
         private ViewUpdate Snapshot(DataView handle)
-            => new ViewUpdate(handle, Result, OutputVersion, State, Error, InputVersions, _stale || State != ViewState.Ready);
+            => new ViewUpdate(handle, Result, OutputVersion, State, Error, InputVersions, _stale || State != ViewState.Ready, ++_sequence);
 
         private void Notify()
         {
@@ -412,20 +526,29 @@ namespace AroAro.DataCore.Reactive
             foreach (var s in subs)
             {
                 ViewUpdate u;
-                lock (_sync) u = Snapshot(s.Handle);
+                lock (_sync) { if (_disposed) return; u = Snapshot(s.Handle); }
                 s.Deliver(u);
             }
         }
 
         public void Dispose()
         {
+            List<Subscriber> subs;
             lock (_sync)
             {
+                if (_disposed) return;
+                _disposed = true;
                 _running?.Cancel();
+                subs = _subscribers.ToList();
                 _subscribers.Clear();
+                _throttled?.TrySetResult(false);
+                _throttled = null;
             }
+            foreach (var s in subs) s.Close(); // updates already queued for the main thread are dropped
             _debounce?.Dispose();
             _interval?.Dispose();
+            _throttle?.Dispose();
+            _ttl?.Dispose();
         }
 
         private sealed class Subscriber : IDisposable
@@ -433,8 +556,7 @@ namespace AroAro.DataCore.Reactive
             private readonly Computation _owner;
             private readonly Action<ViewUpdate> _callback;
             private readonly bool _mainThread;
-            private long _lastDelivered = -1;
-            private ViewState _lastState = (ViewState)(-1);
+            private long _lastSequence = -1;
 
             public Subscriber(Computation owner, DataView handle, Action<ViewUpdate> callback, bool mainThread)
             {
@@ -459,14 +581,15 @@ namespace AroAro.DataCore.Reactive
                 lock (this)
                 {
                     if (_closed) return;
-                    // Never go backwards (a queued older update after a newer one) and skip exact repeats.
-                    if (u.OutputVersion < _lastDelivered || (u.OutputVersion == _lastDelivered && u.State == _lastState)) return;
-                    _lastDelivered = u.OutputVersion;
-                    _lastState = u.State;
+                    // Snapshots are numbered when taken: an older one arriving late is dropped.
+                    if (u.Sequence <= _lastSequence) return;
+                    _lastSequence = u.Sequence;
                 }
                 try { _callback(u); }
                 catch (Exception ex) { DataCoreLog.Exception(ex); }
             }
+
+            public void Close() => _closed = true;
 
             public void Dispose()
             {
@@ -515,7 +638,7 @@ namespace AroAro.DataCore.Reactive
 
         internal Computation Computation { get; }
 
-        /// <summary>Stable identity of this view handle.</summary>
+        /// <summary>Unique identity of this view handle (the name is the stable, user-facing identity).</summary>
         public string Id { get; }
         public string Name { get; }
         public PlanNode Definition => Computation.Plan;
@@ -539,12 +662,9 @@ namespace AroAro.DataCore.Reactive
         {
             get
             {
-                Computation.Touch();
-                bool computeNow = Computation.Result == null
-                    || (Computation.IsStale && (Policy.Mode == RefreshMode.OnDemand || (Policy.Mode == RefreshMode.Auto && Computation.SubscriberCount == 0)));
-                if (computeNow && Policy.Mode != RefreshMode.Manual) Computation.ComputeNow();
-                else if (computeNow && Computation.Result == null) Computation.ComputeNow();
-                return Computation.Result;
+                if (Computation.IsDisposed) return Computation.Result;
+                try { return Computation.Capture(this).Result; }
+                catch (QueryExecutionException) { return Computation.Result; } // failed: Error says why
             }
         }
 
@@ -552,7 +672,15 @@ namespace AroAro.DataCore.Reactive
         public IDisposable Subscribe(Action<QueryResult> onResult, bool onMainThread = false)
         {
             if (onResult == null) throw new ArgumentNullException(nameof(onResult));
-            return SubscribeUpdates(u => { if (u.State == ViewState.Ready && u.Result != null) onResult(u.Result); }, onMainThread);
+            long last = -1;
+            // Every new result once, including one that is already stale again when it lands.
+            return SubscribeUpdates(u =>
+            {
+                if (u.Result == null) return;
+                if (u.OutputVersion <= Interlocked.Read(ref last)) return;
+                Interlocked.Exchange(ref last, u.OutputVersion);
+                onResult(u.Result);
+            }, onMainThread);
         }
 
         /// <summary>Receives every state change (computing, stale, failed, …) with the current result and versions.</summary>
@@ -560,7 +688,11 @@ namespace AroAro.DataCore.Reactive
             => Computation.Subscribe(this, onUpdate ?? throw new ArgumentNullException(nameof(onUpdate)), onMainThread);
 
         /// <summary>Recomputes now (all policies), cancelling a running computation.</summary>
-        public Task Refresh() => Computation.Request("manual refresh");
+        public Task Refresh()
+        {
+            if (Computation.IsDisposed) throw new ObjectDisposedException($"view '{Name}'");
+            return Computation.Request("manual refresh");
+        }
 
         /// <summary>Marks the view stale (e.g. an external source changed).</summary>
         public void Invalidate(string reason = "invalidated") => Computation.Invalidate(reason);

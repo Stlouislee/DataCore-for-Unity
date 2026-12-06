@@ -9,13 +9,17 @@ namespace AroAro.DataCore.Plan
     /// <summary>An output field of a plan node.</summary>
     public sealed class QueryField
     {
-        public QueryField(string name, DataType type, string qualifier = null, Field source = null)
+        public QueryField(string name, DataType type, string qualifier = null, Field source = null, string dataset = null)
         {
             Name = name;
             Type = type;
             Qualifier = qualifier;
             Source = source;
+            Dataset = dataset;
         }
+
+        /// <summary>Dataset the field was read from (unlike <see cref="Qualifier"/>, not changed by aliases).</summary>
+        public string Dataset { get; }
 
         public string Name { get; }
         public DataType Type { get; }
@@ -29,8 +33,8 @@ namespace AroAro.DataCore.Plan
         /// <summary>The name without qualifier.</summary>
         public string BaseName => Qualifier != null && Name.StartsWith(Qualifier + ".", StringComparison.Ordinal) ? Name.Substring(Qualifier.Length + 1) : Name;
 
-        internal QueryField Renamed(string name) => new QueryField(name, Type, Qualifier, Source);
-        internal QueryField Unqualified(string name) => new QueryField(name, Type, null, Source);
+        internal QueryField Renamed(string name) => new QueryField(name, Type, Qualifier, Source, Dataset);
+        internal QueryField Unqualified(string name) => new QueryField(name, Type, null, Source, Dataset);
 
         /// <summary>A schema field carrying the source metadata under this name and type.</summary>
         public Field ToField()
@@ -437,19 +441,21 @@ namespace AroAro.DataCore.Plan
             if (!_env.Context.Selections.TryGet(e.Selection, out var selection))
                 throw new QueryValidationException($"Unknown selection '{e.Selection}'.", path);
             _env.SelectionsRead[selection.Name] = selection.Version;
+            _env.Stamps["selection:" + selection.Name] = selection.Stamp;
             string field = e.Field;
+            if (selection.EntityType != null) _env.Stamps["identity"] = _env.Context.Identity.Stamp;
             if (field == null && selection.EntityType != null)
             {
-                // Entity-typed selection: use the scanned dataset's declared mapping for that entity type.
+                // Entity-typed selection: the mapping of the dataset the field was read from (aliases do not matter).
                 foreach (var f in scope.Fields)
                 {
-                    var mapped = _env.Context.Identity.FieldFor(f.Qualifier ?? "", selection.EntityType);
-                    if (mapped != null && mapped == f.BaseName) { field = f.Name; break; }
+                    var mapped = _env.Context.Identity.FieldFor(f.Dataset ?? f.Qualifier ?? "", selection.EntityType);
+                    if (mapped != null && mapped == (f.Source?.Name ?? f.BaseName)) { field = f.Name; break; }
                 }
                 if (field == null)
                     throw new QueryValidationException($"No field here is mapped to entity type '{selection.EntityType}'; map one with context.Identity.Map or give the field.", path);
             }
-            var dataset = field != null ? scope.Fields.FirstOrDefault(f => f.Name == field || f.BaseName == field)?.Qualifier : null;
+            var dataset = field != null ? scope.Fields.Where(f => f.Name == field || f.BaseName == field).Select(f => f.Dataset ?? f.Qualifier).FirstOrDefault() : null;
             var predicate = selection.ToPredicate(field, dataset);
             if (predicate == null) return new Compiled(DataType.Bool, _ => e.EmptyMatches, true);
             return CompilePredicate(predicate, scope, path + "/selection:" + selection.Name);

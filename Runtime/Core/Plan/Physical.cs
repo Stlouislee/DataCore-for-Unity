@@ -117,6 +117,9 @@ namespace AroAro.DataCore.Plan
         public Dictionary<string, long> VersionsRead { get; } = new Dictionary<string, long>(StringComparer.Ordinal);
 
         public Dictionary<string, long> ParametersRead { get; } = new Dictionary<string, long>(StringComparer.Ordinal);
+
+        /// <summary>Global stamp of every input read, keyed <c>dataset:…</c>, <c>parameter:…</c>, <c>selection:…</c>, <c>view:…</c>, <c>identity</c>.</summary>
+        public Dictionary<string, long> Stamps { get; } = new Dictionary<string, long>(StringComparer.Ordinal);
         public Dictionary<string, long> SelectionsRead { get; } = new Dictionary<string, long>(StringComparer.Ordinal);
 
         public (object Value, DataType Type) Parameter(string name, string path, bool list = false)
@@ -126,13 +129,18 @@ namespace AroAro.DataCore.Plan
                 // Not supplied with the call: use the context's reactive parameter of that name (SPEC §8).
                 if (Context.Parameters.TryGet(name, out var dp))
                 {
+                    var (v, t, stamp) = dp.Read();
                     ParametersRead[name] = dp.Version;
-                    return (dp.Value, dp.Type);
+                    Stamps["parameter:" + name] = stamp;
+                    return (v, t);
                 }
                 if (list && Context.Selections.TryGet(name, out var sel))
                 {
+                    if (sel.Kind != Reactive.SelectionKind.Point && sel.Kind != Reactive.SelectionKind.Graph && sel.Kind != Reactive.SelectionKind.Empty)
+                        throw new QueryValidationException($"Selection '{name}' is a {sel.Kind} selection; only id (point or graph) selections can be used as a list of ids.", path);
                     SelectionsRead[name] = sel.Version;
-                    return (sel.Ids, null);
+                    Stamps["selection:" + name] = sel.Stamp;
+                    return (sel.Kind == Reactive.SelectionKind.Graph ? sel.NodeIds : sel.Ids, null);
                 }
                 // Validation without values (named queries, explain): the type is unknown until run time.
                 if (ValidateOnly) return (null, DataType.Null);
@@ -219,6 +227,12 @@ namespace AroAro.DataCore.Plan
         bool IsRemote { get; }
 
         IEnumerable<object[]> Scan(CancellationToken ct);
+    }
+
+    /// <summary>A source whose content has a global stamp (views): scans capture rows and stamp together.</summary>
+    internal interface IStampedSource : IQuerySource
+    {
+        (QueryResult Result, long Stamp) Capture();
     }
 
     /// <summary>A source that can evaluate some filters and limits itself (SPEC §7.2 算子下推).</summary>

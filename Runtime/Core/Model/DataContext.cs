@@ -346,6 +346,7 @@ namespace AroAro.DataCore.Model
                     }
                     if (newSchema != null) schemaChanged.Add(s.Dataset);
                     s.Dataset.Version = s.BaseVersion + 1;
+                    s.Dataset.Stamp = DataStamp.Next();
                     var op = s.Operations.Count == 1 ? s.Operations.First() : ChangeOperation.Mixed;
                     changeSets.Add(new DataChangeSet(s.Dataset.Id, s.Dataset.Name, s.BaseVersion, s.Dataset.Version, op, changes,
                         s.EventTime ?? now, now, s.Source, newSchema, tx.Id));

@@ -53,6 +53,7 @@ namespace AroAro.DataCore.Plan
             if (!(ds is DataGraph g)) throw new QueryValidationException($"'{name}' is not a graph.", path);
             env.DatasetsRead.Add(name);
             env.VersionsRead[name] = g.Version;
+            env.Stamps["dataset:" + name] = g.Stamp;
             return g;
         }
 

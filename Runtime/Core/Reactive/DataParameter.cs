@@ -46,6 +46,14 @@ namespace AroAro.DataCore.Reactive
         /// <summary>Increases by one on every change.</summary>
         public long Version { get { lock (_sync) return _version; } }
 
+        private long _stamp = DataStamp.Next();
+
+        /// <summary>Global stamp of the current value (never reused, see <see cref="DataStamp"/>).</summary>
+        public long Stamp { get { lock (_sync) return _stamp; } }
+
+        /// <summary>Value, type and stamp read together.</summary>
+        internal (object Value, DataType Type, long Stamp) Read() { lock (_sync) return (_value, Type, _stamp); }
+
         public object Value
         {
             get { lock (_sync) return _value; }
@@ -73,6 +81,7 @@ namespace AroAro.DataCore.Reactive
                 var old = _value;
                 _value = normalized;
                 _version++;
+                _stamp = DataStamp.Next();
                 change = new ParameterChange(old, normalized, _version, source, DateTimeOffset.UtcNow);
                 _history.Add(change);
                 if (_history.Count > 64) _history.RemoveAt(0);
@@ -88,14 +97,17 @@ namespace AroAro.DataCore.Reactive
         }
 
         /// <summary>Restricts the values the parameter accepts (SPEC §7.2 参数验证).</summary>
+        /// <remarks>Atomic: if the current value violates the new constraints, nothing changes.</remarks>
         public DataParameter Constrain(IEnumerable<object> allowed = null, object minimum = null, object maximum = null, bool nullable = true)
         {
             if ((minimum != null || maximum != null) && !Type.IsOrderable) throw new ArgumentException($"{Type} values have no order.");
-            AllowedValues = allowed?.Select(v => DataValues.Normalize(v, Type, Context.Types)).ToArray() ?? Array.Empty<object>();
-            Minimum = minimum == null ? null : DataValues.Normalize(minimum, Type, Context.Types);
-            Maximum = maximum == null ? null : DataValues.Normalize(maximum, Type, Context.Types);
-            Nullable = nullable;
-            Validate(Value);
+            var newAllowed = allowed?.Select(v => DataValues.Normalize(v, Type, Context.Types)).ToArray() ?? Array.Empty<object>();
+            var newMin = minimum == null ? null : DataValues.Normalize(minimum, Type, Context.Types);
+            var newMax = maximum == null ? null : DataValues.Normalize(maximum, Type, Context.Types);
+            var old = (AllowedValues, Minimum, Maximum, Nullable);
+            (AllowedValues, Minimum, Maximum, Nullable) = (newAllowed, newMin, newMax, nullable);
+            try { Validate(Value); }
+            catch { (AllowedValues, Minimum, Maximum, Nullable) = old; throw; }
             return this;
         }
 
@@ -163,6 +175,7 @@ namespace AroAro.DataCore.Reactive
         public DataParameter Create(string name, object initial, DataType type = null, string description = null)
         {
             if (string.IsNullOrEmpty(name)) throw new ArgumentException("A parameter needs a name.", nameof(name));
+            if (_context.Selections.TryGet(name, out _)) throw new InvalidOperationException($"'{name}' is already a selection; parameters and selections share one namespace in queries.");
             type ??= initial != null ? LiteralExpr.InferType(initial) : throw new ArgumentException("Give a type for a parameter that starts empty.", nameof(type));
             var p = new DataParameter(_context, name, type, initial, description);
             p.Changed += (x, _) => AnyChanged?.Invoke(x);
@@ -173,6 +186,7 @@ namespace AroAro.DataCore.Reactive
             }
             _context.Catalog.Register(new CatalogEntry(ResourceKinds.Parameter, "parameter:" + name, name, p, description,
                 metadata: new Dictionary<string, string> { ["type"] = type.ToString() }));
+            AnyChanged?.Invoke(p); // a view that referenced a removed parameter of this name must recompute
             return p;
         }
 
@@ -184,9 +198,14 @@ namespace AroAro.DataCore.Reactive
 
         public bool Remove(string name)
         {
-            lock (_items) if (!_items.Remove(name)) return false;
+            DataParameter p;
+            lock (_items) { if (!_items.TryGetValue(name, out p)) return false; _items.Remove(name); }
             _context.Catalog.Unregister(ResourceKinds.Parameter, "parameter:" + name);
+            Removed?.Invoke(name);
             return true;
         }
+
+        /// <summary>Raised after a parameter is removed (dependent views are invalidated).</summary>
+        public event Action<string> Removed;
     }
 }
