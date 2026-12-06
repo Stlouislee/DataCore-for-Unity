@@ -12,8 +12,7 @@
   "allowUnsafeCode": false,
   "overrideReferences": true,
   "precompiledReferences": [
-    "LiteDB.dll",
-    "NumSharp.Core.dll"
+    "LiteDB.dll"
   ],
   "autoReferenced": true,
   "defineConstraints": [],

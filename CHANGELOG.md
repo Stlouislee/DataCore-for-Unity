@@ -1,3 +1,117 @@
+## 0.6.0 (Query pushdown — filtering and grouping near the data)
+
+Queries used to materialise every row before looking at any of them, and the indexes
+`CreateIndex` created had never been used by anything. Filters and simple groupings now run
+inside LiteDB when — and only when — the engine can be shown to give the same answer as the
+in-memory reference.
+
+### New Features
+- **`LiteDbPredicateCompiler`** compiles a `Predicate` tree into a LiteDB `BsonExpression`, or
+  declines. It targets `PredicateEvaluator`/`ValueComparison` semantics exactly: string tests go
+  through an anchored, escaped `IS_MATCH` so they stay **ordinal and case-sensitive** even though
+  the database collation is neither; missing values are excluded explicitly, because a BSON null
+  sorts below every number and NaN below that; and numeric operands are bound as doubles so no
+  comparison routes through `decimal` (which rounds to 15 digits and throws on NaN).
+- **`LiteDbTabularQuery` runs its filters in the engine** when every filter on it has an
+  equivalent predicate form and the compiler accepts the whole tree — otherwise it behaves
+  exactly as before. `Count()` and `Any()` no longer scan and materialise the collection, and
+  `Skip`/`Limit` are applied by the engine (ordered by row index, so an unordered page still
+  means the same rows) when no explicit ordering has to happen first.
+- **`LiteDbTabularDataset` implements `IAggregatePushdown`.** A single plain grouping key — or
+  none — with `Count`, `Min` and `Max` measures compiles to LiteDB SQL. Everything else declines
+  and falls back to `InMemoryAggregateQuery`: multiple keys (LiteDB accepts one group
+  expression), date truncation and binning (date parts evaluate in local time, and there is no
+  `FLOOR`), `Sum`/`Average`/`StdDev` (fold order and Welford), `Median` and `CountDistinct` (no
+  SQL form). `HAVING`, ordering and the limit are applied to the returned groups with the
+  reference's own rules.
+- **Column facts are verified, not assumed.** Before compiling an ordering or text comparison the
+  backend asks storage whether the column holds only doubles, or only strings — never the declared
+  column type, which nothing enforces. Verdicts are cached and dropped on any write.
+- **A pushed-down grouping is checked before it is returned.** Under the default collation LiteDB
+  can group two ordinally different keys together, or split one key across two groups; both are
+  detected from the result and discard the pushdown rather than draw a chart with the wrong bars.
+
+### Notes
+- Group order is only defined when the query asks for one. Without `OrderBy`, the pushed-down path
+  returns groups in key order and the in-memory path in first-seen order.
+- `WhereStartsWith` compares ordinally now, matching its documented contract and every other
+  string test in the package; it used to use the current culture.
+
+## 0.5.0 (Correctness — silent wrong answers)
+
+Every item below previously produced a **wrong answer with no exception and no log**.
+Several of them change observable behaviour; the ⚠️ entries are the ones most likely to
+surprise existing users.
+
+### Bug Fixes
+- **`LiteDbTabularDataset.AddRow` / `AddRows` / `UpdateRow` never registered columns.** `_metadata.Columns`
+  stayed empty, so `ColumnNames` was empty and `Query().ToDictionaries()` returned rows with **zero keys**.
+  Row keys are now registered as columns with the type inferred from the value (a key first seen as `null`
+  registers as `Unknown` and is upgraded when a typed value arrives).
+- **`LambdaFilteredQuery` silently dropped its predicate.** `OrderBy` / `Skip` / `Limit` / `Page` / `Select`
+  returned `_inner`, discarding the wrapper and therefore the lambda filter — the class's own XML-doc example
+  was exactly the broken path. The wrapper now owns ordering/paging/projection and applies them *after*
+  the lambda filter. Stacking `.Where(lambda)` calls no longer nests wrappers.
+- **`Where(col, QueryOp.EndsWith, v)` returned ALL rows in-memory.** The `switch` had no `EndsWith` case and
+  fell through to `_ => this` (i.e. "add no filter"). Every `QueryOp` member is now either implemented or
+  throws `NotSupportedException` — in `TabularData.Where`, `InMemoryTabularQuery.Where`, `BsonValueComparer`
+  and the in-memory graph query.
+- **NaN poisoning.** A single blank CSV cell turned a column's `Sum`/`Mean`/`Min`/`Max`/`Std` into `NaN`, and
+  defeated `MinMaxNormalize`'s `<`/`>` min–max scan so that `colMin` stayed at `double.MaxValue` and the
+  else-branch mapped the **entire column** to `rangeMin` — silently flattening a measure to a constant.
+- **`TabularData.GetNumericColumnRaw` aliasing.** The in-memory backend returned its internal array while the
+  LiteDB backend returned a fresh one, so `MinMaxNormalizeAlgorithm` and `DataFrameConverter` handed live
+  internal storage to a *new* dataset. Both backends now return a caller-owned snapshot.
+- **In-memory graph `QueryOp.Eq`** used boxed `Equals`, so a queried `int 30` never matched a stored `double 30.0`.
+
+### Behaviour changes (⚠️ breaking)
+- ⚠️ **`Page()` is now 1-based in both backends.** It was `skip = n * size` in `TabularData` and
+  `skip = (n - 1) * size` in `LiteDbTabularQuery` — the same call returned a different page depending on the
+  backend. 1-based won (it matches the LiteDB backend, the editor windows and the existing tests).
+  `pageNumber < 1` or `pageSize < 1` now throws `ArgumentOutOfRangeException` instead of silently paging wrong.
+- ⚠️ **Equality is exact and cross-type.** LiteDB used a `< 0.0001` tolerance, so `WhereEquals("id", 1000)`
+  matched a stored `1000.00005`; the in-memory backend used `Equals(boxedInt, boxedDouble)`, so
+  `WhereEquals("age", 30)` **never** matched a stored `30.0`. Both now coerce to `double` and compare exactly
+  (`WhereIn` too). Tolerant matching is opt-in via the new `WhereApproxEquals(column, value, epsilon)`
+  extension. Two `NaN`s compare equal (NaN is the missing marker). `DateTime` equality no longer falls through
+  to a string comparison, and the last-resort string fallback is now culture-invariant.
+- ⚠️ **Single missing-value policy (`MissingValue`).** Missing numeric cells are `double.NaN` everywhere
+  (`TabularData.ImportFromCsv` used to write `0`, which silently biased averages); missing string cells are
+  `null`. **Every** aggregate — dataset-level and query-level, both backends — now skips non-finite values
+  instead of propagating them, returning `0` when a column has no finite value. `AddRow` no longer coerces a
+  missing numeric cell to `0.0` or a missing string cell to `""`.
+- ⚠️ **`ToRowIndices` semantics unified.** It returns **dataset row indices**, aligned item-for-item with
+  `ToDictionaries()`, and applies the same ordering and paging. `LambdaFilteredQuery` used to return the
+  position within the filtered list (0, 1, 2 …) — feeding that to `GetRow` read unrelated rows — and
+  `InMemoryTabularQuery` used to ignore `OrderBy`/`Skip`/`Limit` here while honouring them in `ToDictionaries`.
+- ⚠️ **`TabularData.GetNumericColumnRaw` now allocates.** It returns a copy. Hot paths that need the old
+  zero-copy behaviour can use the new, explicitly-named `TabularData.GetNumericColumnBuffer` — documented as
+  aliasing the dataset's live storage.
+- ⚠️ **`TabularData.AddRow`/`UpdateRow` register unseen keys as new columns** (back-filled with missing values)
+  instead of silently discarding them. Column-type inference no longer treats `DateTime` as numeric.
+- **`ITabularDataset` gained `int CountMissing(string column)`** — the observable counterpart of "aggregates
+  skip missing values". Breaking only for code that *implements* `ITabularDataset` outside the package.
+- **`QueryOp` gained `IsNull = 10` and `IsNotNull = 11`**, so `WhereIsNull`/`WhereIsNotNull` are finally
+  reachable through the `QueryOp` overload. Both match a stored `null` *and* a non-finite number.
+
+### New Features
+- **Opt-in main-thread event delivery.** Every `DataCoreEventManager.Subscribe*` now takes
+  `onMainThread: bool = false`. Events are raised on whatever thread mutated the data — including the
+  thread-pool thread inside `AddRowsAsync`/`ImportFromCsvAsync` — and calling a Unity API from there crashes
+  outright on Android/IL2CPP (Meta Quest). Passing `true` marshals the callback through the new
+  `DataCoreMainThread`. `Unsubscribe*` needs no extra argument.
+- **`DataCoreMainThread`** — a dependency-free dispatcher built only on `SynchronizationContext`. It captures
+  the main thread via `[RuntimeInitializeOnLoadMethod]` when Unity is present. **With no player loop
+  (edit mode, unit tests, headless) nothing is captured and callbacks run synchronously in place**, so
+  `onMainThread: true` never drops or defers an event in those hosts. Manual hosts can call
+  `Capture()` / `Pump()` / `Reset()`.
+- **`MissingValue`** — the documented package-wide null policy plus NaN-skipping aggregate helpers that report
+  the excluded count.
+- **`ValueComparison`** — the shared, backend-independent equality/ordering rules.
+- **`WhereEndsWith` and `WhereApproxEquals` extension methods** on `ITabularQuery`.
+- **`MinMaxNormalize` metrics** gained `missingValues` (total) and a per-column `missingValues` detail;
+  missing cells pass through to the output as `NaN` instead of being scaled.
+
 ## 0.4.1 (Phase 3 — Cleanup & Bug Fixes)
 
 ### Bug Fixes

@@ -813,6 +813,16 @@ namespace AroAro.DataCore.LiteDb
         public string Name { get; set; }
         public string Type { get; set; }
         public int Index { get; set; }
+
+        /// <summary>
+        /// What a user said this column means, or null to let detection decide.
+        /// </summary>
+        /// <remarks>
+        /// Stored as the enum's name rather than its number, so the document stays readable and a
+        /// reordered enum cannot silently change what a column means. Additive: an older document
+        /// with no such field deserialises to null, which is exactly "no override".
+        /// </remarks>
+        public string Semantic { get; set; }
     }
 
     internal class TabularRow

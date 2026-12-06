@@ -18,7 +18,7 @@ namespace AroAro.DataCore.SampleDatasets
         {
             if (_cachedData != null) return _cachedData;
 
-            var csvFile = Resources.Load<TextAsset>("AroAro/DataCore/california_housing_test");
+            var csvFile = Resources.Load<TextAsset>("AroAro/DataCore/AutoLoad/california_housing_test");
             if (csvFile != null)
             {
                 _cachedData = ParseCsv(csvFile.text);

@@ -109,5 +109,45 @@ namespace AroAro.DataCore.Examples
                 // scope.Dispose() 时自动取消以上所有订阅，不会影响其他模块的事件监听
             }
         }
+
+        /// <summary>
+        /// 主线程投递示例 —— 回调里要调用 Unity API 时必须这样订阅。
+        /// </summary>
+        /// <remarks>
+        /// 异步写入（<c>AddRowsAsync</c> / <c>ImportFromCsvAsync</c> …）会在线程池线程上触发事件。
+        /// 在后台线程调用 Unity API 在 Android / IL2CPP（Meta Quest）上是 <b>直接崩溃</b>，
+        /// 既不抛异常也不打日志。传 <c>onMainThread: true</c> 即可让 DataCore 负责搬运。
+        /// </remarks>
+        public static async System.Threading.Tasks.Task RunMainThreadExampleAsync()
+        {
+            Debug.Log("=== 主线程事件投递示例 ===");
+
+            DataCoreEventManager.SubscribeDatasetModified(OnModifiedTouchesUnityApi, onMainThread: true);
+            try
+            {
+                using var store = new DataCoreStore();
+                var dataset = store.CreateTabular("MainThreadTest");
+
+                // 这次写入发生在后台线程上，但下面的回调会在主线程上执行
+                await dataset.AddRowsAsync(new IDictionary<string, object>[]
+                {
+                    new Dictionary<string, object> { ["id"] = 1, ["name"] = "a" },
+                    new Dictionary<string, object> { ["id"] = 2, ["name"] = "b" },
+                });
+            }
+            finally
+            {
+                // 取消订阅时无需重复传 onMainThread —— 管理器记得当初注册的包装器
+                DataCoreEventManager.UnsubscribeDatasetModified(OnModifiedTouchesUnityApi);
+            }
+        }
+
+        private static void OnModifiedTouchesUnityApi(object sender, DatasetModifiedEventArgs e)
+        {
+            // 安全：本回调保证运行在 Unity 主线程上（存在 player loop 时）
+            var go = new GameObject($"Row-{e.Operation}");
+            UnityEngine.Object.Destroy(go);
+            Debug.Log($"[事件/主线程] {e.DatasetName} - {e.Operation}");
+        }
     }
 }

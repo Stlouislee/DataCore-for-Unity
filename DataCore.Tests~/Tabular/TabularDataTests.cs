@@ -59,7 +59,7 @@ namespace DataCore.Tests.Tabular
         }
 
         [Fact]
-        public void AddRow_MissingColumn_DefaultsToZero()
+        public void AddRow_MissingNumericColumn_IsMissingNotZero()
         {
             var t = new TabularData("test");
             t.AddRow(new Dictionary<string, object> { ["x"] = 1.0, ["y"] = 2.0 });
@@ -67,18 +67,35 @@ namespace DataCore.Tests.Tabular
 
             var row = t.GetRow(1);
             Assert.Equal(3.0, row["x"]);
-            Assert.Equal(0.0, row["y"]);
+            // A missing cell must NOT masquerade as 0 — that silently biases Sum/Average.
+            Assert.True(double.IsNaN((double)row["y"]));
+            Assert.Equal(1, t.CountMissing("y"));
+            Assert.Equal(2.0, t.Sum("y"));    // the missing cell is skipped, not summed as 0
+            Assert.Equal(2.0, t.Average("y")); // …and not counted in the denominator either
         }
 
         [Fact]
-        public void AddRow_StringColumn_DefaultsToEmpty()
+        public void AddRow_MissingStringColumn_IsNull()
         {
             var t = new TabularData("test");
             t.AddRow(new Dictionary<string, object> { ["name"] = "alice" });
             t.AddRow(new Dictionary<string, object> { }); // name missing
 
             var row = t.GetRow(1);
-            Assert.Equal("", row["name"]);
+            Assert.Null(row["name"]);
+            Assert.Equal(1, t.CountMissing("name"));
+        }
+
+        [Fact]
+        public void AddRow_NewKey_RegistersColumnAndBackfillsMissing()
+        {
+            var t = new TabularData("test");
+            t.AddRow(new Dictionary<string, object> { ["x"] = 1.0 });
+            t.AddRow(new Dictionary<string, object> { ["x"] = 2.0, ["y"] = 5.0 });
+
+            Assert.Contains("y", t.ColumnNames);
+            Assert.True(double.IsNaN((double)t.GetRow(0)["y"]));
+            Assert.Equal(5.0, t.GetRow(1)["y"]);
         }
 
         #endregion
@@ -293,10 +310,10 @@ namespace DataCore.Tests.Tabular
 
         #endregion
 
-        #region GetNumericColumn
+        #region GetNumericColumnRaw
 
         [Fact]
-        public void GetNumericColumn_ReturnsNDArray()
+        public void GetNumericColumnRaw_ReturnsValues()
         {
             var t = new TabularData("test");
             t.AddRow(new Dictionary<string, object> { ["x"] = 1.0 });
@@ -308,7 +325,7 @@ namespace DataCore.Tests.Tabular
         }
 
         [Fact]
-        public void GetNumericColumn_AfterUpdate_ReflectsChanges()
+        public void GetNumericColumnRaw_AfterUpdate_ReflectsChanges()
         {
             var t = new TabularData("test");
             t.AddRow(new Dictionary<string, object> { ["x"] = 1.0 });
@@ -319,7 +336,7 @@ namespace DataCore.Tests.Tabular
         }
 
         [Fact]
-        public void GetNumericColumn_AfterDelete_ReflectsShift()
+        public void GetNumericColumnRaw_AfterDelete_ReflectsShift()
         {
             var t = new TabularData("test");
             t.AddRow(new Dictionary<string, object> { ["x"] = 10.0 });
@@ -332,48 +349,48 @@ namespace DataCore.Tests.Tabular
 
         #endregion
 
-        #region Issue #45 — GetNumericColumn returns defensive copy
+        #region GetNumericColumnRaw — snapshot contract
+
+        // ITabularDataset.GetNumericColumnRaw hands back an array the CALLER owns, in both
+        // backends. It used to return TabularData's backing array while the LiteDB backend
+        // returned a fresh one, so the same code wrote through to the source dataset on one
+        // backend and not the other. Zero-copy access now has its own, obviously-dangerous
+        // name: GetNumericColumnBuffer.
 
         [Fact]
-        public void GetNumericColumn_ReturnsDefensiveCopy_ModifyingResultDoesNotAffectInternal()
+        public void GetNumericColumnRaw_ReturnsSnapshot_MutationIsNotVisibleToDataset()
         {
             var t = new TabularData("test");
             t.AddNumericColumn("x", new double[] { 1.0, 2.0, 3.0 });
 
-            // Get the numeric column (NDArray, defensive copy)
-            var col = t.GetNumericColumn("x");
-
-            // Modify the returned NDArray
+            var col = t.GetNumericColumnRaw("x");
             col[0] = 999.0;
-            col[1] = 888.0;
-            col[2] = 777.0;
 
-            // Verify internal data is unaffected
-            var original = t.GetNumericColumn("x");
-            Assert.Equal(1.0, original.GetDouble(0));
-            Assert.Equal(2.0, original.GetDouble(1));
-            Assert.Equal(3.0, original.GetDouble(2));
-
-            // Also verify via GetRow
+            Assert.Equal(1.0, t.GetNumericColumnRaw("x")[0]);
             Assert.Equal(1.0, t.GetRow(0)["x"]);
-            Assert.Equal(2.0, t.GetRow(1)["x"]);
-            Assert.Equal(3.0, t.GetRow(2)["x"]);
         }
 
         [Fact]
-        public void GetNumericColumn_MultipleCallsReturnIndependentCopies()
+        public void GetNumericColumnRaw_MultipleCallsReturnDistinctInstances()
         {
             var t = new TabularData("test");
             t.AddNumericColumn("x", new double[] { 10.0, 20.0 });
 
-            var col1 = t.GetNumericColumn("x");
-            var col2 = t.GetNumericColumn("x");
+            Assert.NotSame(t.GetNumericColumnRaw("x"), t.GetNumericColumnRaw("x"));
+            Assert.Equal(t.GetNumericColumnRaw("x"), t.GetNumericColumnRaw("x"));
+        }
 
-            // Modify col1
-            col1[0] = 999.0;
+        [Fact]
+        public void GetNumericColumnBuffer_IsZeroCopy_AndDocumentedAsSuch()
+        {
+            var t = new TabularData("test");
+            t.AddNumericColumn("x", new double[] { 1.0, 2.0, 3.0 });
 
-            // col2 should be unaffected
-            Assert.Equal(10.0, col2.GetDouble(0));
+            var buffer = t.GetNumericColumnBuffer("x");
+            Assert.Same(buffer, t.GetNumericColumnBuffer("x"));
+
+            buffer[0] = 999.0;
+            Assert.Equal(999.0, t.GetRow(0)["x"]);
         }
 
         #endregion

@@ -538,21 +538,27 @@ namespace AroAro.DataCore.Graph
 
             private static bool CompareValues(object left, QueryOp op, object right)
             {
+                // Missing-value operators must be answered before the null guard below.
+                if (op == QueryOp.IsNull) return MissingValue.IsMissing(left);
+                if (op == QueryOp.IsNotNull) return !MissingValue.IsMissing(left);
+
                 if (left == null || right == null)
                     return false;
 
                 return op switch
                 {
-                    QueryOp.Eq => Equals(left, right),
-                    QueryOp.Ne => !Equals(left, right),
+                    // Shared comparison rules — a stored double 30.0 now matches the queried int 30,
+                    // which boxed Equals() never did.
+                    QueryOp.Eq => ValueComparison.AreEqual(left, right),
+                    QueryOp.Ne => !ValueComparison.AreEqual(left, right),
                     QueryOp.Gt => CompareNumeric(left, right) > 0,
                     QueryOp.Ge => CompareNumeric(left, right) >= 0,
                     QueryOp.Lt => CompareNumeric(left, right) < 0,
                     QueryOp.Le => CompareNumeric(left, right) <= 0,
                     QueryOp.Contains => left.ToString().Contains(right.ToString()),
-                    QueryOp.StartsWith => left.ToString().StartsWith(right.ToString()),
-                    QueryOp.EndsWith => left.ToString().EndsWith(right.ToString()),
-                    _ => false
+                    QueryOp.StartsWith => left.ToString().StartsWith(right.ToString(), StringComparison.Ordinal),
+                    QueryOp.EndsWith => left.ToString().EndsWith(right.ToString(), StringComparison.Ordinal),
+                    _ => throw new NotSupportedException($"QueryOp.{op} is not supported by the in-memory graph query.")
                 };
             }
 

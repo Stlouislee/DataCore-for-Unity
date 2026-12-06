@@ -8,7 +8,6 @@
   "overrideReferences": true,
   "precompiledReferences": [
     "Microsoft.Data.Analysis.dll",
-    "NumSharp.Core.dll",
     "LiteDB.dll",
     "System.Collections.Immutable.dll"
   ],
