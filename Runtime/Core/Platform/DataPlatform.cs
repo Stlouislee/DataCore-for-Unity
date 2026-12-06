@@ -87,6 +87,18 @@ namespace AroAro.DataCore.Platform
         bool IsRemote { get; }
     }
 
+    /// <summary>
+    /// A compute provider that runs operators itself (another process, a remote service). Jobs whose
+    /// backend is such a provider are sent to it; isolated ones are where untrusted operators must run (SPEC §19).
+    /// </summary>
+    public interface IOperatorExecutor : IComputeProvider
+    {
+        /// <summary>True when the operator cannot reach this process's memory (out of process or remote).</summary>
+        bool IsIsolated { get; }
+        System.Threading.Tasks.Task<AroAro.DataCore.Compute.OperatorResult> ExecuteAsync(string operatorName, IReadOnlyDictionary<string, AroAro.DataCore.Compute.OperatorValue> inputs,
+            IReadOnlyDictionary<string, object> parameters, CancellationToken ct);
+    }
+
     /// <summary>Stores connection secrets (SPEC §17.1 Credentials, §19).</summary>
     public interface ICredentialStore
     {

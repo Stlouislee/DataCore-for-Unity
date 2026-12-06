@@ -170,6 +170,7 @@ namespace AroAro.DataCore.Agent
             catch (ArgumentException ex) { throw new AgentToolException("invalid_arguments", ex.Message, ex); }
             catch (ResourceNotFoundException ex) { throw new AgentToolException("not_found", ex.Message, ex); }
             catch (QueryValidationException ex) { throw new AgentToolException("invalid_query", ex.Message, ex); }
+            catch (Security.AccessDeniedException ex) { throw new AgentToolException("access_denied", ex.Message, ex); }
             catch (DataCoreException ex) { throw new AgentToolException(ex.Code ?? "error", ex.Message, ex); }
             catch (InvalidOperationException ex) { throw new AgentToolException("invalid_operation", ex.Message, ex); }
         }
@@ -338,6 +339,7 @@ namespace AroAro.DataCore.Agent
                 Schemas.Obj(("plan", Schemas.Any()), ("sql", Schemas.Str()), ("parameters", Schemas.Any()), ("format", Schemas.Str("csv | json"))), a =>
                 {
                     var r = RunQuery(a);
+                    foreach (var ds in r.DatasetVersions.Keys) _ctx.Security.Demand(Security.DataAction.Export, "dataset", ds, audit: true);   // controlled export (SPEC §19)
                     string format = a.GetString("format", "csv");
                     return JsonNode.Object().Set("format", format).Set("rows", (long)r.Count).Set("content", format == "json" ? r.ToJson().ToJson() : Csv(r));
                 });

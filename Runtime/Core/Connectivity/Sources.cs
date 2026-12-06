@@ -200,6 +200,7 @@ namespace AroAro.DataCore.Connectivity
         public Task<WriteResult> WriteAsync(Schema schema, IReadOnlyList<object[]> rows, ChangeOperation operation = ChangeOperation.Append, CancellationToken ct = default)
         {
             if (!Options.AllowWrite) throw new CapabilityNotSupportedException("source-write:" + Name, "external sources are read-only unless AllowWrite is set.");
+            Context.Security.Demand(Security.DataAction.WriteBack, "source", Name, audit: true);
             if (!Descriptor.Can(ConnectorCapabilities.Write)) throw new CapabilityNotSupportedException("connector-write:" + Descriptor.Name, "this connector cannot write.");
             if (Context.CurrentTransaction != null)
                 throw new InvalidOperationException($"Writes to the external source '{Name}' cannot join a DataCore transaction; its consistency boundary is {Descriptor.Consistency}.");

@@ -351,7 +351,18 @@ namespace AroAro.DataCore.Plan
             var exprs = new ExprCompiler(env);
             if (_context.Datasets.TryGet(s.Dataset, out var dataset))
             {
-                var (fields, records, detail) = DatasetRecords(dataset, s, env, predicate, out var residual);
+                _context.Security.Demand(Security.DataAction.Read, "dataset", dataset.Name);
+                var schemaNow = dataset is DataTable st ? st.Schema : ((DataGraph)dataset).NodeSchema;
+                var masked = _context.Security.MaskedFields(dataset.Name, dataset is DataGraph dg && s.Collection == DataGraph.EdgesCollection ? dg.EdgeSchema : schemaNow);
+                // Masked (sensitive) fields: no pushdown — filters run on masked values, so they cannot probe the hidden data.
+                var (fields, records, detail) = DatasetRecords(dataset, s, env, masked.Count > 0 ? null : predicate, out var residual);
+                if (masked.Count > 0)
+                {
+                    residual = predicate;
+                    var inner = records;
+                    records = () => inner().Select(r => Security.Masking.Mask(r, masked));
+                    detail += $" (masked: {string.Join(", ", masked)})";
+                }
                 PhysicalNode node = new DatasetScan(fields, records, detail);
                 if (residual != null) node = new FilterOp(node, exprs.CompilePredicate(residual, new Scope(fields), path), Describe(residual));
                 if (limit.HasValue) node = new LimitOp(node, limit, 0);
@@ -696,6 +707,9 @@ namespace AroAro.DataCore.Plan
         {
             if (!_context.Operators.TryGet(n.Name, out var op)) throw new QueryValidationException($"Unknown operator '{n.Name}'.", path);
             var d = op.Descriptor;
+            _context.Security.Demand(Security.DataAction.Execute, "operator", d.Name);
+            if (_context.Security.RequireIsolationForUntrusted && !_context.Security.IsTrusted(d.Name, _context.Operators.IsBuiltIn(d.Name)))
+                throw new CapabilityNotSupportedException("isolated-execution", $"operator '{d.Name}' is not trusted and cannot run inside a query; run it as a job on an isolated executor.");
             var parameters = Compute.OperatorRegistry.BindParameters(d, n.ParametersJson.Members.ToDictionary(m => m.Key, m => (object)ParamValue(m.Value)));
             string port = n.Output ?? d.Outputs.FirstOrDefault(o => o.Kind == Compute.PortKind.Table)?.Name
                 ?? throw new QueryValidationException($"Operator '{n.Name}' has no table output.", path);

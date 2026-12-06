@@ -15,6 +15,9 @@ namespace AroAro.DataCore.Model
         public const string Measure = "measure";
         public const string Dimension = "dimension";
         public const string Geometry = "geometry";
+
+        /// <summary>Personal or confidential data: masked unless the caller may read it, never put in error messages (SPEC §19 敏感字段).</summary>
+        public const string Sensitive = "sensitive";
     }
 
     /// <summary>One field of a <see cref="Schema"/>. Immutable; use the <c>With…</c> methods.</summary>

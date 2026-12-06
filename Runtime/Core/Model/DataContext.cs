@@ -229,6 +229,14 @@ namespace AroAro.DataCore.Model
             get { ThrowIfDisposed(); if (_validation == null) lock (_lazy) _validation ??= new AroAro.DataCore.Quality.ValidationService(this); return _validation; }
         }
 
+        private AroAro.DataCore.Security.DataSecurity _security;
+
+        /// <summary>Principals, policies, sensitive-field masking and the audit log (SPEC §19).</summary>
+        public AroAro.DataCore.Security.DataSecurity Security
+        {
+            get { if (_security == null) lock (_lazy) _security ??= new AroAro.DataCore.Security.DataSecurity(this); return _security; }
+        }
+
         private SampleDatasetCatalog _samples;
 
         /// <summary>Sample datasets, built-in and registered (SPEC §20 extension through the same registry).</summary>
@@ -316,6 +324,7 @@ namespace AroAro.DataCore.Model
         internal void Write(Dataset dataset, ChangeOperation operation, WriteOptions options, Action<WriteScope> stage)
         {
             dataset.ThrowIfDropped();
+            Security.Demand(AroAro.DataCore.Security.DataAction.Write, "dataset", dataset.Name, audit: true);
             var tx = CurrentTransaction;
             if (tx != null)
             {
@@ -711,6 +720,7 @@ namespace AroAro.DataCore.Model
             if (_context.CurrentTransaction != null)
                 throw new InvalidOperationException("Datasets cannot be created inside a transaction; create them first.");
             if (_context.TryGetDataset(name, out _)) throw new InvalidOperationException($"A dataset named '{name}' already exists.");
+            _context.Security.Demand(AroAro.DataCore.Security.DataAction.Create, "dataset", name, audit: true);
         }
 
         public Dataset this[string name] => TryGet(name, out var d) ? d : throw new ResourceNotFoundException("dataset", name);
@@ -737,6 +747,7 @@ namespace AroAro.DataCore.Model
         public bool Drop(string name)
         {
             _context.ThrowIfDisposed();
+            if (_context.TryGetDataset(name, out _)) _context.Security.Demand(AroAro.DataCore.Security.DataAction.Drop, "dataset", name, audit: true);
             if (_context.CurrentTransaction != null)
                 throw new InvalidOperationException("Datasets cannot be dropped inside a transaction.");
             return _context.Drop(name);

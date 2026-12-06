@@ -164,10 +164,12 @@ namespace AroAro.DataCore.Compute
             options ??= new ExecutionOptions();
             var op = _context.Operators[operatorName];
             var d = op.Descriptor;
+            _context.Security.Demand(AroAro.DataCore.Security.DataAction.Execute, "operator", d.Name, audit: true);
             if (d.HasSideEffects && !options.AllowSideEffects)
                 throw new CapabilityNotSupportedException("side-effects", $"operator '{d.Name}' has side effects; set AllowSideEffects to run it.");
             var bound = OperatorRegistry.BindParameters(d, parameters);
             string backend = SelectBackend(d, options);
+            var executor = Isolation(d, ref backend);
             PreCheckMemory(d, inputs ?? new Dictionary<string, OperatorInput>(), options); // before reading anything
             var sources = new List<AroAro.DataCore.Provenance.SourceVersion>();
             var inputKeys = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
@@ -195,7 +197,9 @@ namespace AroAro.DataCore.Compute
             }
             var progress = new Progress(job);
             var ctx = new OperatorContext(_context, values, bound, options, backend, progress);
-            job.Task = _context.Platform.Scheduler.Run(() => RunJob(op, ctx, job, cts.Token), CancellationToken.None);
+            job.Task = executor != null
+                ? RunIsolated(executor, op, values, bound, job, cts.Token)
+                : _context.Platform.Scheduler.Run(() => RunJob(op, ctx, job, cts.Token), CancellationToken.None);
             _context.Diagnostics.Record("job", $"started on {backend}", d.Name);
             return job;
         }
@@ -236,6 +240,44 @@ namespace AroAro.DataCore.Compute
                 _context.Diagnostics.Record("job", "failed: " + ex.Message, op.Descriptor.Name);
                 throw;
             }
+        }
+
+        /// <summary>
+        /// Untrusted operators (SPEC §19) run only on an isolated executor — another process or a remote
+        /// service — never in this process; the chosen backend's executor, if it has one, runs any job.
+        /// </summary>
+        internal AroAro.DataCore.Platform.IOperatorExecutor Isolation(OperatorDescriptor d, ref string backend)
+        {
+            string b = backend;
+            var executor = _context.Platform.Compute.OfType<AroAro.DataCore.Platform.IOperatorExecutor>().FirstOrDefault(c => c.Name == b);
+            var sec = _context.Security;
+            if (sec.RequireIsolationForUntrusted && !sec.IsTrusted(d.Name, _context.Operators.IsBuiltIn(d.Name)))
+            {
+                if (executor == null)
+                {
+                    executor = _context.Platform.Compute.OfType<AroAro.DataCore.Platform.IOperatorExecutor>().FirstOrDefault(c => c.IsIsolated)
+                        ?? throw new CapabilityNotSupportedException("isolated-execution", $"operator '{d.Name}' is not trusted to run in this process and no isolated executor is available.");
+                    backend = executor.Name;
+                }
+                else if (!executor.IsIsolated) throw new CapabilityNotSupportedException("isolated-execution", $"operator '{d.Name}' is not trusted and '{backend}' is not isolated.");
+            }
+            return executor;
+        }
+
+        private async Task<OperatorResult> RunIsolated(AroAro.DataCore.Platform.IOperatorExecutor executor, IDataOperator op, IReadOnlyDictionary<string, OperatorValue> values,
+            IReadOnlyDictionary<string, object> parameters, DataJob job, CancellationToken ct)
+        {
+            await Task.Yield();
+            job.Started();
+            try
+            {
+                var result = await executor.ExecuteAsync(op.Descriptor.Name, values, parameters, ct).ConfigureAwait(false);
+                job.Finished(result, null, false);
+                History(job, "succeeded");
+                return result;
+            }
+            catch (OperationCanceledException ex) { job.Finished(null, ex, true); History(job, "cancelled"); throw; }
+            catch (Exception ex) { job.Finished(null, ex, false); History(job, "failed"); throw; }
         }
 
         private void History(DataJob job, string status)

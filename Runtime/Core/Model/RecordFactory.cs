@@ -104,7 +104,9 @@ namespace AroAro.DataCore.Model
                 var v = record[f.Name];
                 if (v == null) continue;
                 if (view.TryFindUnique(f.Name, v, record.Key, out var owner))
-                    throw new ConstraintViolationException(view.DatasetName, f.Name, $"value '{DataValues.ToCanonicalString(v)}' is already used by record {owner}.");
+                    throw new ConstraintViolationException(view.DatasetName, f.Name, f.HasRole(FieldRoles.Sensitive)
+                        ? $"the value is already used by record {owner}."      // sensitive values never go into messages (SPEC §19)
+                        : $"value '{DataValues.ToCanonicalString(v)}' is already used by record {owner}.");
             }
         }
     }

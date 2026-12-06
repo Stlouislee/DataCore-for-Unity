@@ -245,6 +245,7 @@ namespace AroAro.DataCore.Workspaces
 
         private Workspace Add(string name, Workspace from, bool empty, IReadOnlyList<string> only)
         {
+            _root.Security.Demand(Security.DataAction.ManageWorkspace, "workspace", name, audit: true);
             if (string.IsNullOrEmpty(name)) throw new ArgumentException("A workspace needs a name.", nameof(name));
             lock (_items) if (_items.ContainsKey(name)) throw new InvalidOperationException($"A workspace named '{name}' already exists.");
             var baseCtx = from?.Context ?? _root;
@@ -332,6 +333,7 @@ namespace AroAro.DataCore.Workspaces
 
         public bool Remove(string name)
         {
+            if (TryGet(name, out _)) _root.Security.Demand(Security.DataAction.ManageWorkspace, "workspace", name, audit: true);
             Workspace w;
             lock (_items) { if (!_items.TryGetValue(name ?? "", out w)) return false; _items.Remove(name); }
             w.Dispose();
@@ -345,6 +347,7 @@ namespace AroAro.DataCore.Workspaces
 
         internal MergeResult Merge(Workspace source, MergeOptions options)
         {
+            _root.Security.Demand(Security.DataAction.ManageWorkspace, "workspace", source.Name, audit: true);
             // Optimistic: planned against captured versions; if either side is written meanwhile, plan again.
             for (int attempt = 0; ; attempt++)
             {
