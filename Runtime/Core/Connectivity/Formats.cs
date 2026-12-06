@@ -136,7 +136,7 @@ namespace AroAro.DataCore.Connectivity
                 {
                     string text = idx[i] >= 0 && idx[i] < r.Length ? r[idx[i]] : null;
                     try { values[i] = Value(text, schema.Fields[i].Type, o); }
-                    catch (Exception ex) when (ex is FormatException || ex is OverflowException)
+                    catch (Exception ex) when (ex is FormatException || ex is OverflowException || ex is DataTypeMismatchException)
                     {
                         throw new FormatException($"Row {line}, field '{schema.Fields[i].Name}': '{text}' is not {schema.Fields[i].Type}.", ex);
                     }

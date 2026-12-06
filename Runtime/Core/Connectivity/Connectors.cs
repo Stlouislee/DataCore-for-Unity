@@ -151,7 +151,7 @@ namespace AroAro.DataCore.Connectivity
             if (Options["cursor_field"] is string cf && result.Schema.Contains(cf))
             {
                 int i = result.Schema.IndexOf(cf);
-                cursor = result.Rows.Select(r => r[i]).Where(v => v != null).Select(DataValues.ToCanonicalString).DefaultIfEmpty(request.Since).Max(StringComparer.Ordinal);
+                cursor = result.Rows.Select(r => r[i]).Where(v => v != null).Select(DataValues.ToCanonicalString).DefaultIfEmpty(request.Since).OrderBy(x => x, StringComparer.Ordinal).LastOrDefault();
             }
             return new DataResult(result.Schema, result.Rows, request.PageToken != null ? token : null, cursor ?? request.Since);
         }
@@ -369,17 +369,17 @@ namespace AroAro.DataCore.Connectivity
                 var parts = (path ?? "/").Split('?')[0].Trim('/').Split('/').Select(Uri.UnescapeDataString).ToArray();
                 if (method == "GET" && parts.Length == 1 && parts[0] == "datasets")
                     return (200, JsonNode.Array(_context.Datasets.All.Select(d => JsonNode.Object().Set("name", d.Name).Set("kind", Dataset.KindName(d.Kind))
-                        .Set("rows", (long)(d is DataTable t ? t.Count : ((DataGraph)d).NodeCount)))).ToJson());
+                        .Set("rows", (long)(d is Model.DataTable t ? t.Count : ((DataGraph)d).NodeCount)))).ToJson());
                 if (method == "GET" && parts.Length == 3 && parts[0] == "datasets" && parts[2] == "schema")
-                    return (200, _context.Queries.Validate(Query.From(parts[1]).Plan).ToJson().ToJson());
+                    return (200, _context.Queries.Validate(Plan.Query.From(parts[1]).Plan).ToJson().ToJson());
                 if (method == "POST" && parts.Length == 3 && parts[0] == "datasets" && parts[2] == "read")
                 {
                     var a = string.IsNullOrWhiteSpace(body) ? JsonNode.Object() : JsonNode.Parse(body);
                     long offset = a.Has("page_token") ? long.Parse(a.GetString("page_token"), CultureInfo.InvariantCulture) : 0;
-                    var q = Query.From(parts[1]);
+                    var q = Plan.Query.From(parts[1]);
                     if (a.Has("filter")) q = q.Where(ScalarExpr.FromJson(a["filter"]));
                     long take = Math.Min(a.Has("limit") ? a.GetInt64("limit") - offset : long.MaxValue, PageSize);
-                    var r = _context.Queries.Execute(q.Limit(take + 1, offset).Plan);
+                    var r = _context.Queries.Execute(new LimitNode(q.Plan, take == long.MaxValue ? (long?)null : take + 1, offset));
                     var rows = r.Rows.Take((int)take).ToList();
                     var reply = Result(r.Schema, rows);
                     if (r.Count > take) reply.Set("next_page_token", (offset + take).ToString(CultureInfo.InvariantCulture));
@@ -456,7 +456,7 @@ namespace AroAro.DataCore.Connectivity
         private DbConnection Open()
         {
             var c = _factory();
-            if (c.State != ConnectionState.Open) c.Open();
+            if (c.State != System.Data.ConnectionState.Open) c.Open();
             return c;
         }
 

@@ -247,7 +247,7 @@ namespace AroAro.DataCore.Connectivity
 
             private IEnumerable<object[]> Pages(ScalarExpr filter, long? limit, CancellationToken ct, out Schema schema)
             {
-                var first = Async.Wait(_src.Connector.ReadAsync(new ReadRequest(_src.Ref) { Filter = filter, Limit = limit, PageToken = Paging ? "" .Length == 0 ? null : null : null }, ct));
+                var first = Async.Wait(_src.Connector.ReadAsync(new ReadRequest(_src.Ref) { Filter = filter, Limit = limit }, ct));
                 schema = first.Schema;
                 return Rest(first, filter, limit, ct);
             }

@@ -51,6 +51,11 @@ namespace AroAro.DataCore.Plan
         /// <summary>Optional authorization check run before every query (SPEC §7.2, §19).</summary>
         public IQueryAuthorizer Authorizer { get; set; }
 
+        public bool UnregisterProvider(IExecutionProvider provider)
+        {
+            lock (_providers) return _providers.Remove(provider);
+        }
+
         /// <summary>Adds an execution provider; providers are consulted in registration order.</summary>
         public void RegisterProvider(IExecutionProvider provider)
         {
