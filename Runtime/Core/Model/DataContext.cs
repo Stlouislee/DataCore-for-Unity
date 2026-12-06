@@ -138,14 +138,34 @@ namespace AroAro.DataCore.Model
                 Stage(tx, dataset, operation, options, stage);
                 return;
             }
-            var single = new DataTransaction(this, implicitScope: true);
-            lock (_commitLock)
+            // Optimistic: stage outside the commit lock (user callbacks — predicates, input
+            // dictionaries — never run while other threads are blocked), then commit under it. If
+            // another commit got in between, stage again. After a few attempts, stage under the lock
+            // so a busy dataset cannot starve the writer. Callbacks may therefore run more than once.
+            for (int attempt = 0; ; attempt++)
             {
-                Stage(single, dataset, operation, options, stage);
-                single.CommitInternal();
+                bool locked = attempt >= MaxOptimisticAttempts;
+                if (locked) Monitor.Enter(_commitLock);
+                try
+                {
+                    var single = new DataTransaction(this, implicitScope: true);
+                    Stage(single, dataset, operation, options, stage);
+                    single.CommitInternal();
+                    break;
+                }
+                catch (DataConflictException) when (!locked)
+                {
+                    // Someone committed this dataset while we staged; try again on fresh data.
+                }
+                finally
+                {
+                    if (locked) Monitor.Exit(_commitLock);
+                }
             }
             Changes.Drain();
         }
+
+        private const int MaxOptimisticAttempts = 8;
 
         private static void Stage(DataTransaction tx, Dataset dataset, ChangeOperation operation, WriteOptions options, Action<WriteScope> stage)
         {

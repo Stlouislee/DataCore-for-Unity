@@ -23,6 +23,11 @@ namespace AroAro.DataCore.Model
         public Field(string name, DataType type, bool nullable = true)
         {
             if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("A field needs a name.", nameof(name));
+            for (int i = 0; i < name.Length; i++)
+            {
+                if (char.IsHighSurrogate(name[i]) && i + 1 < name.Length && char.IsLowSurrogate(name[i + 1])) { i++; continue; }
+                if (char.IsSurrogate(name[i])) throw new ArgumentException("A field name cannot contain an unpaired surrogate.", nameof(name));
+            }
             Name = name;
             Type = type ?? throw new ArgumentNullException(nameof(type));
             Nullable = nullable;

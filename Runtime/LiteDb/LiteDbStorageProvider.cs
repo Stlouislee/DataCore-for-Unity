@@ -58,7 +58,23 @@ namespace AroAro.DataCore.LiteDb
             if (_db != null) return;
             var dir = System.IO.Path.GetDirectoryName(_path);
             if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            _db = new LiteDatabase(new ConnectionString { Filename = _path, Connection = ConnectionType.Direct });
+            bool existed = File.Exists(_path) && new FileInfo(_path).Length > 0;
+            // Ordinal collation: string keys compare byte-for-byte, so "A" and "a" are different
+            // records (LiteDB's default collation ignores case). Collation is fixed when a file is
+            // created, so a file made with another collation is refused rather than misread.
+            _db = new LiteDatabase(new ConnectionString
+            {
+                Filename = _path,
+                Connection = ConnectionType.Direct,
+                Collation = new Collation(CultureInfo.InvariantCulture.LCID, CompareOptions.Ordinal)
+            });
+            if (existed && _db.Collation.SortOptions != CompareOptions.Ordinal)
+            {
+                var collation = _db.Collation.ToString();
+                _db.Dispose();
+                _db = null;
+                throw new StorageException($"'{_path}' was created with collation '{collation}' (case-insensitive keys); DataCore storage needs an ordinal-collation file. Export the data and import it into a new file.");
+            }
         }
 
         public IReadOnlyList<StoredDataset> LoadCatalog()
@@ -83,7 +99,7 @@ namespace AroAro.DataCore.LiteDb
                     var f = schema.Fields[i];
                     values[i] = d.TryGetValue(FieldName(f.Name), out var bv) ? Decode(bv, f.Type) : null;
                 }
-                return new StoredRecord(Unhex(d["_id"].AsString), values);
+                return new StoredRecord(d["_id"].AsString, values);
             }).ToList();
         }
 
@@ -146,13 +162,13 @@ namespace AroAro.DataCore.LiteDb
         private static string CollectionName(string datasetId, string collection) => Prefix(datasetId) + collection;
 
         /// <summary>
-        /// Field names and record ids are stored as lowercase hex of their UTF-8 bytes: LiteDB
-        /// compares document keys and <c>_id</c> strings case-insensitively, so "A"/"a" or
-        /// "Name"/"name" would otherwise collide and silently overwrite each other.
+        /// Field names are stored as lowercase hex of their UTF-8 bytes: BSON documents look up
+        /// member names case-insensitively, so "Name"/"name" would otherwise collide.
         /// </summary>
         private static string FieldName(string name) => "f" + Hex(name);
 
-        private static string StoredId(RowKey key) => Hex(key.ToStorageString());
+        /// <summary>Record ids are stored as their key text; the database's ordinal collation keeps them case-sensitive.</summary>
+        private static string StoredId(RowKey key) => key.ToStorageString();
 
         private static string Hex(string text)
         {
@@ -162,12 +178,6 @@ namespace AroAro.DataCore.LiteDb
             return sb.ToString();
         }
 
-        private static string Unhex(string hex)
-        {
-            var bytes = new byte[hex.Length / 2];
-            for (int i = 0; i < bytes.Length; i++) bytes[i] = byte.Parse(hex.Substring(2 * i, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
-            return System.Text.Encoding.UTF8.GetString(bytes);
-        }
 
         private BsonDocument Encode(DataRecord record)
         {

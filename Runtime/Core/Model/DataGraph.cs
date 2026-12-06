@@ -94,11 +94,13 @@ namespace AroAro.DataCore.Model
 
         public IReadOnlyList<DataRecord> AddNodes(IEnumerable<(object Id, IDictionary<string, object> Properties)> nodes, WriteOptions options = null)
         {
+            var batch = (nodes ?? throw new ArgumentNullException(nameof(nodes))).Select(n => (n.Id, n.Properties == null ? null : (IDictionary<string, object>)new Dictionary<string, object>(RecordFactory.ToFields(n.Properties).ToDictionary(x => x.Key, x => x.Value), StringComparer.Ordinal))).ToList();
             var result = new List<DataRecord>();
             Context.Write(this, ChangeOperation.Append, options, scope =>
             {
+                result.Clear();
                 var view = scope.View(NodesCollection);
-                foreach (var (id, props) in nodes ?? throw new ArgumentNullException(nameof(nodes)))
+                foreach (var (id, props) in batch)
                 {
                     var record = BuildNode(view, id, props, null);
                     if (view.TryGet(record.Key, out _)) throw new ConstraintViolationException(Name, NodeKeyField, $"node {record.Key} already exists.");
@@ -116,6 +118,7 @@ namespace AroAro.DataCore.Model
             DataRecord result = null;
             Context.Write(this, ChangeOperation.Upsert, options, scope =>
             {
+                result = null;
                 var view = scope.View(NodesCollection);
                 result = BuildNode(view, id, properties, null);
                 RecordFactory.CheckUnique(view, result);
@@ -130,6 +133,7 @@ namespace AroAro.DataCore.Model
             DataRecord result = null;
             Context.Write(this, ChangeOperation.Patch, options, scope =>
             {
+                result = null;
                 var view = scope.View(NodesCollection);
                 var key = RecordFactory.NormalizeKey(view.Schema, new[] { id }, Context.Types);
                 if (!view.TryGet(key, out var current)) throw new ResourceNotFoundException("node", $"{Name}[{key}]");
@@ -146,6 +150,7 @@ namespace AroAro.DataCore.Model
             bool removed = false;
             Context.Write(this, ChangeOperation.Delete, options, scope =>
             {
+                removed = false;
                 var nodes = scope.View(NodesCollection);
                 var key = RecordFactory.NormalizeKey(nodes.Schema, new[] { id }, Context.Types);
                 if (!nodes.TryGet(key, out _)) return;
@@ -187,12 +192,14 @@ namespace AroAro.DataCore.Model
 
         public IReadOnlyList<DataRecord> AddEdges(IEnumerable<(object From, object To, string Type, IDictionary<string, object> Properties)> edges, WriteOptions options = null)
         {
+            var batch = (edges ?? throw new ArgumentNullException(nameof(edges))).Select(e => (e.From, e.To, e.Type, e.Properties == null ? null : (IDictionary<string, object>)new Dictionary<string, object>(RecordFactory.ToFields(e.Properties).ToDictionary(x => x.Key, x => x.Value), StringComparer.Ordinal))).ToList();
             var result = new List<DataRecord>();
             Context.Write(this, ChangeOperation.Append, options, scope =>
             {
+                result.Clear();
                 var nodes = scope.View(NodesCollection);
                 var view = scope.View(EdgesCollection);
-                foreach (var (from, to, type, props) in edges ?? throw new ArgumentNullException(nameof(edges)))
+                foreach (var (from, to, type, props) in batch)
                 {
                     var fromKey = RecordFactory.NormalizeKey(nodes.Schema, new[] { from }, Context.Types);
                     var toKey = RecordFactory.NormalizeKey(nodes.Schema, new[] { to }, Context.Types);
@@ -228,6 +235,7 @@ namespace AroAro.DataCore.Model
             DataRecord result = null;
             Context.Write(this, ChangeOperation.Patch, options, scope =>
             {
+                result = null;
                 var view = scope.View(EdgesCollection);
                 if (!view.TryGet(new RowKey(edgeId), out var current)) throw new ResourceNotFoundException("edge", $"{Name}[{edgeId}]");
                 var fields = RecordFactory.ToFields(changes);
@@ -245,6 +253,7 @@ namespace AroAro.DataCore.Model
             bool removed = false;
             Context.Write(this, ChangeOperation.Delete, options, scope =>
             {
+                removed = false;
                 var view = scope.View(EdgesCollection);
                 var key = new RowKey(edgeId);
                 if (view.TryGet(key, out _)) { view.Delete(key); removed = true; }

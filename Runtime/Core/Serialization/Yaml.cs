@@ -185,17 +185,40 @@ namespace AroAro.DataCore.Serialization
             return text;
         }
 
+        /// <summary>
+        /// Removes a <c># comment</c>. A quote only opens a quoted scalar where a scalar starts
+        /// (after <c>: </c>, <c>- </c>, <c>[</c>, <c>,</c> or at the start), so the apostrophe in
+        /// <c>it's hot # note</c> does not hide the comment; <c>\"</c> does not end a double-quoted string.
+        /// </summary>
         private static string StripComment(string line)
         {
             char quote = '\0';
             for (int i = 0; i < line.Length; i++)
             {
                 char c = line[i];
-                if (quote != '\0') { if (c == quote) quote = '\0'; continue; }
-                if (c == '"' || c == '\'') quote = c;
+                if (quote != '\0')
+                {
+                    if (quote == '"' && c == '\\') { i++; continue; }
+                    if (c == quote)
+                    {
+                        if (quote == '\'' && i + 1 < line.Length && line[i + 1] == '\'') { i++; continue; } // '' escape
+                        quote = '\0';
+                    }
+                    continue;
+                }
+                if ((c == '"' || c == '\'') && AtScalarStart(line, i)) quote = c;
                 else if (c == '#' && (i == 0 || line[i - 1] == ' ')) return line.Substring(0, i);
             }
             return line;
+        }
+
+        private static bool AtScalarStart(string line, int i)
+        {
+            int j = i - 1;
+            while (j >= 0 && line[j] == ' ') j--;
+            if (j < 0) return true;
+            char p = line[j];
+            return p == ':' || p == '-' || p == '[' || p == ',' || p == '?';
         }
 
         private static FormatException Error(int line, string message)

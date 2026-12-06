@@ -13,7 +13,11 @@ namespace AroAro.DataCore.Model
     /// Optimistic concurrency: the transaction remembers each dataset's version when it first
     /// reads or writes it. If another commit changed that dataset meanwhile, <see cref="Commit"/> throws
     /// <see cref="DataConflictException"/> and commits nothing.
-    /// Writes made outside any transaction run in their own single-operation transaction.
+    /// Only datasets the transaction writes are checked: reading A and writing B does not detect a
+    /// concurrent change to A (write skew), as usual for optimistic snapshot-style transactions.
+    /// Writes made outside any transaction run in their own single-operation transaction; they stage
+    /// optimistically and retry on conflict, so callbacks they invoke (a DeleteWhere predicate)
+    /// may run more than once and should not have side effects.
     /// </remarks>
     public sealed class DataTransaction : IDisposable
     {

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
 using AroAro.DataCore.Events;
 using AroAro.DataCore.Platform;
 
@@ -243,8 +244,7 @@ namespace AroAro.DataCore.Model
         }
 
         private readonly Queue<DataChangeSet> _queue = new Queue<DataChangeSet>();
-        private readonly object _drainLock = new object();
-        private bool _draining;
+        private int _draining;
 
         /// <summary>Queues change sets; called under the commit lock, so the queue is in commit order.</summary>
         internal void Enqueue(IEnumerable<DataChangeSet> changeSets)
@@ -253,15 +253,17 @@ namespace AroAro.DataCore.Model
         }
 
         /// <summary>
-        /// Delivers queued change sets in commit order. One thread delivers at a time; a write made
-        /// by a subscriber queues its change set, which the running delivery loop then delivers.
+        /// Delivers queued change sets in commit order, one deliverer at a time. A thread that finds
+        /// delivery already running returns at once — the running deliverer delivers its change
+        /// sets too — so a writer never waits for other subscribers' callbacks (no deadlock when a
+        /// subscriber waits on another thread that writes). The flag is re-checked after release, so
+        /// a change set queued at that moment is not left behind.
         /// </summary>
         internal void Drain()
         {
-            lock (_drainLock)
+            while (true)
             {
-                if (_draining) return;
-                _draining = true;
+                if (Interlocked.CompareExchange(ref _draining, 1, 0) != 0) return;
                 try
                 {
                     while (true)
@@ -269,7 +271,7 @@ namespace AroAro.DataCore.Model
                         DataChangeSet cs;
                         lock (_queue)
                         {
-                            if (_queue.Count == 0) return;
+                            if (_queue.Count == 0) break;
                             cs = _queue.Dequeue();
                         }
                         List<Subscription> subs;
@@ -279,8 +281,9 @@ namespace AroAro.DataCore.Model
                 }
                 finally
                 {
-                    _draining = false;
+                    Volatile.Write(ref _draining, 0);
                 }
+                lock (_queue) if (_queue.Count == 0) return;
             }
         }
 

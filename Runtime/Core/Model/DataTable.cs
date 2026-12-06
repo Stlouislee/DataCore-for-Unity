@@ -105,12 +105,14 @@ namespace AroAro.DataCore.Model
         /// <summary>Adds records atomically. Fails, adding none, if any key already exists or any record is invalid.</summary>
         public IReadOnlyList<DataRecord> InsertMany(IEnumerable<IDictionary<string, object>> records, WriteOptions options = null)
         {
+            var batch = (records ?? throw new ArgumentNullException(nameof(records))).Select(r => new Dictionary<string, object>(RecordFactory.ToFields(r).ToDictionary(x => x.Key, x => x.Value), StringComparer.Ordinal)).ToList();
             var result = new List<DataRecord>();
             Context.Write(this, ChangeOperation.Append, options, scope =>
             {
+                result.Clear();
                 var view = scope.View(RowsCollection);
                 var c = view.Committed;
-                foreach (var input in records ?? throw new ArgumentNullException(nameof(records)))
+                foreach (var input in batch)
                 {
                     var fields = RecordFactory.ToFields(input);
                     var values = RecordFactory.BuildValues(Name, view.Schema, fields, null, Context.Types);
@@ -132,13 +134,15 @@ namespace AroAro.DataCore.Model
 
         public IReadOnlyList<DataRecord> UpsertMany(IEnumerable<IDictionary<string, object>> records, WriteOptions options = null)
         {
+            var batch = (records ?? throw new ArgumentNullException(nameof(records))).Select(r => new Dictionary<string, object>(RecordFactory.ToFields(r).ToDictionary(x => x.Key, x => x.Value), StringComparer.Ordinal)).ToList();
             var result = new List<DataRecord>();
             Context.Write(this, ChangeOperation.Upsert, options, scope =>
             {
+                result.Clear();
                 var view = scope.View(RowsCollection);
                 if (!view.Schema.HasPrimaryKey)
                     throw new InvalidOperationException($"'{Name}' has no primary key, so records cannot be matched for upsert. Use Insert or Patch.");
-                foreach (var input in records ?? throw new ArgumentNullException(nameof(records)))
+                foreach (var input in batch)
                 {
                     var values = RecordFactory.BuildValues(Name, view.Schema, RecordFactory.ToFields(input), null, Context.Types);
                     var record = new DataRecord(view.Schema, RecordFactory.KeyFromValues(view.Schema, values), values);
@@ -158,11 +162,13 @@ namespace AroAro.DataCore.Model
 
         public IReadOnlyList<DataRecord> PatchMany(IEnumerable<(object Key, IDictionary<string, object> Changes)> patches, WriteOptions options = null)
         {
+            var batch = (patches ?? throw new ArgumentNullException(nameof(patches))).Select(p => (p.Key, (IDictionary<string, object>)new Dictionary<string, object>(RecordFactory.ToFields(p.Changes).ToDictionary(x => x.Key, x => x.Value), StringComparer.Ordinal))).ToList();
             var result = new List<DataRecord>();
             Context.Write(this, ChangeOperation.Patch, options, scope =>
             {
+                result.Clear();
                 var view = scope.View(RowsCollection);
-                foreach (var (keyInput, changes) in patches ?? throw new ArgumentNullException(nameof(patches)))
+                foreach (var (keyInput, changes) in batch)
                 {
                     var key = RecordFactory.NormalizeKey(view.Schema, keyInput is object[] parts ? parts : new[] { keyInput }, Context.Types);
                     if (!view.TryGet(key, out var current)) throw new ResourceNotFoundException("record", $"{Name}[{key}]");
@@ -186,6 +192,7 @@ namespace AroAro.DataCore.Model
             bool removed = false;
             Context.Write(this, ChangeOperation.Delete, null, scope =>
             {
+                removed = false;
                 var view = scope.View(RowsCollection);
                 var k = RecordFactory.NormalizeKey(view.Schema, key, Context.Types);
                 if (view.TryGet(k, out _)) { view.Delete(k); removed = true; }
@@ -200,6 +207,7 @@ namespace AroAro.DataCore.Model
             int count = 0;
             Context.Write(this, ChangeOperation.Delete, options, scope =>
             {
+                count = 0;
                 var view = scope.View(RowsCollection);
                 foreach (var r in view.All().Where(predicate).ToList()) { view.Delete(r.Key); count++; }
             });
@@ -209,12 +217,13 @@ namespace AroAro.DataCore.Model
         /// <summary>Replaces the entire content (SPEC §10 Replace), atomically.</summary>
         public void Replace(IEnumerable<IDictionary<string, object>> records, WriteOptions options = null)
         {
+            var batch = (records ?? throw new ArgumentNullException(nameof(records))).Select(r => new Dictionary<string, object>(RecordFactory.ToFields(r).ToDictionary(x => x.Key, x => x.Value), StringComparer.Ordinal)).ToList();
             Context.Write(this, ChangeOperation.Replace, options, scope =>
             {
                 var view = scope.View(RowsCollection);
                 view.Truncate();
                 var c = view.Committed;
-                foreach (var input in records ?? throw new ArgumentNullException(nameof(records)))
+                foreach (var input in batch)
                 {
                     var values = RecordFactory.BuildValues(Name, view.Schema, RecordFactory.ToFields(input), null, Context.Types);
                     var key = view.Schema.HasPrimaryKey ? RecordFactory.KeyFromValues(view.Schema, values) : c.NextGeneratedKey();
@@ -241,6 +250,7 @@ namespace AroAro.DataCore.Model
             IReadOnlyList<SchemaChange> changes = null;
             Context.Write(this, ChangeOperation.SchemaChange, options, scope =>
             {
+                changes = null;
                 var view = scope.View(RowsCollection);
                 var old = view.Schema;
                 if (!old.PrimaryKey.SequenceEqual(newSchema.PrimaryKey))

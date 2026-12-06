@@ -585,7 +585,9 @@ namespace AroAro.DataCore.Model
                 case byte b: exact = b; approx = b; return true;
                 case decimal m: exact = m; approx = (double)m; return true;
                 case double d: approx = d; hasExact = DoubleToDecimal(d, out exact); return true;
-                case float f: approx = f; hasExact = DoubleToDecimal(double.Parse(RoundTrip(f), CultureInfo.InvariantCulture), out exact); return true;
+                // Equality uses the float's binary value (as its hash does), not its shortest text:
+                // 0.1f is 0.100000001490116…, so it equals neither 0.1m nor 0.1d.
+                case float f: approx = f; hasExact = DoubleToDecimal((double)f, out exact); return true;
                 default: hasExact = false; return false;
             }
         }

@@ -304,4 +304,24 @@ fields:
         Assert.Equal("EPSG:4326", s["location"].Crs);
         Assert.Throws<FormatException>(() => Yaml.Parse("a: &x 1\nb: *x".Replace("\\n", "\n")));
     }
+
+    [Fact]
+    public void Float_Equality_Matches_Hashing_And_Is_Transitive()
+    {
+        foreach (var (a, b) in new (object, object)[] { (0.1f, 0.1m), (0.1f, 0.1d), (0.1m, 0.1d), ((float)(1L << 60), 1L << 60), ((float)(1L << 60), (double)(1L << 60)) })
+            if (DataValues.Equals(a, b)) Assert.Equal(DataValues.GetHashCode(a), DataValues.GetHashCode(b));
+        Assert.False(DataValues.Equals(0.1f, 0.1m));   // 0.1f is 0.100000001490116…
+        Assert.True(DataValues.Equals(0.1m, 0.1d));
+        Assert.False(DataValues.Equals(0.1f, 0.1d));
+        Assert.True(DataValues.Equals((float)(1L << 60), 1L << 60));
+        Assert.True(DataValues.Equals((float)(1L << 60), (double)(1L << 60)));
+    }
+
+    [Fact]
+    public void Yaml_Comments_Survive_Apostrophes_And_Escaped_Quotes()
+    {
+        var n = Yaml.Parse(string.Join(Environment.NewLine, "a: it's hot # note", "b: \"say \\\"hi\\\" # in quotes\" # real comment"));
+        Assert.Equal("it's hot", n["a"].AsString());
+        Assert.Equal("say \"hi\" # in quotes", n["b"].AsString());
+    }
 }

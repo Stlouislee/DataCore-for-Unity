@@ -578,6 +578,55 @@ public abstract class StorageContractTests : IDisposable
         Assert.NotNull(b);
         Assert.Empty((byte[])b);
     }
+
+    // ── Regression tests from the P1 re-review ────────────────────
+
+    [Fact]
+    public void A_Subscriber_That_Waits_For_Another_Thread_Writing_Does_Not_Deadlock()
+    {
+        var ctx = Open();
+        var t = ctx.Datasets.CreateTable("t", Schema.Builder().Key("id", DataType.Int32).Build());
+        var audit = ctx.Datasets.CreateTable("audit", Schema.Builder().Add("n", DataType.String).Build());
+        using var sub = ctx.Changes.Subscribe(cs =>
+        {
+            var worker = Task.Run(() => audit.Insert(R(("n", "x"))));
+            Assert.True(worker.Wait(TimeSpan.FromSeconds(10)), "deadlock: the writer waited for this callback");
+        }, "t");
+        t.Insert(R(("id", 1)));
+        Assert.Equal(1, audit.Count);
+    }
+
+    [Fact]
+    public void User_Callbacks_Do_Not_Run_Under_The_Commit_Lock()
+    {
+        var ctx = Open();
+        var t = ctx.Datasets.CreateTable("t", Schema.Builder().Key("id", DataType.Int32).Build());
+        var other = ctx.Datasets.CreateTable("other", Schema.Builder().Key("id", DataType.Int32).Build());
+        t.InsertMany(new[] { R(("id", 1)), R(("id", 2)) });
+        other.Insert(R(("id", 1)));
+        int removed = t.DeleteWhere(r =>
+        {
+            var read = Task.Run(() => other.Find(1));   // another thread reads while the predicate runs
+            Assert.True(read.Wait(TimeSpan.FromSeconds(10)), "deadlock: the predicate ran under the commit lock");
+            return (int)r["id"] == 2;
+        });
+        Assert.Equal(1, removed);
+        Assert.Equal(1, t.Count);
+    }
+
+    [Fact]
+    public void Long_Keys_Behave_The_Same_In_Every_Provider()
+    {
+        var ctx = Open();
+        var t = ctx.Datasets.CreateTable("t", Schema.Builder().Key("id", DataType.String).Build());
+        string ascii = new string('k', 600);
+        string cjk = new string('数', 300);
+        t.Insert(R(("id", ascii)));
+        t.Insert(R(("id", cjk)));
+        ctx = Reopen(ctx);
+        Assert.NotNull(ctx.Datasets.GetTable("t").Find(ascii));
+        Assert.NotNull(ctx.Datasets.GetTable("t").Find(cjk));
+    }
 }
 
 public sealed class InMemoryStorageContractTests : StorageContractTests
