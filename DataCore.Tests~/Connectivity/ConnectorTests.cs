@@ -101,6 +101,7 @@ public class ConnectorTests : IDisposable
         var geo = Read("e.geojson", r => r);
         Assert.Equal("Point", geo.Rows[0][geo.Schema.IndexOf("geometry_type")]);
         Assert.Equal("EPSG:4326", geo.Schema["geometry"].Crs);
+        Assert.Equal(DataType.Geometry, geo.Schema["geometry"].Type);
         var gm = Read("f.graphml", r => r);
         Assert.True(gm.IsGraph);
         Assert.Equal("A", gm.Rows[0][1]);

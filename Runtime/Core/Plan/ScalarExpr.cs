@@ -191,6 +191,8 @@ namespace AroAro.DataCore.Plan
                 case EntityId _: return DataType.EntityId;
                 case byte[] _: return DataType.Binary;
                 case Coordinate _: return DataType.Coordinate;
+                case AroAro.DataCore.Models.Geometry _: return DataType.Geometry;
+                case BlobRef _: return DataType.BlobRef;
                 default: throw new ArgumentException($"Cannot infer a data type for {value.GetType().Name}; pass the type explicitly.");
             }
         }

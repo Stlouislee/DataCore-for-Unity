@@ -192,6 +192,9 @@ namespace AroAro.DataCore.Plan
 
         public Query Distinct() => With(new DistinctNode(Plan));
 
+        /// <summary>One row per element of a list (or JSON array) field (SPEC §7.1 Explode).</summary>
+        public Query Explode(string field, string @as = null, bool keepEmpty = false, string ordinal = null) => With(new ExplodeNode(Plan, field, @as, keepEmpty, ordinal));
+
         public Query Join(Query right, ScalarExpr on, JoinKind kind = JoinKind.Inner) => With(new JoinNode(kind, Plan, right.Plan, on));
         public Query Join(Query right, string usingField, JoinKind kind = JoinKind.Inner) => With(new JoinNode(kind, Plan, right.Plan, null, new[] { usingField }));
         public Query Join(string dataset, string usingField, JoinKind kind = JoinKind.Inner) => Join(From(dataset), usingField, kind);

@@ -20,7 +20,7 @@ namespace AroAro.DataCore.Compute
             new Describe(), new Correlation(), new LinearRegression(), new TTest(),
             new PageRank(), new DegreeCentrality(), new Betweenness(), new ConnectedComponents(), new LabelPropagation(), new SingleSourceDistances(),
             new SirSimulation(), new Resample(),
-        };
+        }.Concat(DomainOperators.All()).ToArray();
 
         internal static PortDescriptor TableIn(string name = "input") => new PortDescriptor(name, PortKind.Table, "Input table");
         internal static PortDescriptor TableOut(string name = "output", Schema schema = null) => new PortDescriptor(name, PortKind.Table, "Result table", schema: schema);

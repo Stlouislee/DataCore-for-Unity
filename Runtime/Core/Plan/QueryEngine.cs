@@ -317,6 +317,7 @@ namespace AroAro.DataCore.Plan
                 case PatternMatchNode m: return GraphOperators.Match(m, env, exprs, path);
                 case ExtensionOperatorNode x: return Extension(x, env, path);
                 case ComputeNode cn: return ComputeOperator(cn, env, path);
+                case ExplodeNode ex: return Explode(ex, env, path);
                 default: throw new CapabilityNotSupportedException("plan-operator:" + plan.Operator, "no engine can run it.");
             }
         }
@@ -741,6 +742,49 @@ namespace AroAro.DataCore.Plan
                 if (order.Any(i => i < 0)) throw new QueryExecutionException($"Operator '{n.Name}' returned fields that differ from its declared output schema.");
                 return table.Rows.Select(r => order.Select(i => r[i]).ToArray());
             }, $"{n.Name} → {port}", "operator:" + n.Name, inputs.Values.Where(i => i.Table != null).Select(i => i.Table).ToArray());
+        }
+
+        private PhysicalNode Explode(ExplodeNode n, QueryEnvironment env, string path)
+        {
+            var input = CompileNode(n.Input, env, path + "/input");
+            int f = new Scope(input.Fields).Resolve(n.Field, path);
+            var src = input.Fields[f];
+            bool json = src.Type.IsText;
+            if (!json && src.Type.Kind != DataTypeKind.List) throw new QueryValidationException($"Explode needs a list or JSON array field; '{n.Field}' is {src.Type}.", path);
+            var elementType = json ? DataType.String : src.Type.Element;
+            var fields = input.Fields.Select((x, i) => i == f ? new QueryField(n.As ?? x.BaseName, elementType) : x).ToList();
+            if (n.Ordinal != null) fields.Add(new QueryField(n.Ordinal, DataType.Int64));
+            return new GeneratorOp("explode", fields, (e, _) => Rows(e), $"explode {n.Field}", "managed", input);
+
+            IEnumerable<object[]> Rows(QueryEnvironment e)
+            {
+                foreach (var row in input.Run(e))
+                {
+                    IReadOnlyList<object> items = null;
+                    var v = row[f];
+                    if (v is IEnumerable<object> list && !(v is string)) items = list.ToList();
+                    else if (v is string s && json)
+                    {
+                        JsonNode node = null;
+                        try { node = JsonNode.Parse(s); } catch (FormatException) { }
+                        if (node?.Kind == JsonKind.Array) items = node.Items.Select(i => (object)(i.Kind == JsonKind.String ? i.AsString() : i.IsNull ? null : i.ToJson())).ToList();
+                    }
+                    if (items == null || items.Count == 0)
+                    {
+                        if (!n.KeepEmpty) continue;
+                        var empty = (object[])row.Clone();
+                        empty[f] = null;
+                        yield return n.Ordinal == null ? empty : empty.Concat(new object[] { null }).ToArray();
+                        continue;
+                    }
+                    for (int i = 0; i < items.Count; i++)
+                    {
+                        var r = (object[])row.Clone();
+                        r[f] = items[i];
+                        yield return n.Ordinal == null ? r : r.Concat(new object[] { (long)i }).ToArray();
+                    }
+                }
+            }
         }
 
         private static object ParamValue(JsonNode v)

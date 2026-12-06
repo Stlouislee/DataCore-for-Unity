@@ -111,6 +111,8 @@ namespace AroAro.DataCore.Plan
                     return new ComputeNode(n.Required("name").AsString(),
                         n.Required("inputs").Members.ToDictionary(m => m.Key, m => m.Value.Kind == JsonKind.String ? (PlanNode)new ScanNode(m.Value.AsString()) : FromJson(m.Value)),
                         n["parameters"] ?? JsonNode.Object(), n.GetString("output"));
+                case "explode":
+                    return new ExplodeNode(FromJson(n.Required("input")), n.Required("field").AsString(), n.GetString("as"), n.GetBoolean("keep_empty"), n.GetString("ordinal"));
                 case "operator":
                     return new ExtensionOperatorNode(n.Required("name").AsString(),
                         n.Has("inputs") ? n["inputs"].Items.Select(FromJson).ToArray() : Array.Empty<PlanNode>(), n["arguments"] ?? JsonNode.Object());
@@ -811,6 +813,31 @@ namespace AroAro.DataCore.Plan
         public override string Operator => "match";
         public override IEnumerable<ScalarExpr> Expressions => Nodes.Where(n => n.Where != null).Select(n => n.Where).Concat(Edges.Where(e => e.Where != null).Select(e => e.Where));
         public override JsonNode ToJson() => Head().Set("graph", Graph).Set("nodes", JsonNode.Array(Nodes.Select(n => n.ToJson()))).Set("edges", JsonNode.Array(Edges.Select(e => e.ToJson())));
+    }
+
+    /// <summary>
+    /// One row per element of a list field (SPEC §7.1 Explode; document arrays): the field — a list
+    /// or JSON array text — is replaced by the element (as <see cref="As"/> if given). Rows with an
+    /// empty or missing list disappear unless <see cref="KeepEmpty"/>; <see cref="Ordinal"/> adds the position.
+    /// </summary>
+    public sealed class ExplodeNode : PlanNode
+    {
+        public ExplodeNode(PlanNode input, string field, string @as = null, bool keepEmpty = false, string ordinal = null)
+        {
+            Input = input ?? throw new ArgumentNullException(nameof(input));
+            Field = field ?? throw new ArgumentNullException(nameof(field));
+            As = @as; KeepEmpty = keepEmpty; Ordinal = ordinal;
+        }
+
+        public PlanNode Input { get; }
+        public string Field { get; }
+        public string As { get; }
+        public bool KeepEmpty { get; }
+        public string Ordinal { get; }
+        public override string Operator => "explode";
+        public override IReadOnlyList<PlanNode> Inputs => new[] { Input };
+        public override PlanNode WithInputs(IReadOnlyList<PlanNode> i) => new ExplodeNode(i[0], Field, As, KeepEmpty, Ordinal);
+        public override JsonNode ToJson() => Head().Set("input", Input.ToJson()).Set("field", Field).SetIf("as", As).Set("keep_empty", KeepEmpty).SetIf("ordinal", Ordinal);
     }
 
     /// <summary>

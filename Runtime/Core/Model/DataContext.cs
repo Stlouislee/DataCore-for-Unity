@@ -44,6 +44,7 @@ namespace AroAro.DataCore.Model
             Platform = options.Platform ?? DataPlatform.Current;
             Types = new TypeResolver();
             foreach (var p in options.TypeProviders) Types.Register(p);
+            if (!options.TypeProviders.Any(p => p.Name == "tensor")) Types.Register(new AroAro.DataCore.Models.TensorTypeProvider());   // built in (SPEC §5.1 Tensor)
             Changes = new ChangeFeed(this);
             Catalog = new DataCatalog(this);
             Extensions = new ExtensionRegistry();
@@ -197,6 +198,21 @@ namespace AroAro.DataCore.Model
         /// <summary>Where this context's project was last saved or opened from (<c>DataProject</c>).</summary>
         public string ProjectPath { get; internal set; }
         internal AroAro.DataCore.Platform.IFileSystem ProjectFileSystem { get; set; }
+
+        private AroAro.DataCore.Models.DataModelRegistry _models;
+        private AroAro.DataCore.Models.AssetStore _assets;
+
+        /// <summary>Data models (time series, spatial, document, tensor, asset) over tables and graphs (SPEC §5.1, §20).</summary>
+        public AroAro.DataCore.Models.DataModelRegistry Models
+        {
+            get { ThrowIfDisposed(); if (_models == null) lock (_lazy) _models ??= new AroAro.DataCore.Models.DataModelRegistry(this); return _models; }
+        }
+
+        /// <summary>Binary assets by reference (SPEC §5.1 Binary/Asset).</summary>
+        public AroAro.DataCore.Models.AssetStore Assets
+        {
+            get { ThrowIfDisposed(); if (_assets == null) lock (_lazy) _assets ??= new AroAro.DataCore.Models.AssetStore(this); return _assets; }
+        }
 
         private SampleDatasetCatalog _samples;
 

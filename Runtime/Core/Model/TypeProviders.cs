@@ -45,8 +45,14 @@ namespace AroAro.DataCore.Model
         {
             if (type == null) return null;
             string key = type.Kind == DataTypeKind.Geometry ? "geometry" : type.ExtensionName;
-            return key != null && _providers.TryGetValue(key, out var p) ? p : null;
+            return key != null && _providers.TryGetValue(key, out var p) ? p : type.Kind == DataTypeKind.Geometry ? BuiltInGeometry : null;
         }
+
+        /// <summary>Geometry is built in (SPEC §5.2); a registered "geometry" provider replaces it.</summary>
+        internal static readonly IDataTypeProvider BuiltInGeometry = new AroAro.DataCore.Models.GeometryTypeProvider();
+
+        internal static IDataTypeProvider ResolveOrBuiltIn(TypeResolver resolver, DataType type)
+            => resolver?.Resolve(type) ?? (type?.Kind == DataTypeKind.Geometry ? BuiltInGeometry : null);
     }
 
     /// <summary>Time zone lookup that tolerates platforms with partial zone data.</summary>

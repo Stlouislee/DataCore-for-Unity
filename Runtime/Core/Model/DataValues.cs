@@ -200,7 +200,7 @@ namespace AroAro.DataCore.Model
                     break;
                 case DataTypeKind.Geometry:
                 case DataTypeKind.Extension:
-                    var provider = resolver?.Resolve(type);
+                    var provider = TypeResolver.ResolveOrBuiltIn(resolver, type);
                     if (provider == null)
                     {
                         error = type.Kind == DataTypeKind.Geometry
@@ -637,7 +637,7 @@ namespace AroAro.DataCore.Model
                     return bo;
                 case DataTypeKind.Geometry:
                 case DataTypeKind.Extension:
-                    var provider = resolver?.Resolve(type) ?? throw new DataTypeMismatchException($"No type provider for {type}.");
+                    var provider = TypeResolver.ResolveOrBuiltIn(resolver, type) ?? throw new DataTypeMismatchException($"No type provider for {type}.");
                     return provider.ToJson(value);
                 default:
                     return JsonNode.From(ToCanonicalString(value));
@@ -674,7 +674,7 @@ namespace AroAro.DataCore.Model
                     return new BlobRef(node.Required("uri").AsString(), node.GetString("contentType"), node.Has("length") ? node["length"].AsInt64() : (long?)null);
                 case DataTypeKind.Geometry:
                 case DataTypeKind.Extension:
-                    var provider = resolver?.Resolve(type) ?? throw new DataTypeMismatchException($"No type provider for {type}.");
+                    var provider = TypeResolver.ResolveOrBuiltIn(resolver, type) ?? throw new DataTypeMismatchException($"No type provider for {type}.");
                     return provider.FromJson(node);
                 case DataTypeKind.Binary:
                     return Convert.FromBase64String(node.AsString()); // not via Cast: "" is an empty array, not missing
