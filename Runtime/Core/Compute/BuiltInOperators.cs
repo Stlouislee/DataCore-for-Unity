@@ -37,15 +37,24 @@ namespace AroAro.DataCore.Compute
                 if (!v.Table.Schema.Contains(f)) yield return $"Input '{port}' has no field '{f}'.";
         }
 
+        internal static IEnumerable<string> NonNumeric(IReadOnlyDictionary<string, OperatorValue> inputs, string port, IEnumerable<string> fields)
+        {
+            if (!inputs.TryGetValue(port, out var v) || v.Kind != PortKind.Table) yield break;
+            foreach (var f in fields ?? Enumerable.Empty<string>())
+                if (v.Table.Schema.Contains(f) && !v.Table.Schema[f].Type.IsNumeric) yield return $"Field '{f}' is not numeric.";
+        }
+
         internal static IEnumerable<string> ParamFields(IReadOnlyDictionary<string, object> p, params string[] names)
             => names.SelectMany(n => p.TryGetValue(n, out var v) && v != null
                 ? v is IReadOnlyList<object> l ? l.Select(x => (string)x) : new[] { (string)v } : Array.Empty<string>());
 
-        private static Schema WithFields(Schema s, params Field[] extra)
+        /// <summary>The input schema with some fields changed and some added; keys, roles and semantics are kept (entity identity survives, SPEC §9.2).</summary>
+        internal static Schema Rebuild(Schema s, Func<Field, Field> map = null, params Field[] extra)
         {
             var b = Schema.Builder();
-            foreach (var f in s.Fields.Where(f => extra.All(e => e.Name != f.Name))) b.Add(new Field(f.Name, f.Type, true).WithUnit(f.Unit).WithSemanticType(f.SemanticType).WithDescription(f.Description));
+            foreach (var f in s.Fields) b.Add(map?.Invoke(f) ?? f);
             foreach (var e in extra) b.Add(e);
+            if (s.PrimaryKey.Count > 0) b.PrimaryKey(s.PrimaryKey.ToArray());
             return b.Build();
         }
 
@@ -91,7 +100,13 @@ namespace AroAro.DataCore.Compute
                 }
             };
 
-            protected override IEnumerable<string> ValidateMore(IReadOnlyDictionary<string, OperatorValue> i, IReadOnlyDictionary<string, object> p) => MissingFields(i, "input", ParamFields(p, "field"));
+            protected override IEnumerable<string> ValidateMore(IReadOnlyDictionary<string, OperatorValue> i, IReadOnlyDictionary<string, object> p)
+            {
+                foreach (var e in MissingFields(i, "input", ParamFields(p, "field"))) yield return e;
+                var strategy = p.TryGetValue("strategy", out var st) ? (string)st : "value";
+                if (strategy == "value" && (!p.TryGetValue("value", out var v) || v == null)) yield return "Strategy 'value' needs a 'value'.";
+                if (strategy == "mean" || strategy == "median") foreach (var e in NonNumeric(i, "input", ParamFields(p, "field"))) yield return e;
+            }
 
             protected override OperatorResult Execute(OperatorContext c, CancellationToken ct)
             {
@@ -136,11 +151,7 @@ namespace AroAro.DataCore.Compute
                  : strategy == "median" ? DataType.Float64 : type;
 
             private static Schema WithFieldType(Schema s, int index, DataType t)
-            {
-                var b = Schema.Builder();
-                for (int i = 0; i < s.Fields.Count; i++) b.Add(i == index ? new Field(s.Fields[i].Name, t) : new Field(s.Fields[i].Name, s.Fields[i].Type));
-                return b.Build();
-            }
+                => Rebuild(s, f => f.Name == s.Fields[index].Name ? f.WithType(t) : f);
 
             public override Schema OutputSchema(string port, IReadOnlyDictionary<string, Schema> s, IReadOnlyDictionary<string, object> p)
             {
@@ -167,7 +178,7 @@ namespace AroAro.DataCore.Compute
             protected override OperatorResult Execute(OperatorContext c, CancellationToken ct)
             {
                 var t = c.Table("input");
-                var fields = List(c, "fields");
+                var fields = List(c, "fields").Distinct().ToList();   // a field listed twice is rescaled once
                 var schema = OutputSchema("output", new Dictionary<string, Schema> { ["input"] = t.Schema }, c.Parameters);
                 var rows = t.Rows.Select(r => (object[])r.Clone()).ToList();
                 foreach (var name in fields)
@@ -194,13 +205,9 @@ namespace AroAro.DataCore.Compute
             public override Schema OutputSchema(string port, IReadOnlyDictionary<string, Schema> s, IReadOnlyDictionary<string, object> p)
             {
                 var fields = ParamFields(p, "fields").ToHashSet();
-                var b = Schema.Builder();
                 foreach (var f in s["input"].Fields)
-                {
                     if (fields.Contains(f.Name) && !f.Type.IsNumeric) throw new OperatorException($"Field '{f.Name}' is not numeric.");
-                    b.Add(fields.Contains(f.Name) ? new Field(f.Name, DataType.Float64) : new Field(f.Name, f.Type));
-                }
-                return b.Build();
+                return Rebuild(s["input"], f => fields.Contains(f.Name) ? f.WithType(DataType.Float64) : f);
             }
         }
 
@@ -214,7 +221,16 @@ namespace AroAro.DataCore.Compute
                 Parameters = new[] { Text("field", "Field to encode"), Fields("categories", "Categories that become fields (fixed so the output schema is known)") }
             };
 
-            protected override IEnumerable<string> ValidateMore(IReadOnlyDictionary<string, OperatorValue> i, IReadOnlyDictionary<string, object> p) => MissingFields(i, "input", ParamFields(p, "field"));
+            protected override IEnumerable<string> ValidateMore(IReadOnlyDictionary<string, OperatorValue> i, IReadOnlyDictionary<string, object> p)
+            {
+                foreach (var e in MissingFields(i, "input", ParamFields(p, "field"))) yield return e;
+                var field = ParamFields(p, "field").FirstOrDefault();
+                var cats = ParamFields(p, "categories").ToList();
+                foreach (var d in cats.GroupBy(x => x).Where(g => g.Count() > 1)) yield return $"Category '{d.Key}' is listed twice.";
+                if (i.TryGetValue("input", out var v) && v.Kind == PortKind.Table)
+                    foreach (var k in cats.Distinct())
+                        if (v.Table.Schema.Contains(field + "_" + k)) yield return $"The input already has a field '{field}_{k}'.";
+            }
 
             protected override OperatorResult Execute(OperatorContext c, CancellationToken ct)
             {
@@ -229,7 +245,7 @@ namespace AroAro.DataCore.Compute
             public override Schema OutputSchema(string port, IReadOnlyDictionary<string, Schema> s, IReadOnlyDictionary<string, object> p)
             {
                 var field = (string)p["field"];
-                return WithFields(s["input"], ParamFields(p, "categories").Select(k => new Field(field + "_" + k, DataType.Bool, false)).ToArray());
+                return Rebuild(s["input"], null, ParamFields(p, "categories").Select(k => new Field(field + "_" + k, DataType.Bool, false)).ToArray());
             }
         }
 
@@ -320,7 +336,8 @@ namespace AroAro.DataCore.Compute
                 Parameters = new[] { Fields("fields", "Numeric fields") }
             };
 
-            protected override IEnumerable<string> ValidateMore(IReadOnlyDictionary<string, OperatorValue> i, IReadOnlyDictionary<string, object> p) => MissingFields(i, "input", ParamFields(p, "fields"));
+            protected override IEnumerable<string> ValidateMore(IReadOnlyDictionary<string, OperatorValue> i, IReadOnlyDictionary<string, object> p)
+                => MissingFields(i, "input", ParamFields(p, "fields")).Concat(NonNumeric(i, "input", ParamFields(p, "fields")));
 
             protected override OperatorResult Execute(OperatorContext c, CancellationToken ct)
             {
@@ -358,7 +375,8 @@ namespace AroAro.DataCore.Compute
                 Parameters = new[] { Text("target", "Numeric field to predict"), Fields("features", "Numeric predictor fields") }
             };
 
-            protected override IEnumerable<string> ValidateMore(IReadOnlyDictionary<string, OperatorValue> i, IReadOnlyDictionary<string, object> p) => MissingFields(i, "input", ParamFields(p, "target", "features"));
+            protected override IEnumerable<string> ValidateMore(IReadOnlyDictionary<string, OperatorValue> i, IReadOnlyDictionary<string, object> p)
+                => MissingFields(i, "input", ParamFields(p, "target", "features")).Concat(NonNumeric(i, "input", ParamFields(p, "target", "features")));
 
             protected override OperatorResult Execute(OperatorContext c, CancellationToken ct)
             {
@@ -370,15 +388,31 @@ namespace AroAro.DataCore.Compute
                     .Select(r => (X: new[] { 1.0 }.Concat(xi.Select(i => TypeRules.ToDouble(r[i]))).ToArray(), Y: TypeRules.ToDouble(r[yi]))).ToList();
                 int k = feats.Count + 1;
                 if (data.Count < k) throw new OperatorException($"Need at least {k} complete rows, have {data.Count}.");
-                var xtx = new double[k, k];
-                var xty = new double[k];
+                // Standardize the features (and centre the target) before solving the normal equations:
+                // large offsets and tiny units are both well conditioned then.
+                int m = feats.Count;
+                var mu = new double[m];
+                var sd = new double[m];
+                for (int j = 0; j < m; j++)
+                {
+                    mu[j] = data.Average(d => d.X[j + 1]);
+                    sd[j] = Math.Sqrt(data.Sum(d => (d.X[j + 1] - mu[j]) * (d.X[j + 1] - mu[j])) / data.Count);
+                    if (sd[j] == 0) throw new OperatorException($"Feature '{feats[j]}' is constant; the regression has no unique solution.");
+                }
+                double yMean = data.Average(d => d.Y);
+                var ztz = new double[m, m];
+                var zty = new double[m];
                 foreach (var (x, y) in data)
-                    for (int a = 0; a < k; a++)
+                    for (int a = 0; a < m; a++)
                     {
-                        xty[a] += x[a] * y;
-                        for (int b = 0; b < k; b++) xtx[a, b] += x[a] * x[b];
+                        double za = (x[a + 1] - mu[a]) / sd[a];
+                        zty[a] += za * (y - yMean);
+                        for (int bb = 0; bb < m; bb++) ztz[a, bb] += za * (x[bb + 1] - mu[bb]) / sd[bb];
                     }
-                var beta = Solve(xtx, xty) ?? throw new OperatorException("The features are collinear; the regression has no unique solution.");
+                var gamma = Solve(ztz, zty) ?? throw new OperatorException("The features are collinear; the regression has no unique solution.");
+                var beta = new double[k];
+                for (int j = 0; j < m; j++) beta[j + 1] = gamma[j] / sd[j];
+                beta[0] = yMean - Enumerable.Range(0, m).Sum(j => beta[j + 1] * mu[j]);
                 double mean = data.Average(d => d.Y);
                 double ssTot = data.Sum(d => (d.Y - mean) * (d.Y - mean));
                 double ssRes = data.Sum(d => { double p = 0; for (int a = 0; a < k; a++) p += beta[a] * d.X[a]; return (d.Y - p) * (d.Y - p); });
@@ -397,11 +431,14 @@ namespace AroAro.DataCore.Compute
                 int n = b.Length;
                 var m = (double[,])a.Clone();
                 var v = (double[])b.Clone();
+                // Singular relative to the column's own scale, so small-unit features are not mistaken for collinear ones.
+                var scale = new double[n];
+                for (int c = 0; c < n; c++) for (int r = 0; r < n; r++) scale[c] = Math.Max(scale[c], Math.Abs(m[r, c]));
                 for (int col = 0; col < n; col++)
                 {
                     int piv = col;
                     for (int r = col + 1; r < n; r++) if (Math.Abs(m[r, col]) > Math.Abs(m[piv, col])) piv = r;
-                    if (Math.Abs(m[piv, col]) < 1e-12) return null;
+                    if (scale[col] == 0 || Math.Abs(m[piv, col]) <= 1e-12 * scale[col]) return null;
                     for (int c = 0; c < n; c++) { var tmp = m[col, c]; m[col, c] = m[piv, c]; m[piv, c] = tmp; }
                     { var tmp = v[col]; v[col] = v[piv]; v[piv] = tmp; }
                     for (int r = col + 1; r < n; r++)

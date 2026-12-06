@@ -161,11 +161,12 @@ namespace AroAro.DataCore.Compute
             if (d.HasSideEffects && !options.AllowSideEffects)
                 throw new CapabilityNotSupportedException("side-effects", $"operator '{d.Name}' has side effects; set AllowSideEffects to run it.");
             var bound = OperatorRegistry.BindParameters(d, parameters);
+            string backend = SelectBackend(d, options);
+            PreCheckMemory(d, inputs ?? new Dictionary<string, OperatorInput>(), options); // before reading anything
             var values = Resolve(inputs ?? new Dictionary<string, OperatorInput>());
             var validation = op.Validate(values, bound);
             if (!validation.IsValid) throw new OperatorException($"Operator '{d.Name}': {string.Join(" ", validation.Errors)}");
             CheckMemory(d, values, options);
-            string backend = SelectBackend(d, options);
 
             var cts = options.Timeout.HasValue ? new CancellationTokenSource(options.Timeout.Value) : new CancellationTokenSource();
             var job = new DataJob(d.Name, backend, cts);
@@ -226,7 +227,12 @@ namespace AroAro.DataCore.Compute
                 else if (i.Query != null) values[kv.Key] = OperatorValue.Of(RowSet.From(_context.Queries.Execute(i.Query)));
                 else
                 {
-                    var ds = _context.Datasets[i.Dataset];
+                    if (!_context.Datasets.TryGet(i.Dataset, out var ds) && _context.Views.TryGet(i.Dataset, out var view))
+                    {
+                        values[kv.Key] = OperatorValue.Of(RowSet.From(view.Result ?? throw new OperatorException($"View '{i.Dataset}' has no result: {view.Error?.Message}")));
+                        continue;
+                    }
+                    ds ??= _context.Datasets[i.Dataset];
                     values[kv.Key] = ds is DataGraph g ? OperatorValue.Of(GraphInput.From(g))
                         : ds is DataTable t ? OperatorValue.Of(RowSet.From(t.Snapshot()))
                         : throw new OperatorException($"Dataset '{i.Dataset}' cannot be an operator input.");
@@ -235,7 +241,28 @@ namespace AroAro.DataCore.Compute
             return values;
         }
 
-        private static void CheckMemory(OperatorDescriptor d, IReadOnlyDictionary<string, OperatorValue> values, ExecutionOptions options)
+        /// <summary>Budget check from dataset sizes, before any input is read (query inputs are checked after).</summary>
+        private void PreCheckMemory(OperatorDescriptor d, IReadOnlyDictionary<string, OperatorInput> inputs, ExecutionOptions options)
+        {
+            if (!options.MemoryBudgetMB.HasValue) return;
+            long bytes = 0;
+            IEnumerable<string> Scanned(AroAro.DataCore.Plan.PlanNode p)
+                => (p is AroAro.DataCore.Plan.ScanNode sn ? new[] { sn.Dataset } : Enumerable.Empty<string>()).Concat(p.Inputs.SelectMany(Scanned));
+            // Datasets an input reads: a dataset input itself, or every dataset a query input scans (an upper-bound estimate).
+            var names = inputs.Values.SelectMany(i => i.Dataset != null ? new[] { i.Dataset } : i.Query != null ? Scanned(i.Query) : Enumerable.Empty<string>());
+            foreach (var name in names)
+            {
+                if (!_context.Datasets.TryGet(name, out var ds)) continue;
+                if (ds is DataTable t) bytes += 64 + (long)t.Count * (24 + t.Schema.Fields.Count * 16);
+                if (ds is DataGraph g) bytes += 64 + (long)(g.NodeCount + g.EdgeCount) * (24 + 4 * 16);
+            }
+            long factor = d.Cost >= CostHint.Quadratic ? 4 : 2;
+            if (bytes * factor > options.MemoryBudgetMB.Value * 1024 * 1024)
+                throw new CapabilityNotSupportedException("memory-budget",
+                    $"operator '{d.Name}' needs about {bytes * factor / (1024 * 1024) + 1} MB for this input; the budget is {options.MemoryBudgetMB} MB.");
+        }
+
+        internal static void CheckMemory(OperatorDescriptor d, IReadOnlyDictionary<string, OperatorValue> values, ExecutionOptions options)
         {
             if (!options.MemoryBudgetMB.HasValue) return;
             long bytes = values.Values.Sum(v => v.Kind == PortKind.Table ? Estimate(v.Table) : v.Kind == PortKind.Graph ? Estimate(v.Graph.Nodes) + Estimate(v.Graph.Edges) : 64);
@@ -246,13 +273,18 @@ namespace AroAro.DataCore.Compute
                     $"operator '{d.Name}' needs about {bytes * factor / (1024 * 1024) + 1} MB for this input; the budget is {options.MemoryBudgetMB} MB.");
         }
 
-        private static long Estimate(RowSet r) => 64 + (long)r.Count * (24 + r.Schema.Fields.Count * 16);
+        private static long Estimate(RowSet r)
+        {
+            long bytes = 64 + (long)r.Count * (24 + r.Schema.Fields.Count * 16);
+            foreach (var row in r.Rows) foreach (var v in row) if (v is string s) bytes += 24 + s.Length * 2;
+            return bytes;
+        }
 
         /// <summary>
         /// Chooses a backend the operator supports and the platform offers, honouring preference and
         /// remote policy. Never falls back silently to a different kind of backend than requested.
         /// </summary>
-        private string SelectBackend(OperatorDescriptor d, ExecutionOptions o)
+        internal string SelectBackend(OperatorDescriptor d, ExecutionOptions o)
         {
             var available = new List<(string Name, bool Remote)> { ("managed", false) };
             foreach (var c in _context.Platform.Compute) available.Add((c.Name, c.IsRemote));
@@ -270,9 +302,10 @@ namespace AroAro.DataCore.Compute
                 {
                     BackendPreference.Managed => new[] { "managed" },
                     BackendPreference.Gpu => new[] { "gpu" },
-                    BackendPreference.Remote => d.Backends.Where(b => b == "remote" || b.StartsWith("remote:", StringComparison.Ordinal)),
-                    _ => d.Backends.OrderBy(b => b == "remote" || b.StartsWith("remote:", StringComparison.Ordinal) ? 1 : 0)
+                    BackendPreference.Remote => d.Backends.Where(IsRemote),
+                    _ => d.Backends.OrderBy(b => IsRemote(b) ? 1 : 0)   // local first
                 };
+            bool IsRemote(string b) => b == "remote" || b.StartsWith("remote:", StringComparison.Ordinal) || available.Any(a => a.Name == b && a.Remote);
             foreach (var b in wanted)
             {
                 if (!d.Backends.Contains(b) && !(b == "remote" && d.Backends.Any(x => x.StartsWith("remote:", StringComparison.Ordinal)))) continue;

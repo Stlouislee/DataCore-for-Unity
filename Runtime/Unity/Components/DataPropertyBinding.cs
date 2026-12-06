@@ -45,7 +45,12 @@ namespace AroAro.DataCore.UnityIntegration
         }
 
         private void OnEnable() => Attach();
-        private void OnDisable() => Detach();
+
+        // A binding that switches its own GameObject off must keep listening, or it could never switch it on again.
+        private void OnDisable() { if (!ControlsOwnActivity) Detach(); }
+        private void OnDestroy() => Detach();
+
+        private bool ControlsOwnActivity => targetProperty == "gameObject.active" && (!target || target == gameObject || (target is Component c && c.gameObject == gameObject));
         protected override void OnContextChanged() { Detach(); if (isActiveAndEnabled) Attach(); }
 
         private void Attach()
@@ -62,7 +67,9 @@ namespace AroAro.DataCore.UnityIntegration
         {
             _subscription?.Dispose();
             _subscription = null;
-            _view = null; // shared: other bindings may still use it
+            // The shared view goes away with its last binding (no leak across scenes in an application context).
+            if (_view != null && _view.Name.StartsWith("binding:", StringComparison.Ordinal) && _view.SubscriberCount == 0) _view.Dispose();
+            _view = null;
         }
 
         /// <summary>The view all bindings over <paramref name="source"/> share.</summary>

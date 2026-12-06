@@ -29,6 +29,12 @@ namespace AroAro.DataCore.Agent
         /// <summary>Handles one JSON-RPC message. Returns the response text, or null for notifications.</summary>
         public string Handle(string message)
         {
+            try { return HandleCore(message); }
+            catch (Exception ex) { return Fail(JsonNode.Null, -32603, "Internal error: " + ex.Message); }
+        }
+
+        private string HandleCore(string message)
+        {
             JsonNode req;
             try { req = JsonNode.Parse(message); }
             catch (FormatException ex) { return Fail(JsonNode.Null, -32700, "Parse error: " + ex.Message); }
@@ -38,6 +44,7 @@ namespace AroAro.DataCore.Agent
             if (method == null) return id == null ? null : Fail(id, -32600, "Invalid request: no method.");
             if (id == null) return null; // notification (e.g. notifications/initialized)
             var p = req["params"] ?? JsonNode.Object();
+            if (p.Kind != JsonKind.Object) return Fail(id, -32602, "Invalid params: expected an object.");
             switch (method)
             {
                 case "initialize":
@@ -55,6 +62,7 @@ namespace AroAro.DataCore.Agent
                     return Ok(id, JsonNode.Object().Set("tools", tools));
                 case "tools/call":
                     if (p["name"]?.Kind != JsonKind.String) return Fail(id, -32602, "Invalid params: name is required.");
+                    if (p["arguments"] != null && p["arguments"].Kind != JsonKind.Object) return Fail(id, -32602, "Invalid params: arguments must be an object.");
                     string reply = _toolbox.InvokeJson(p["name"].AsString(), (p["arguments"] ?? JsonNode.Object()).ToJson());
                     var parsed = JsonNode.Parse(reply);
                     bool ok = parsed["ok"].AsBoolean();

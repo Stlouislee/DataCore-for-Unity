@@ -74,7 +74,7 @@ namespace AroAro.DataCore.UnityIntegration
                 Job = job;
                 Progress = 0;
                 job.Changed += j => DataCoreFrameLoop.Post(() => OnJobChanged(j));
-                if (job.Status == JobStatus.Succeeded || job.Status == JobStatus.Failed) DataCoreFrameLoop.Post(() => OnJobChanged(job));
+                if (job.Status == JobStatus.Succeeded || job.Status == JobStatus.Failed || job.Status == JobStatus.Cancelled) DataCoreFrameLoop.Post(() => OnJobChanged(job));
                 return job;
             }
             catch (Exception ex) when (ex is DataCoreException || ex is FormatException || ex is InvalidOperationException)
@@ -99,9 +99,16 @@ namespace AroAro.DataCore.UnityIntegration
                         if (!string.IsNullOrEmpty(outputDataset))
                         {
                             var ctx = Context;
-                            if (replaceOutput && ctx.Datasets.Contains(outputDataset)) ctx.Datasets.Drop(outputDataset);
                             string port = string.IsNullOrEmpty(outputPort) ? j.Result.Outputs.First(o => o.Value.Kind == PortKind.Table).Key : outputPort;
-                            ctx.Jobs.Materialize(j.Result, port, outputDataset, $"Output '{port}' of {operatorName}");
+                            if (replaceOutput && ctx.Datasets.Contains(outputDataset))
+                            {
+                                // Build the new table first; the old one is replaced only once that succeeded.
+                                string temp = outputDataset + "~" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                                var fresh = ctx.Jobs.Materialize(j.Result, port, temp, $"Output '{port}' of {operatorName}");
+                                ctx.Datasets.Drop(outputDataset);
+                                fresh.Rename(outputDataset);
+                            }
+                            else ctx.Jobs.Materialize(j.Result, port, outputDataset, $"Output '{port}' of {operatorName}");
                         }
                     }
                     catch (Exception ex) when (ex is DataCoreException || ex is InvalidOperationException) { onFailed.Invoke(ex.Message); return; }

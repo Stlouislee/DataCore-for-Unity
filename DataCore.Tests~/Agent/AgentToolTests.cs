@@ -259,6 +259,15 @@ public class AgentToolTests : IDisposable
         Assert.Equal(404, http.Handle("POST", "/tools/get_schema", "{\"name\":\"nope\"}", "Bearer s3cret").Status);
         Assert.Equal(403, http.Handle("POST", "/tools/insert_rows", "{}", "Bearer s3cret").Status);
         Assert.Equal(405, http.Handle("GET", "/tools/list_datasets", null, "Bearer s3cret").Status);
+        // Browser pages cannot drive it: any Origin is refused, and posts must be JSON.
+        Assert.Equal(403, http.Handle("POST", "/tools/list_datasets", "{}", "Bearer s3cret", origin: "https://evil.example").Status);
+        Assert.Equal(415, http.Handle("POST", "/tools/list_datasets", "{}", "Bearer s3cret", contentType: "text/plain").Status);
+        Assert.Equal(200, http.Handle("POST", "/tools/list_datasets", "{}", "Bearer s3cret", contentType: "application/json; charset=utf-8").Status);
+        // No token given: one is generated; anonymous access must be chosen explicitly.
+        var generated = new HttpApiAdapter(new AgentToolbox(_ctx));
+        Assert.False(string.IsNullOrEmpty(generated.BearerToken));
+        Assert.Equal(401, generated.Handle("GET", "/tools", null).Status);
+        Assert.Null(new HttpApiAdapter(new AgentToolbox(_ctx), allowAnonymous: true).BearerToken);
     }
 
     [Fact]

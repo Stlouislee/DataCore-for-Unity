@@ -139,6 +139,19 @@ namespace AroAro.DataCore.Tests
         }
 
         [UnityTest]
+        public IEnumerator Visibility_Binding_Can_Switch_Its_Own_Object_Back_On()
+        {
+            var m1 = Make<DataEntityBinding>("M1-visible", _host.gameObject);
+            m1.Bind("machine", "M1");
+            var vis = m1.gameObject.AddComponent<DataPropertyBinding>();
+            vis.Configure("machines", "temperature", "gameObject.active",
+                new ValueMapping { Kind = MappingKind.Linear, InputMin = 60, InputMax = 61, OutputMin = 0, OutputMax = 1 });
+            yield return Until(() => !m1.gameObject.activeSelf);       // 50 → 0 → hidden
+            Ctx.Datasets.GetTable("machines").Patch("M1", R(("temperature", 70.0)));
+            yield return Until(() => m1.gameObject.activeSelf);        // still listening while inactive
+        }
+
+        [UnityTest]
         public IEnumerator Entities_Follow_And_Drive_The_Shared_Selection()
         {
             var a = Make<DataEntityBinding>("A", _host.gameObject);

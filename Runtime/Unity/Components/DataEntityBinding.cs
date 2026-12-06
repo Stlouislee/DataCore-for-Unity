@@ -39,7 +39,9 @@ namespace AroAro.DataCore.UnityIntegration
 
         public void Bind(string type, string id, string selection = null)
         {
+            Unfollow();
             Unregister();
+            _selected = false;
             entityType = type;
             entityId = id;
             if (selection != null) selectionName = selection;

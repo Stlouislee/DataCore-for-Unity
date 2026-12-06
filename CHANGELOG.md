@@ -37,6 +37,24 @@
 - `IDataBindingAdapter` (Core) with Unity adapters for Transform, Renderer and GameObject.
 - Sample datasets through the extension registry (`context.Samples`): `anscombe`, `sensor-network`.
 
+### Review fixes (PR #173)
+- Operators inside queries and views (`compute` nodes) follow the job policy: no side-effect
+  operators, backend chosen under the query's `AllowRemoteExecution` (else `CapabilityNotSupportedException`),
+  memory budget via `QueryOptions.MemoryBudgetMB`; parameters and fields are checked by `Validate`/`Explain`.
+- Agent: read-only toolboxes cannot run operators through `execute_query`/`export_result`;
+  `AllowRemoteExecution` reaches queries; `InvokeJson` never throws; `run_operator` waits at most `MaxWait`.
+- MCP: non-object params/arguments → -32602; any internal failure → -32603 (the stdio loop survives).
+- HTTP: a bearer token is generated unless anonymous access is chosen; requests with an Origin are
+  refused and posts must be JSON; requests are served concurrently.
+- Views can be operator inputs; the memory budget is checked before inputs are read (dataset and query inputs).
+- Operators: `linear_regression` standardizes features (large offsets and tiny units both work);
+  output schemas keep keys and roles; `normalize` ignores duplicate fields; `one_hot`, `correlation`,
+  `fill_missing` and `linear_regression` validate more before running; aliases of aliases resolve;
+  remote providers are recognised by `IsRemote`, not by name.
+- Unity: a binding that hides its own GameObject can show it again; shared binding views are released
+  with their last binding; views stay while others subscribe; `DataEntityBinding.Bind` re-follows;
+  `DataOperatorComponent` replaces its output only after the new table is built and reports cancellation.
+
 ## 0.10.0 (P3 — reactive runtime)
 
 Views that stay up to date, parameters and selections that drive them, in

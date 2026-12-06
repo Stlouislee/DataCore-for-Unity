@@ -77,7 +77,8 @@ namespace AroAro.DataCore.UnityIntegration
         {
             _subscription?.Dispose();
             _subscription = null;
-            if (_ownsView) _view?.Dispose();
+            // A view others still subscribe to (e.g. another component that attached by name) stays.
+            if (_ownsView && _view != null && _view.SubscriberCount == 0) _view.Dispose();
             _view = null;
         }
 

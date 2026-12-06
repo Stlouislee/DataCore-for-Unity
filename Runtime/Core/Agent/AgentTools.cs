@@ -72,6 +72,9 @@ namespace AroAro.DataCore.Agent
         /// <summary>Rows returned by a query or an operator output at most (results are marked truncated). Default 200.</summary>
         public int MaxRows { get; set; } = 200;
 
+        /// <summary>How long <c>run_operator</c> waits for a result before returning the running job. Default 30 s.</summary>
+        public TimeSpan MaxWait { get; set; } = TimeSpan.FromSeconds(30);
+
         /// <summary>Name recorded as the source of parameter and selection changes. Default "agent".</summary>
         public string Source { get; set; } = "agent";
     }
@@ -97,7 +100,7 @@ namespace AroAro.DataCore.Agent
         public AgentToolOptions Options { get; }
 
         /// <summary>The tools this toolbox exposes under its options (mutation tools only when allowed).</summary>
-        public IReadOnlyList<AgentTool> Tools => _tools.Values.Where(Allowed).OrderBy(t => t.Name, StringComparer.Ordinal).ToList();
+        public IReadOnlyList<AgentTool> Tools { get { lock (_tools) return _tools.Values.Where(Allowed).OrderBy(t => t.Name, StringComparer.Ordinal).ToList(); } }
 
         /// <summary>All tool definitions as a JSON array (for LLM tool lists).</summary>
         public JsonNode ToolSchemas() => JsonNode.Array(Tools.Select(t => t.ToJson()));
@@ -150,6 +153,8 @@ namespace AroAro.DataCore.Agent
             }
             catch (FormatException ex) { return Error("invalid_arguments", ex.Message); }
             catch (AgentToolException ex) { return Error(ex.ToolCode, ex.Message); }
+            catch (OverflowException ex) { return Error("invalid_arguments", ex.Message); }
+            catch (Exception ex) { return Error("internal_error", ex.Message); }   // never throws to the transport
         }
 
         private static string Error(string code, string message)
@@ -190,7 +195,7 @@ namespace AroAro.DataCore.Agent
                 Schemas.Obj(new[] { "name" }, ("name", Schemas.Str())), a => Relationships(a.Required("name").AsString()));
 
             // Query
-            var planArgs = Schemas.Obj(("plan", Schemas.Any("Query IR (JSON plan, see PlanNode)")), ("sql", Schemas.Str("SQL text instead of a plan (only if raw queries are enabled)")),
+            var planArgs = Schemas.Obj(("plan", Schemas.Any("Query IR (JSON plan, see PlanNode)")), ("sql", Schemas.Str("SQL text instead of a plan (DataCore's SQL subset, compiled to the same IR)")),
                 ("parameters", Schemas.Any("Parameter values by name")));
             Add("validate_query", "query", ToolEffect.Read, "Checks a query plan and returns its result schema, or the error and where it is.",
                 planArgs, a =>
@@ -202,7 +207,7 @@ namespace AroAro.DataCore.Agent
                 planArgs, a => JsonNode.Object().Set("plan", _ctx.Queries.Explain(Plan(a), Params(a))));
             Add("execute_query", "query", ToolEffect.Read, "Runs a query and returns its rows (at most max_rows), schema and the dataset versions read.",
                 Schemas.Obj(("plan", Schemas.Any()), ("sql", Schemas.Str()), ("parameters", Schemas.Any()), ("max_rows", Schemas.Int())),
-                a => ResultJson(a.Has("sql") ? _ctx.Queries.ExecuteSql(a.Required("sql").AsString(), Params(a)) : _ctx.Queries.Execute(Plan(a), Params(a)), Rows(a)));
+                a => ResultJson(RunQuery(a), Rows(a)));
 
             // Computation
             Add("list_operators", "computation", ToolEffect.Read, "Lists operators (name, domain, description).",
@@ -275,7 +280,7 @@ namespace AroAro.DataCore.Agent
             Add("export_result", "artifacts", ToolEffect.Read, "Runs a query and returns all rows as CSV or JSON text.",
                 Schemas.Obj(("plan", Schemas.Any()), ("sql", Schemas.Str()), ("parameters", Schemas.Any()), ("format", Schemas.Str("csv | json"))), a =>
                 {
-                    var r = a.Has("sql") ? _ctx.Queries.ExecuteSql(a.Required("sql").AsString(), Params(a)) : _ctx.Queries.Execute(Plan(a), Params(a));
+                    var r = RunQuery(a);
                     string format = a.GetString("format", "csv");
                     return JsonNode.Object().Set("format", format).Set("rows", (long)r.Count).Set("content", format == "json" ? r.ToJson().ToJson() : Csv(r));
                 });
@@ -351,6 +356,25 @@ namespace AroAro.DataCore.Agent
             return o;
         }
 
+        /// <summary>Query options carrying this agent's remote-execution permission.</summary>
+        private QueryOptions QueryOptions() => new QueryOptions { AllowRemoteExecution = Options.AllowRemoteExecution };
+
+        /// <summary>Runs a plan or SQL, refusing operators for agents without interaction rights (they run computations).</summary>
+        private QueryResult RunQuery(JsonNode a)
+        {
+            if (a.Has("sql")) return _ctx.Queries.ExecuteSql(a.Required("sql").AsString(), Params(a), QueryOptions());
+            return _ctx.Queries.Execute(CheckedPlan(Plan(a)), Params(a), QueryOptions());
+        }
+
+        private PlanNode CheckedPlan(PlanNode plan)
+        {
+            if (!Options.AllowInteraction && Contains<ComputeNode>(plan))
+                throw new AgentToolException("not_permitted", "The plan runs an operator ('compute' node); this agent may not run computations.");
+            return plan;
+        }
+
+        private static bool Contains<T>(PlanNode p) where T : PlanNode => p is T || p.Inputs.Any(Contains<T>);
+
         private static PlanNode Plan(JsonNode a)
         {
             var p = a["plan"] ?? throw new AgentToolException("invalid_arguments", "Give a 'plan' (query IR) or 'sql'.");
@@ -420,12 +444,17 @@ namespace AroAro.DataCore.Agent
                     parameters[m.Key] = decl != null && m.Value.Kind != JsonKind.Null ? DataValues.FromJson(m.Value, decl.Type, _ctx.Types) : Untyped(m.Value);
                 }
             var options = new ExecutionOptions { AllowRemoteExecution = Options.AllowRemoteExecution };
-            if (a.Has("timeout_ms")) options.Timeout = TimeSpan.FromMilliseconds(a.GetInt64("timeout_ms"));
+            if (a.Has("timeout_ms"))
+            {
+                long ms = a.GetInt64("timeout_ms");
+                if (ms <= 0 || ms > (long)TimeSpan.FromDays(1).TotalMilliseconds) throw new AgentToolException("invalid_arguments", "timeout_ms must be between 1 and 86400000.");
+                options.Timeout = TimeSpan.FromMilliseconds(ms);
+            }
             if (a.Has("seed")) options.Seed = (int)a.GetInt64("seed");
             var job = _ctx.Jobs.Run(name, inputs, parameters, options);
             if (a.GetBoolean("wait", true))
             {
-                try { job.Wait(); }
+                try { job.Task.Wait(Options.MaxWait); }    // bounded: a long job is returned running; poll job_status
                 catch (Exception) { /* reported in the job status */ }
             }
             return JobJson(job, Rows(a));
@@ -534,7 +563,7 @@ namespace AroAro.DataCore.Agent
                 string port = a.GetString("output") ?? job.Result.Outputs.First(o => o.Value.Kind == PortKind.Table).Key;
                 return DatasetSummary(_ctx.Jobs.Materialize(job.Result, port, dataset, description));
             }
-            var r = _ctx.Queries.Execute(Plan(a), Params(a));
+            var r = _ctx.Queries.Execute(CheckedPlan(Plan(a)), Params(a), QueryOptions());
             var b = Schema.Builder();
             foreach (var f in r.Schema.Fields) b.Add(new Field(f.Name, f.Type).WithUnit(f.Unit).WithSemanticType(f.SemanticType).WithDescription(f.Description));
             var t = _ctx.Datasets.CreateTable(dataset, b.Build(), description ?? "Materialized query result");

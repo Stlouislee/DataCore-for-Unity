@@ -78,6 +78,9 @@ namespace AroAro.DataCore.Plan
 
         /// <summary>Allow execution providers that send data off the device (SPEC §17.2).</summary>
         public bool AllowRemoteExecution { get; set; }
+
+        /// <summary>Memory budget for operators run inside the query (compute nodes), like <c>ExecutionOptions.MemoryBudgetMB</c>.</summary>
+        public long? MemoryBudgetMB { get; set; }
     }
 
     /// <summary>Everything compilation and execution need: context, parameters, functions, limits.</summary>

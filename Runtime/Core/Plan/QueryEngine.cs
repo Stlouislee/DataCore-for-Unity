@@ -675,6 +675,19 @@ namespace AroAro.DataCore.Plan
                 else inputs[p.Name] = (p, CompileNode(plan, env, path + "/" + p.Name), null);
             }
             var schemas = inputs.Where(i => i.Value.Table != null).ToDictionary(i => i.Key, i => ResultSchema(i.Value.Table.Fields));
+            // The same policy as jobs (SPEC §17.2, §19): queries never run operators with side
+            // effects, and the backend must be one the operator and platform offer under the
+            // query's remote-execution permission.
+            if (d.HasSideEffects)
+                throw new CapabilityNotSupportedException("side-effects", $"operator '{d.Name}' has side effects and cannot run inside a query or view; run it as a job.");
+            var exec = new Compute.ExecutionOptions { AllowRemoteExecution = env.Options.AllowRemoteExecution, MemoryBudgetMB = env.Options.MemoryBudgetMB };
+            string backend = _context.Jobs.SelectBackend(d, exec);
+            // Parameters and fields are checked now (validate/explain), against empty inputs of the right shape.
+            var shapes = inputs.ToDictionary(i => i.Key, i => i.Value.Graph != null
+                ? Compute.OperatorValue.Of(Compute.GraphInput.From(i.Value.Graph))
+                : Compute.OperatorValue.Of(new Compute.RowSet(schemas[i.Key], Array.Empty<object[]>())));
+            var precheck = op.Validate(shapes, parameters);
+            if (!precheck.IsValid) throw new QueryValidationException($"Operator '{n.Name}': {string.Join(" ", precheck.Errors)}", path);
             Schema outSchema;
             try { outSchema = op.OutputSchema(port, schemas, parameters); }
             catch (DataCoreException ex) { throw new QueryValidationException(ex.Message, path); }
@@ -687,7 +700,8 @@ namespace AroAro.DataCore.Plan
                     : Compute.OperatorValue.Of(new Compute.RowSet(ResultSchema(i.Value.Table.Fields), i.Value.Table.Run(e).ToList())));
                 var check = op.Validate(values, parameters);
                 if (!check.IsValid) throw new QueryExecutionException($"Operator '{n.Name}': {string.Join(" ", check.Errors)}");
-                var ctx = new Compute.OperatorContext(_context, values, parameters, new Compute.ExecutionOptions(), "managed", null);
+                Compute.JobManager.CheckMemory(d, values, exec);
+                var ctx = new Compute.OperatorContext(_context, values, parameters, exec, backend, null);
                 var result = op.ExecuteAsync(ctx, e.Options.Cancellation).GetAwaiter().GetResult();
                 var table = result.Table(port);
                 var order = fields.Select(f => table.Schema.IndexOf(f.Name)).ToArray();

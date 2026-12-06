@@ -18,19 +18,25 @@ namespace AroAro.DataCore.Agent
     {
         private readonly AgentToolbox _toolbox;
 
-        public HttpApiAdapter(AgentToolbox toolbox, string bearerToken = null)
+        /// <param name="bearerToken">Token clients must send. When null a random one is generated (see <see cref="BearerToken"/>) unless <paramref name="allowAnonymous"/>.</param>
+        public HttpApiAdapter(AgentToolbox toolbox, string bearerToken = null, bool allowAnonymous = false)
         {
             _toolbox = toolbox ?? throw new ArgumentNullException(nameof(toolbox));
-            BearerToken = bearerToken;
+            BearerToken = bearerToken ?? (allowAnonymous ? null : Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N"));
         }
 
-        /// <summary>When set, every request must send <c>Authorization: Bearer &lt;token&gt;</c>.</summary>
+        /// <summary>Every request must send <c>Authorization: Bearer &lt;token&gt;</c> (null only when anonymous access was chosen explicitly).</summary>
         public string BearerToken { get; }
 
-        public (int Status, string Body) Handle(string method, string path, string body, string authorization = null)
+        /// <param name="origin">The request's Origin header. Requests from web pages (any Origin) are refused, so a browser tab cannot drive the API.</param>
+        /// <param name="contentType">POST bodies must be <c>application/json</c> (blocks cross-site "simple" form posts).</param>
+        public (int Status, string Body) Handle(string method, string path, string body, string authorization = null, string origin = null, string contentType = null)
         {
+            if (!string.IsNullOrEmpty(origin)) return (403, Error("forbidden", "Requests from web pages are not accepted."));
             if (BearerToken != null && authorization != "Bearer " + BearerToken)
                 return (401, Error("unauthorized", "Missing or wrong bearer token."));
+            if (method == "POST" && contentType != null && !contentType.StartsWith("application/json", StringComparison.OrdinalIgnoreCase))
+                return (415, Error("unsupported_media_type", "Send application/json."));
             path = (path ?? "/").Split('?')[0].TrimEnd('/');
             if (path == "") path = "/";
             if (method == "GET" && path == "/health") return (200, "{\"ok\":true}");
@@ -83,11 +89,18 @@ namespace AroAro.DataCore.Agent
                 HttpListenerContext c;
                 try { c = await _listener.GetContextAsync().ConfigureAwait(false); }
                 catch (Exception) when (_stop.IsCancellationRequested || !_listener.IsListening) { return; }
+                _ = Task.Run(() => Serve(c));   // one slow tool call does not block the others (e.g. cancel_job)
+            }
+        }
+
+        private async Task Serve(HttpListenerContext c)
+        {
                 try
                 {
                     string body;
                     using (var r = new StreamReader(c.Request.InputStream, Encoding.UTF8)) body = await r.ReadToEndAsync().ConfigureAwait(false);
-                    var (status, reply) = _adapter.Handle(c.Request.HttpMethod, c.Request.Url.AbsolutePath, body, c.Request.Headers["Authorization"]);
+                    var (status, reply) = _adapter.Handle(c.Request.HttpMethod, c.Request.Url.AbsolutePath, body, c.Request.Headers["Authorization"],
+                        c.Request.Headers["Origin"], c.Request.ContentType ?? "");
                     var bytes = Encoding.UTF8.GetBytes(reply);
                     c.Response.StatusCode = status;
                     c.Response.ContentType = "application/json; charset=utf-8";
@@ -96,7 +109,6 @@ namespace AroAro.DataCore.Agent
                 }
                 catch (Exception ex) { DataCoreLog.Exception(ex); try { c.Response.StatusCode = 500; } catch { } }
                 finally { try { c.Response.Close(); } catch { } }
-            }
         }
 
         public void Dispose()

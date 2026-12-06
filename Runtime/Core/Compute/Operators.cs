@@ -401,8 +401,8 @@ namespace AroAro.DataCore.Compute
         /// <summary>Another name for an operator (task-level names such as <c>community-detection</c>).</summary>
         public void Alias(string alias, string operatorName)
         {
-            if (!TryGet(operatorName, out _)) throw new ResourceNotFoundException("operator", operatorName);
-            lock (_ops) _aliases[alias] = operatorName;
+            if (!TryGet(operatorName, out var target)) throw new ResourceNotFoundException("operator", operatorName);
+            lock (_ops) _aliases[alias] = target.Descriptor.Name;   // aliases of aliases resolve to the operator
         }
 
         public bool TryGet(string name, out IDataOperator op)
