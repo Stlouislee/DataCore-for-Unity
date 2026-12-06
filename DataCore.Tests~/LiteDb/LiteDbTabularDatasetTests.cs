@@ -16,6 +16,7 @@ namespace DataCore.Tests.LiteDb
         private readonly string _dbPath;
         private readonly LiteDbDataStore _store;
         private readonly List<IDisposable> _toDispose = new();
+        private readonly IDisposable _rawQueries = AroAro.DataCore.Platform.RawQueryPolicy.Allow(); // this class tests ExecuteRaw
 
         public LiteDbTabularDatasetTests()
         {
@@ -25,6 +26,7 @@ namespace DataCore.Tests.LiteDb
 
         public void Dispose()
         {
+            _rawQueries.Dispose();
             try { _store.Dispose(); } catch { /* cleanup */ }
             try
             {

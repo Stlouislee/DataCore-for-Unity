@@ -83,6 +83,19 @@ namespace AroAro.DataCore.Model
         public DataCatalog Catalog { get; }
         public ChangeFeed Changes { get; }
         public ExtensionRegistry Extensions { get; }
+
+        private AroAro.DataCore.Plan.QueryEngine _queries;
+
+        /// <summary>Compiles and runs portable query plans over this context's datasets and sources (SPEC §7).</summary>
+        public AroAro.DataCore.Plan.QueryEngine Queries
+        {
+            get
+            {
+                ThrowIfDisposed();
+                if (_queries == null) Interlocked.CompareExchange(ref _queries, new AroAro.DataCore.Plan.QueryEngine(this), null);
+                return _queries;
+            }
+        }
         public StorageProviderInfo Storage => _storage.Info;
 
         public bool IsDisposed => _disposed;

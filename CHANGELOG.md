@@ -1,3 +1,36 @@
+## 0.9.0 (P2 — portable queries)
+
+A serializable query IR with a planner, a managed reference engine and pushdown, in
+`AroAro.DataCore.Plan` (Core) — `context.Queries`.
+
+### New Features
+- **Query IR** (`PlanNode`, `ScalarExpr`): scan, values, filter, project (computed columns, casts),
+  aggregate (count/sum/mean/min/max/variance/stddev/median/first/last, DISTINCT, custom
+  aggregates), sort, limit/offset, distinct, joins (inner/left/right/full/semi/anti, ON or
+  USING), union/intersect/difference (with ALL), window functions (row_number, rank,
+  dense_rank, lag, lead, cumulative and rolling aggregates), pivot/unpivot, graph neighbors
+  (BFS/DFS, depth range, edge type), shortest path (hops or weights), pattern matching, IN/EXISTS
+  subqueries, CASE, parameters, extension operators. Plans are JSON; the compact form of the
+  spec's example (`{"field":…,"op":"eq","parameter":…}`) is accepted.
+- **Front ends**: fluent C# (`Query.From(…).Where(…).GroupBy(…).Aggregate(Agg.Sum(…))`, keyset
+  paging with `PageAfter`/`NextCursor`) and a SQL SELECT subset (`context.Queries.ExecuteSql`).
+- **Planning**: type checking against schemas, capability matching (`CapabilityNotSupported`
+  when nothing can run a node), rule-based rewrites, key and index lookups, `Explain()` with
+  per-operator engines and row counts.
+- **Pushdown**: `IQuerySource`/`IPushdownSource`; `LiteDbQuerySource` runs filters and limits
+  inside LiteDB and is verified against the managed engine. `IExecutionProvider` runs whole
+  subtrees on another engine. Remote sources and providers need `AllowRemoteExecution`.
+- **Safety**: result-row, scanned-row and time limits, cancellation, classified errors
+  (`validation_error`, `execution_error`, `limit_exceeded`, `timeout`, `access_denied`,
+  `capability_not_supported`), an `IQueryAuthorizer` hook, exact decimal arithmetic and
+  integer overflow errors.
+- **Results**: columnar access (`Column<T>`), batch streaming (`Stream`), async execution, dataset
+  versions read, determinism flag; Arrow `RecordBatch` and IPC exchange (`ArrowExchange`, lossless).
+
+### ⚠️ Behaviour change
+- `ITabularDataset.ExecuteRaw` (raw LiteDB SQL) is disabled by default; set
+  `RawQueryPolicy.Enabled = true` (or `using (RawQueryPolicy.Allow())`) to opt in.
+
 ## 0.8.0 (P1 — core data model)
 
 A new data model in `AroAro.DataCore.Model` (Core assembly), built to the target spec. The

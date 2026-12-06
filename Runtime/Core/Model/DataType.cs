@@ -38,7 +38,9 @@ namespace AroAro.DataCore.Model
         Binary,
         BlobRef,
         /// <summary>A logical type contributed by an <see cref="IDataTypeProvider"/>.</summary>
-        Extension
+        Extension,
+        /// <summary>The type of an untyped <c>NULL</c> literal or an unknown parameter: compatible with every type.</summary>
+        Null
     }
 
     /// <summary>A named, typed member of a <see cref="DataTypeKind.Struct"/> type.</summary>
@@ -112,6 +114,9 @@ namespace AroAro.DataCore.Model
         public static readonly DataType Geometry = new DataType(DataTypeKind.Geometry);
         public static readonly DataType Binary = new DataType(DataTypeKind.Binary);
         public static readonly DataType BlobRef = new DataType(DataTypeKind.BlobRef);
+
+        /// <summary>The type of an untyped null (SQL <c>NULL</c>); only the missing value has it.</summary>
+        public static readonly DataType Null = new DataType(DataTypeKind.Null);
 
         /// <summary>A timestamp read and presented in the given zone (values are still UTC instants).</summary>
         public static DataType TimestampIn(string timeZone)
@@ -212,6 +217,7 @@ namespace AroAro.DataCore.Model
             DataTypeKind.Binary => "binary",
             DataTypeKind.BlobRef => "blob_ref",
             DataTypeKind.Extension => "extension",
+            DataTypeKind.Null => "null",
             _ => kind.ToString()
         };
 
@@ -285,6 +291,7 @@ namespace AroAro.DataCore.Model
                 case "geometry": return Geometry;
                 case "binary": case "bytes": return Binary;
                 case "blob_ref": case "blobref": return BlobRef;
+                case "null": return Null;
                 default: throw new FormatException($"Unknown data type '{name}'.");
             }
         }

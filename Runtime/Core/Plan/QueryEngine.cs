@@ -1,0 +1,742 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using AroAro.DataCore.Model;
+using AroAro.DataCore.Platform;
+using AroAro.DataCore.Serialization;
+
+namespace AroAro.DataCore.Plan
+{
+    /// <summary>
+    /// A third-party plan operator (SPEC §20 <c>IQueryOperator</c>): turns its node into a
+    /// physical node given the compiled inputs.
+    /// </summary>
+    public interface IQueryOperator
+    {
+        string Name { get; }
+
+        /// <summary>Output fields for the given inputs and arguments; throw <see cref="QueryValidationException"/> if invalid.</summary>
+        IReadOnlyList<QueryField> Describe(IReadOnlyList<IReadOnlyList<QueryField>> inputs, JsonNode arguments);
+
+        /// <summary>Produces output rows from materialized input rows.</summary>
+        IEnumerable<object[]> Execute(IReadOnlyList<IReadOnlyList<object[]>> inputs, JsonNode arguments, CancellationToken ct);
+    }
+
+    /// <summary>
+    /// Compiles and runs query plans for one <see cref="DataContext"/> (SPEC §7.2): validates
+    /// against schemas, matches capabilities, optimizes, pushes work to sources that can do it,
+    /// and runs the rest in the managed reference engine.
+    /// </summary>
+    public sealed class QueryEngine
+    {
+        private readonly DataContext _context;
+        private readonly ConcurrentDictionary<string, IQuerySource> _sources = new ConcurrentDictionary<string, IQuerySource>(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, IQueryOperator> _operators = new ConcurrentDictionary<string, IQueryOperator>(StringComparer.Ordinal);
+        private readonly ConcurrentDictionary<string, PlanNode> _named = new ConcurrentDictionary<string, PlanNode>(StringComparer.Ordinal);
+
+        internal QueryEngine(DataContext context)
+        {
+            _context = context;
+            Functions = new FunctionRegistry();
+        }
+
+        public FunctionRegistry Functions { get; }
+
+        private readonly List<IExecutionProvider> _providers = new List<IExecutionProvider>();
+
+        /// <summary>Optional authorization check run before every query (SPEC §7.2, §19).</summary>
+        public IQueryAuthorizer Authorizer { get; set; }
+
+        /// <summary>Adds an execution provider; providers are consulted in registration order.</summary>
+        public void RegisterProvider(IExecutionProvider provider)
+        {
+            if (provider == null) throw new ArgumentNullException(nameof(provider));
+            lock (_providers)
+            {
+                if (_providers.Any(p => p.Name == provider.Name)) throw new InvalidOperationException($"An execution provider '{provider.Name}' is already registered.");
+                _providers.Add(provider);
+            }
+            _context.Extensions.Register(new ExtensionDescriptor(ExtensionPoints.Execution, provider.Name, "1.0",
+                capabilities: provider.IsRemote ? new[] { "remote" } : Array.Empty<string>()), provider);
+        }
+
+        /// <summary>Makes an external source scannable by name (it shadows nothing: dataset names win).</summary>
+        public void RegisterSource(IQuerySource source)
+        {
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            if (!_sources.TryAdd(source.Name, source)) throw new InvalidOperationException($"A query source '{source.Name}' is already registered.");
+            _context.Catalog.Register(new CatalogEntry(ResourceKinds.Connector, "source:" + source.Name, source.Name, source,
+                schema: source.Schema, metadata: new Dictionary<string, string> { ["remote"] = source.IsRemote ? "true" : "false" }));
+        }
+
+        public void RegisterOperator(IQueryOperator op)
+        {
+            if (!_operators.TryAdd(op.Name, op)) throw new InvalidOperationException($"A query operator '{op.Name}' is already registered.");
+            _context.Extensions.Register(new ExtensionDescriptor(ExtensionPoints.QueryOperator, op.Name, "1.0"), op);
+        }
+
+        /// <summary>Saves a plan under a name (SPEC §7.1 Named Query); scan it with <c>Query.From("name")</c>.</summary>
+        public void SaveNamed(string name, PlanNode plan, string description = null)
+        {
+            if (string.IsNullOrEmpty(name)) throw new ArgumentException("A named query needs a name.", nameof(name));
+            Validate(plan, new ParameterValues()); // must at least bind (parameters may be missing)
+            _named[name] = plan ?? throw new ArgumentNullException(nameof(plan));
+            _context.Catalog.Unregister(ResourceKinds.Query, "query:" + name);
+            _context.Catalog.Register(new CatalogEntry(ResourceKinds.Query, "query:" + name, name, plan, description,
+                metadata: new Dictionary<string, string> { ["plan"] = plan.ToJsonText() }));
+        }
+
+        public bool TryGetNamed(string name, out PlanNode plan) => _named.TryGetValue(name, out plan);
+
+        // ── Public API ─────────────────────────────────────────────
+
+        /// <summary>Runs a plan and materializes the result.</summary>
+        public QueryResult Execute(PlanNode plan, ParameterValues parameters = null, QueryOptions options = null)
+        {
+            var env = new QueryEnvironment(_context, parameters, options, Functions, this);
+            var started = DateTime.UtcNow;
+            var physical = Compile(plan, env, "");
+            var rows = new List<object[]>();
+            try
+            {
+                foreach (var r in physical.Run(env))
+                {
+                    rows.Add(r);
+                    if (rows.Count > env.Options.MaxResultRows)
+                        throw new QueryLimitException("max_result_rows", env.Options.MaxResultRows, $"The result has more than {env.Options.MaxResultRows} rows; add a limit or raise MaxResultRows.");
+                }
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (DataCoreException) { throw; }
+            catch (Exception ex) { throw new QueryExecutionException("Query failed: " + ex.Message, ex); }
+            var schema = ResultSchema(physical.Fields);
+            return new QueryResult(schema, rows, physical, env, DateTime.UtcNow - started);
+        }
+
+        /// <summary>Parses SQL (see <see cref="SqlParser"/>) into a plan using this context's functions.</summary>
+        public PlanNode ParseSql(string sql) => SqlParser.Parse(sql, Functions);
+
+        /// <summary>Parses and runs SQL.</summary>
+        public QueryResult ExecuteSql(string sql, ParameterValues parameters = null, QueryOptions options = null)
+            => Execute(ParseSql(sql), parameters, options);
+
+        /// <summary>Runs a plan off the calling thread (where the platform has threads).</summary>
+        public Task<QueryResult> ExecuteAsync(PlanNode plan, ParameterValues parameters = null, QueryOptions options = null)
+            => _context.Platform.Scheduler.Run(() => Execute(plan, parameters, options), options?.Cancellation ?? default);
+
+        /// <summary>
+        /// Streams the result in batches without materializing it all (SPEC §18 Streaming Results /
+        /// Chunked Processing). The plan is compiled up front, so validation errors surface immediately.
+        /// </summary>
+        public QueryStream Stream(PlanNode plan, ParameterValues parameters = null, QueryOptions options = null, int batchSize = 1024)
+        {
+            var env = new QueryEnvironment(_context, parameters, options, Functions, this);
+            var physical = Compile(plan, env, "");
+            return new QueryStream(ResultSchema(physical.Fields), physical, env, batchSize);
+        }
+
+        /// <summary>Checks a plan against current schemas without running it; returns the output schema.</summary>
+        /// <exception cref="QueryValidationException">The plan is invalid.</exception>
+        public Schema Validate(PlanNode plan, ParameterValues parameters = null)
+        {
+            var env = new QueryEnvironment(_context, parameters, null, Functions, this) { ValidateOnly = true };
+            return ResultSchema(Compile(plan, env, "").Fields);
+        }
+
+        /// <summary>The optimized physical plan as text: operators, engines, output fields (SPEC §7.2 执行计划解释).</summary>
+        public string Explain(PlanNode plan, ParameterValues parameters = null, QueryOptions options = null)
+        {
+            var env = new QueryEnvironment(_context, parameters, options, Functions, this) { ValidateOnly = parameters == null };
+            var sb = new StringBuilder();
+            Compile(plan, env, "").Explain(sb, 0, analyze: false);
+            return sb.ToString();
+        }
+
+        private static Schema ResultSchema(IReadOnlyList<QueryField> fields)
+        {
+            var b = Schema.Builder();
+            foreach (var f in fields) b.Add(f.ToField());
+            return b.Build();
+        }
+
+        // ── Compilation ────────────────────────────────────────────
+
+        internal PhysicalNode Compile(PlanNode plan, QueryEnvironment env, string path)
+        {
+            if (plan == null) throw new QueryValidationException("Missing plan.", path);
+            plan = Optimizer.Optimize(plan);
+            var physical = CompileNode(plan, env, path);
+            if (path.Length == 0 && Authorizer != null && !env.ValidateOnly)
+            {
+                var engines = new HashSet<string>(StringComparer.Ordinal);
+                void Walk(PhysicalNode n) { engines.Add(n.Engine); foreach (var c in n.Children) Walk(c); }
+                Walk(physical);
+                Authorizer.Authorize(new QueryAccess(plan, env.DatasetsRead.ToList(), env.UsesRemote, engines));
+            }
+            return physical;
+        }
+
+        private PhysicalNode CompileNode(PlanNode plan, QueryEnvironment env, string path)
+        {
+            path = path.Length == 0 ? plan.Operator : path + "/" + plan.Operator;
+            var exprs = new ExprCompiler(env);
+            if (env.Options.AllowPushdown && !(plan is ScanNode))
+            {
+                IExecutionProvider provider;
+                lock (_providers) provider = _providers.FirstOrDefault(p => (!p.IsRemote || env.Options.AllowRemoteExecution) && p.CanExecute(plan));
+                if (provider != null)
+                {
+                    // Validate with the managed compiler (fixes the output fields), then hand the subtree over.
+                    var managed = CompileNodeManaged(plan, env, path);
+                    if (provider.IsRemote) env.UsesRemote = true;
+                    return new ProviderOp(provider, plan, managed.Fields);
+                }
+            }
+            return CompileNodeManaged(plan, env, path);
+        }
+
+        private PhysicalNode CompileNodeManaged(PlanNode plan, QueryEnvironment env, string path)
+        {
+            var exprs = new ExprCompiler(env);
+            switch (plan)
+            {
+                case ScanNode s: return Scan(s, env, path, null);
+                case ValuesNode v: return new ValuesScan(v.Schema.Fields.Select(f => new QueryField(f.Name, f.Type, null, f)).ToList(), v.Rows);
+                case FilterNode f:
+                    {
+                        if (f.Input is ScanNode scan) return Scan(scan, env, path, f.Predicate);
+                        var input = CompileNode(f.Input, env, path);
+                        return new FilterOp(input, exprs.CompilePredicate(f.Predicate, new Scope(input.Fields), path), Describe(f.Predicate));
+                    }
+                case ProjectNode p:
+                    {
+                        var input = CompileNode(p.Input, env, path);
+                        var scope = new Scope(input.Fields);
+                        var compiled = p.Fields.Select(x => exprs.Compile(x.Expr, scope, path + "/" + x.Name)).ToArray();
+                        var fields = p.Fields.Select((x, i) => x.Expr is ColumnExpr c
+                            ? input.Fields[scope.Resolve(c.Name, path)].Unqualified(x.Name)
+                            : new QueryField(x.Name, compiled[i].Type)).ToList();
+                        return new ProjectOp(input, fields, compiled);
+                    }
+                case AggregateNode a: return Aggregate(a, env, exprs, path);
+                case SortNode s:
+                    {
+                        var input = CompileNode(s.Input, env, path);
+                        var scope = new Scope(input.Fields);
+                        var keys = s.Keys.Select(k =>
+                        {
+                            var c = exprs.Compile(k.Expr, scope, path);
+                            if (!c.Type.IsOrderable) throw new QueryValidationException($"Cannot sort by {c.Type}.", path);
+                            return (c, k.Descending, k.NullsFirst);
+                        }).ToArray();
+                        return new SortOp(input, keys, string.Join(", ", s.Keys.Select(k => Describe(k.Expr) + (k.Descending ? " desc" : ""))));
+                    }
+                case LimitNode l:
+                    {
+                        if (l.Input is ScanNode scan && l.Offset == 0) return Scan(scan, env, path, null, l.Limit);
+                        if (l.Input is FilterNode fl && fl.Input is ScanNode fs && l.Offset == 0) return Scan(fs, env, path, fl.Predicate, l.Limit);
+                        return new LimitOp(CompileNode(l.Input, env, path), l.Limit, l.Offset);
+                    }
+                case DistinctNode d: return new DistinctOp(CompileNode(d.Input, env, path));
+                case AliasNode al: return Requalify(CompileNode(al.Input, env, path), al.Alias);
+                case JoinNode j: return Join(j, env, exprs, path);
+                case SetOpNode s: return SetOp(s, env, path);
+                case WindowNode w: return Window(w, env, exprs, path);
+                case PivotNode p: return Pivot(p, env, exprs, path);
+                case UnpivotNode u: return Unpivot(u, env, path);
+                case GraphNeighborsNode g: return GraphOperators.Neighbors(g, env, exprs, path);
+                case ShortestPathNode sp: return GraphOperators.ShortestPath(sp, env, exprs, path);
+                case PatternMatchNode m: return GraphOperators.Match(m, env, exprs, path);
+                case ExtensionOperatorNode x: return Extension(x, env, path);
+                default: throw new CapabilityNotSupportedException("plan-operator:" + plan.Operator, "no engine can run it.");
+            }
+        }
+
+        internal static string Describe(ScalarExpr e)
+        {
+            switch (e)
+            {
+                case ColumnExpr c: return c.Name;
+                case LiteralExpr l: return l.Value is string s ? "'" + s + "'" : DataValues.ToCanonicalString(l.Value) ?? "null";
+                case ParameterExpr p: return ":" + p.Name;
+                case BinaryExpr b: return "(" + Describe(b.Left) + " " + ScalarExpr.Snake(b.Operator.ToString()) + " " + Describe(b.Right) + ")";
+                case UnaryExpr u: return ScalarExpr.Snake(u.Operator.ToString()) + "(" + Describe(u.Operand) + ")";
+                case CallExpr c: return c.Function + "(" + string.Join(", ", c.Args.Select(Describe)) + ")";
+                case InExpr i: return Describe(i.Operand) + (i.Negated ? " not in " : " in ") + (i.ListParameter != null ? ":" + i.ListParameter : "(" + string.Join(", ", i.Values.Select(Describe)) + ")");
+                case CastExpr c: return "cast(" + Describe(c.Operand) + " as " + c.Type + ")";
+                default: return e.Kind;
+            }
+        }
+
+        // ── Scans, with index lookup and pushdown ──────────────────
+
+        private PhysicalNode Scan(ScanNode s, QueryEnvironment env, string path, ScalarExpr predicate, long? limit = null)
+        {
+            var exprs = new ExprCompiler(env);
+            if (_context.Datasets.TryGet(s.Dataset, out var dataset))
+            {
+                var (fields, records, detail) = DatasetRecords(dataset, s, env, predicate, out var residual);
+                PhysicalNode node = new DatasetScan(fields, records, detail);
+                if (residual != null) node = new FilterOp(node, exprs.CompilePredicate(residual, new Scope(fields), path), Describe(residual));
+                if (limit.HasValue) node = new LimitOp(node, limit, 0);
+                return node;
+            }
+            if (_named.TryGetValue(s.Dataset, out var named))
+            {
+                env.DatasetsRead.Add(s.Dataset);
+                PhysicalNode node = CompileNode(Optimizer.Optimize(named), env, path + "/named:" + s.Dataset);
+                if (s.Alias != null) node = Requalify(node, s.Alias);
+                if (predicate != null) node = new FilterOp(node, exprs.CompilePredicate(predicate, new Scope(node.Fields), path), Describe(predicate));
+                if (limit.HasValue) node = new LimitOp(node, limit, 0);
+                return node;
+            }
+            if (_sources.TryGetValue(s.Dataset, out var source))
+            {
+                if (source.IsRemote && !env.Options.AllowRemoteExecution)
+                    throw new CapabilityNotSupportedException("remote-execution", $"source '{source.Name}' is remote and the query does not allow remote execution.");
+                if (source.IsRemote) env.UsesRemote = true;
+                string q = s.Alias ?? s.Dataset;
+                var fields = source.Schema.Fields.Select(f => new QueryField(f.Name, f.Type, q, f)).ToList();
+                env.DatasetsRead.Add(source.Name);
+                ScalarExpr pushed = null, residual = predicate;
+                if (predicate != null && env.Options.AllowPushdown && source is IPushdownSource ps)
+                {
+                    // Push the conjuncts the source accepts; keep the rest in the managed engine.
+                    var conj = BinaryExpr.Conjuncts(BindParameters(predicate, env, path)).ToList();
+                    var accepted = conj.Where(ps.CanFilter).ToList();
+                    pushed = BinaryExpr.AndAll(accepted);
+                    residual = BinaryExpr.AndAll(conj.Except(accepted));
+                }
+                long? pushedLimit = env.Options.AllowPushdown && source is IPushdownSource && residual == null ? limit : null;
+                // Validates the pushed condition and doubles as the fallback if the source declines at run time.
+                var fallback = pushed != null ? new ExprCompiler(env).CompilePredicate(pushed, new Scope(fields), path) : null;
+                PhysicalNode node = new SourceScan(source, fields, pushed, pushedLimit, fallback);
+                if (residual != null) node = new FilterOp(node, exprs.CompilePredicate(residual, new Scope(fields), path), Describe(residual));
+                if (limit.HasValue && pushedLimit == null) node = new LimitOp(node, limit, 0);
+                return node;
+            }
+            throw new QueryValidationException($"Unknown dataset '{s.Dataset}'.", path);
+        }
+
+        /// <summary>Replaces parameters with literals so a source can push the condition down.</summary>
+        private static ScalarExpr BindParameters(ScalarExpr e, QueryEnvironment env, string path)
+        {
+            if (e is ParameterExpr p)
+            {
+                var (v, t) = env.Parameter(p.Name, path);
+                return new LiteralExpr(v, t);
+            }
+            if (e is InExpr i && i.ListParameter != null)
+            {
+                var (v, _) = env.Parameter(i.ListParameter, path, list: true);
+                var items = v == null ? new List<ScalarExpr>() : ((System.Collections.IEnumerable)v).Cast<object>().Select(x => (ScalarExpr)new LiteralExpr(x)).ToList();
+                return new InExpr(BindParameters(i.Operand, env, path), items, i.Negated);
+            }
+            var children = e.Children.ToList();
+            if (children.Count == 0) return e;
+            return e.WithChildren(children.Select(c => BindParameters(c, env, path)).ToList());
+        }
+
+        private (List<QueryField>, Func<IEnumerable<DataRecord>>, string) DatasetRecords(Dataset dataset, ScanNode s, QueryEnvironment env, ScalarExpr predicate, out ScalarExpr residual)
+        {
+            string q = s.Alias ?? s.Dataset;
+            env.DatasetsRead.Add(dataset.Name);
+            env.VersionsRead[dataset.Name] = dataset.Version;
+            residual = predicate;
+            switch (dataset)
+            {
+                case DataTable t:
+                    {
+                        if (s.Collection != null && s.Collection != DataTable.RowsCollection)
+                            throw new QueryValidationException($"Table '{s.Dataset}' has no collection '{s.Collection}'.", "scan");
+                        var schema = t.Schema;
+                        var fields = schema.Fields.Select(f => new QueryField(f.Name, f.Type, q, f)).ToList();
+                        // Key or index lookup for an equality conjunct on a key/unique/indexed field.
+                        if (predicate != null)
+                        {
+                            var conj = BinaryExpr.Conjuncts(predicate).ToList();
+                            foreach (var c in conj)
+                            {
+                                if (!(c is BinaryExpr b) || b.Operator != BinaryOperator.Equal || !(b.Left is ColumnExpr col)) continue;
+                                if (!(b.Right is LiteralExpr || b.Right is ParameterExpr)) continue;
+                                if (!schema.TryGetField(col.Name.StartsWith(q + ".", StringComparison.Ordinal) ? col.Name.Substring(q.Length + 1) : col.Name, out var f)) continue;
+                                bool isKey = schema.PrimaryKey.Count == 1 && schema.PrimaryKey[0] == f.Name;
+                                if (!isKey && !f.Unique && !f.Indexed) continue;
+                                var value = new ExprCompiler(env).Compile(b.Right, new Scope(fields), "scan").Eval(null);
+                                if (env.ValidateOnly && value == null) break;
+                                if (!DataValues.TryNormalize(value, f.Type, out var key, out _, _context.Types)) break; // let the filter report the mismatch
+                                residual = BinaryExpr.AndAll(conj.Where(x => !ReferenceEquals(x, c)));
+                                string detail = $"{s.Dataset} {(isKey ? "key" : "index")} lookup {f.Name} = {DataValues.ToCanonicalString(key)}";
+                                return (fields, () => key == null ? Enumerable.Empty<DataRecord>() : isKey ? (t.Find(key) is DataRecord r ? new[] { r } : Array.Empty<DataRecord>()) : t.FindBy(f.Name, key), detail);
+                            }
+                        }
+                        return (fields, () => t.Snapshot().Records, s.Dataset + " full scan");
+                    }
+                case DataGraph g:
+                    {
+                        string col = s.Collection ?? DataGraph.NodesCollection;
+                        Schema schema = col == DataGraph.NodesCollection ? g.NodeSchema : col == DataGraph.EdgesCollection ? g.EdgeSchema
+                            : throw new QueryValidationException($"Graph '{s.Dataset}' has collections 'nodes' and 'edges', not '{col}'.", "scan");
+                        var fields = schema.Fields.Select(f => new QueryField(f.Name, f.Type, q, f)).ToList();
+                        return (fields, () => col == DataGraph.NodesCollection ? (IEnumerable<DataRecord>)g.Snapshot().Nodes : g.Snapshot().Edges, $"{s.Dataset}.{col} full scan");
+                    }
+                default:
+                    throw new CapabilityNotSupportedException("scan:" + dataset.Kind, "this dataset kind cannot be queried yet.");
+            }
+        }
+
+        private static PhysicalNode Requalify(PhysicalNode node, string alias)
+            => new ProjectOp(node, node.Fields.Select(f => new QueryField(f.BaseName, f.Type, alias, f.Source)).ToList(),
+                node.Fields.Select((f, i) => new Compiled(f.Type, r => r[i])).ToArray());
+
+        // ── Aggregation ────────────────────────────────────────────
+
+        private PhysicalNode Aggregate(AggregateNode a, QueryEnvironment env, ExprCompiler exprs, string path)
+        {
+            var input = CompileNode(a.Input, env, path);
+            var scope = new Scope(input.Fields);
+            var groups = a.GroupBy.Select(g => exprs.Compile(g.Expr, scope, path + "/" + g.Name)).ToArray();
+            var fields = a.GroupBy.Select((g, i) => g.Expr is ColumnExpr c ? input.Fields[scope.Resolve(c.Name, path)].Unqualified(g.Name) : new QueryField(g.Name, groups[i].Type)).ToList();
+            var aggs = new List<(IAggregateFunction, Compiled, DataType, bool)>();
+            foreach (var call in a.Aggregates)
+            {
+                var (fn, arg, argType, result) = ResolveAggregate(call, scope, exprs, path);
+                aggs.Add((fn, arg, argType, call.Distinct));
+                fields.Add(new QueryField(call.Name, result, null, call.Argument is ColumnExpr ac && (call.Function == "min" || call.Function == "max" || call.Function == "sum" || call.Function == "mean" || call.Function == "avg") ? input.Fields[scope.Resolve(ac.Name, path)].Source : null));
+            }
+            var dup = fields.GroupBy(f => f.Name).FirstOrDefault(g => g.Count() > 1);
+            if (dup != null) throw new QueryValidationException($"Duplicate output field '{dup.Key}'.", path);
+            return new AggregateOp(input, fields, groups, aggs.ToArray());
+        }
+
+        private (IAggregateFunction, Compiled, DataType, DataType) ResolveAggregate(AggregateCall call, Scope scope, ExprCompiler exprs, string path)
+        {
+            string name = call.Function == "count" && call.Distinct ? "count" : call.Function;
+            if (!Functions.TryGetAggregate(name, out var fn)) throw new QueryValidationException($"Unknown aggregate '{call.Function}'.", path);
+            var arg = call.Argument != null ? exprs.Compile(call.Argument, scope, path + "/" + call.Name) : null;
+            if (!fn.TryResolve(arg?.Type, out var result, out var err)) throw new QueryValidationException($"{call.Name}: {err}", path);
+            return (fn, arg, arg?.Type, result);
+        }
+
+        // ── Joins ──────────────────────────────────────────────────
+
+        private PhysicalNode Join(JoinNode j, QueryEnvironment env, ExprCompiler exprs, string path)
+        {
+            var left = CompileNode(j.Left, env, path + "/left");
+            var right = CompileNode(j.Right, env, path + "/right");
+            var lq = QualifierOf(j.Left, "left");
+            var rq = QualifierOf(j.Right, "right");
+            var lf = left.Fields.Select(f => f.Qualifier == null ? new QueryField(f.Name, f.Type, lq, f.Source) : f).ToList();
+            var rf = right.Fields.Select(f => f.Qualifier == null ? new QueryField(f.Name, f.Type, rq, f.Source) : f).ToList();
+            if (lf.Where(f => f.Qualifier != null).Select(f => f.Qualifier).Intersect(rf.Where(f => f.Qualifier != null).Select(f => f.Qualifier)).Any())
+                throw new QueryValidationException("Both join inputs have the same alias; give one an alias.", path);
+            var combined = lf.Concat(rf).ToList();
+            var scope = new Scope(combined);
+
+            var leftKeys = new List<Compiled>();
+            var rightKeys = new List<Compiled>();
+            ScalarExpr residualExpr = null;
+            var coalesce = new List<(int, int)>();
+            if (j.Using != null)
+            {
+                foreach (var u in j.Using)
+                {
+                    int li = new Scope(lf).Resolve(u, path + "/using");
+                    int ri = new Scope(rf).Resolve(u, path + "/using");
+                    if (!TypeRules.Comparable(lf[li].Type, rf[ri].Type)) throw new QueryValidationException($"Join field '{u}' has types {lf[li].Type} and {rf[ri].Type}.", path);
+                    leftKeys.Add(new Compiled(lf[li].Type, r => r[li]));
+                    rightKeys.Add(new Compiled(rf[ri].Type, r => r[ri]));
+                    coalesce.Add((li, ri));
+                }
+                if (j.On != null) residualExpr = j.On;
+            }
+            else
+            {
+                // Equality conjuncts between one left and one right field become hash keys.
+                var rest = new List<ScalarExpr>();
+                foreach (var c in BinaryExpr.Conjuncts(j.On))
+                {
+                    if (c is BinaryExpr b && b.Operator == BinaryOperator.Equal && b.Left is ColumnExpr x && b.Right is ColumnExpr y)
+                    {
+                        int xi = scope.Resolve(x.Name, path), yi = scope.Resolve(y.Name, path);
+                        if (xi < lf.Count && yi >= lf.Count || yi < lf.Count && xi >= lf.Count)
+                        {
+                            int l = Math.Min(xi, yi), r = Math.Max(xi, yi) - lf.Count;
+                            if (!TypeRules.Comparable(lf[l].Type, rf[r].Type)) throw new QueryValidationException($"Cannot join {lf[l].Type} with {rf[r].Type}.", path);
+                            leftKeys.Add(new Compiled(lf[l].Type, row => row[l]));
+                            rightKeys.Add(new Compiled(rf[r].Type, row => row[r]));
+                            continue;
+                        }
+                    }
+                    rest.Add(c);
+                }
+                residualExpr = BinaryExpr.AndAll(rest);
+            }
+            var residual = residualExpr != null ? exprs.CompilePredicate(residualExpr, scope, path + "/on") : null;
+
+            // Output: left fields, then right fields (semi/anti: left only); using fields once, coalesced.
+            var outputMap = new List<int>();
+            var outFields = new List<QueryField>();
+            var usingRight = new HashSet<int>(coalesce.Select(c => c.Item2));
+            for (int i = 0; i < lf.Count; i++)
+            {
+                int k = coalesce.FindIndex(c => c.Item1 == i);
+                outputMap.Add(k >= 0 && (j.Kind == JoinKind.Right || j.Kind == JoinKind.Full) ? -1 - k : i);
+                outFields.Add(k >= 0 ? lf[i].Unqualified(lf[i].BaseName) : lf[i]);
+            }
+            if (j.Kind != JoinKind.Semi && j.Kind != JoinKind.Anti)
+                for (int i = 0; i < rf.Count; i++)
+                {
+                    if (usingRight.Contains(i)) continue;
+                    outputMap.Add(lf.Count + i);
+                    outFields.Add(rf[i]);
+                }
+            // Names: bare unless they collide, then alias-qualified.
+            var counts = outFields.GroupBy(f => f.BaseName).ToDictionary(g => g.Key, g => g.Count());
+            outFields = outFields.Select(f => counts[f.BaseName] > 1 && f.Qualifier != null ? f.Renamed(f.Qualifier + "." + f.BaseName) : f.Renamed(f.BaseName)).ToList();
+            return new JoinOp(j.Kind, left, right, outFields, leftKeys.ToArray(), rightKeys.ToArray(), residual, outputMap.ToArray(), coalesce.ToArray());
+        }
+
+        private static string QualifierOf(PlanNode n, string fallback) => n switch
+        {
+            ScanNode s => s.Alias ?? s.Dataset,
+            AliasNode a => a.Alias,
+            FilterNode f => QualifierOf(f.Input, fallback),
+            _ => fallback
+        };
+
+        private PhysicalNode SetOp(SetOpNode s, QueryEnvironment env, string path)
+        {
+            var left = CompileNode(s.Left, env, path + "/left");
+            var right = CompileNode(s.Right, env, path + "/right");
+            if (left.Fields.Count != right.Fields.Count) throw new QueryValidationException($"Set operation inputs have {left.Fields.Count} and {right.Fields.Count} fields.", path);
+            var fields = new List<QueryField>();
+            for (int i = 0; i < left.Fields.Count; i++)
+            {
+                if (!TypeRules.TryCommon(left.Fields[i].Type, right.Fields[i].Type, out var t))
+                    throw new QueryValidationException($"Field {i + 1} has types {left.Fields[i].Type} and {right.Fields[i].Type}.", path);
+                fields.Add(new QueryField(left.Fields[i].BaseName, t, null, left.Fields[i].Source));
+            }
+            return new SetOpExec(s.Kind, s.All, left, right, fields);
+        }
+
+        // ── Windows, pivot, unpivot ─────────────────────────────────
+
+        private PhysicalNode Window(WindowNode w, QueryEnvironment env, ExprCompiler exprs, string path)
+        {
+            var input = CompileNode(w.Input, env, path);
+            var scope = new Scope(input.Fields);
+            var fields = input.Fields.ToList();
+            var fns = new List<WindowOp.Fn>();
+            foreach (var call in w.Functions)
+            {
+                var fn = new WindowOp.Fn
+                {
+                    Function = call.Function,
+                    Args = call.Args.Select(a => exprs.Compile(a, scope, path + "/" + call.Name)).ToArray(),
+                    Partition = call.PartitionBy.Select(p => exprs.Compile(p, scope, path)).ToArray(),
+                    Order = call.OrderBy.Select(k => (exprs.Compile(k.Expr, scope, path), k.Descending, k.NullsFirst)).ToArray(),
+                    Preceding = call.Preceding,
+                    Following = call.Following
+                };
+                switch (call.Function)
+                {
+                    case "row_number":
+                    case "rank":
+                    case "dense_rank":
+                        if ((call.Function != "row_number") && fn.Order.Length == 0) throw new QueryValidationException($"{call.Function} needs an order.", path);
+                        fn.ResultType = DataType.Int64;
+                        break;
+                    case "lag":
+                    case "lead":
+                        if (fn.Args.Length == 0 || fn.Args.Length > 3) throw new QueryValidationException($"{call.Function}(value[, offset[, default]])", path);
+                        if (fn.Args.Length > 1 && (!fn.Args[1].IsConstant || !fn.Args[1].Type.IsInteger)) throw new QueryValidationException($"{call.Function} offset must be a constant integer.", path);
+                        fn.ResultType = fn.Args[0].Type;
+                        break;
+                    default:
+                        if (!Functions.TryGetAggregate(call.Function, out var agg)) throw new QueryValidationException($"Unknown window function '{call.Function}'.", path);
+                        fn.Aggregate = agg;
+                        fn.ArgType = fn.Args.Length > 0 ? fn.Args[0].Type : null;
+                        if (!agg.TryResolve(fn.ArgType, out var rt, out var err)) throw new QueryValidationException($"{call.Name}: {err}", path);
+                        fn.ResultType = rt;
+                        break;
+                }
+                fns.Add(fn);
+                fields.Add(new QueryField(call.Name, fn.ResultType));
+            }
+            if (fields.GroupBy(f => f.Name).Any(g => g.Count() > 1)) throw new QueryValidationException("Window output names clash with input fields.", path);
+            return new WindowOp(input, fields, fns.ToArray());
+        }
+
+        private PhysicalNode Pivot(PivotNode p, QueryEnvironment env, ExprCompiler exprs, string path)
+        {
+            var input = CompileNode(p.Input, env, path);
+            var scope = new Scope(input.Fields);
+            var rowIdx = p.Rows.Select(r => scope.Resolve(r, path)).ToArray();
+            int colIdx = scope.Resolve(p.Column, path);
+            var (fn, arg, argType, result) = ResolveAggregate(p.Aggregate, scope, exprs, path);
+            var values = p.Values.Select(v =>
+            {
+                if (!TypeRules.Comparable(v.Type, input.Fields[colIdx].Type)) throw new QueryValidationException($"Pivot value {DataValues.ToCanonicalString(v.Value)} cannot match {input.Fields[colIdx].Type}.", path);
+                return DataValues.TryNormalize(v.Value, input.Fields[colIdx].Type, out var n, out _) ? n : v.Value;
+            }).ToArray();
+            var fields = rowIdx.Select(i => input.Fields[i].Unqualified(input.Fields[i].BaseName)).ToList();
+            fields.AddRange(values.Select(v => new QueryField(DataValues.ToCanonicalString(v) ?? "null", result)));
+            if (fields.GroupBy(f => f.Name).Any(g => g.Count() > 1)) throw new QueryValidationException("Pivot output names clash.", path);
+            return new PivotOp(input, fields, rowIdx, colIdx, values, fn, arg, argType);
+        }
+
+        private PhysicalNode Unpivot(UnpivotNode u, QueryEnvironment env, string path)
+        {
+            var input = CompileNode(u.Input, env, path);
+            var scope = new Scope(input.Fields);
+            var cols = u.Columns.Select(c => scope.Resolve(c, path)).ToArray();
+            DataType t = input.Fields[cols[0]].Type;
+            foreach (var c in cols.Skip(1))
+                if (!TypeRules.TryCommon(t, input.Fields[c].Type, out t)) throw new QueryValidationException($"Unpivot columns have no common type.", path);
+            var keep = Enumerable.Range(0, input.Fields.Count).Where(i => !cols.Contains(i)).ToArray();
+            var fields = keep.Select(i => input.Fields[i].Unqualified(input.Fields[i].BaseName)).ToList();
+            fields.Add(new QueryField(u.NameField, DataType.String));
+            fields.Add(new QueryField(u.ValueField, t));
+            return new UnpivotOp(input, fields, keep, cols, cols.Select(c => input.Fields[c].BaseName).ToArray(), t);
+        }
+
+        private PhysicalNode Extension(ExtensionOperatorNode x, QueryEnvironment env, string path)
+        {
+            if (!_operators.TryGetValue(x.Name, out var op))
+                throw new CapabilityNotSupportedException("query-operator:" + x.Name, "no operator with this name is registered.");
+            var inputs = x.InputNodes.Select((n, i) => CompileNode(n, env, path + "/" + i)).ToArray();
+            var fields = op.Describe(inputs.Select(i => i.Fields).ToList(), x.Arguments);
+            return new MultiInputOp(x.Name, fields, inputs, (e, rows) => op.Execute(rows, x.Arguments, e.Options.Cancellation));
+        }
+    }
+
+    /// <summary>Extension operator node with several materialized inputs.</summary>
+    internal sealed class MultiInputOp : PhysicalNode
+    {
+        private readonly Func<QueryEnvironment, IReadOnlyList<IReadOnlyList<object[]>>, IEnumerable<object[]>> _run;
+        private readonly string _name;
+
+        public MultiInputOp(string name, IReadOnlyList<QueryField> fields, PhysicalNode[] inputs, Func<QueryEnvironment, IReadOnlyList<IReadOnlyList<object[]>>, IEnumerable<object[]>> run)
+            : base("operator", fields, inputs) { _name = name; _run = run; }
+
+        public override string Detail => _name;
+        public override string Engine => "extension:" + _name;
+
+        private protected override IEnumerable<object[]> Produce(QueryEnvironment env)
+        {
+            var inputs = Children.Select(c => (IReadOnlyList<object[]>)c.Run(env).ToList()).ToList();
+            foreach (var r in _run(env, inputs))
+            {
+                if (r.Length != Fields.Count) throw new QueryExecutionException($"Operator '{_name}' produced a row with {r.Length} values for {Fields.Count} fields.");
+                yield return r.Select((v, i) => DataValues.Normalize(v, Fields[i].Type)).ToArray();
+            }
+        }
+    }
+
+    /// <summary>A materialized query result (SPEC §4 DataSnapshot of a query).</summary>
+    public sealed class QueryResult
+    {
+        private readonly IReadOnlyList<object[]> _rows;
+        private readonly PhysicalNode _plan;
+
+        internal QueryResult(Schema schema, IReadOnlyList<object[]> rows, PhysicalNode plan, QueryEnvironment env, TimeSpan elapsed)
+        {
+            Schema = schema;
+            _rows = rows;
+            _plan = plan;
+            Elapsed = elapsed;
+            ScannedRows = env.ScannedRows;
+            IsDeterministic = !env.NonDeterministic;
+            DatasetVersions = new Dictionary<string, long>(env.VersionsRead);
+        }
+
+        public Schema Schema { get; }
+        public int Count => _rows.Count;
+        public TimeSpan Elapsed { get; }
+        public long ScannedRows { get; }
+
+        /// <summary>False if a non-deterministic function was used (the result cannot be reproduced exactly).</summary>
+        public bool IsDeterministic { get; }
+
+        /// <summary>Version of each context dataset that was read (for lineage and staleness checks).</summary>
+        public IReadOnlyDictionary<string, long> DatasetVersions { get; }
+
+        public IReadOnlyList<object[]> Rows => _rows;
+
+        public object this[int row, string field] => _rows[row][Schema.IndexOf(field) is int i && i >= 0 ? i : throw new KeyNotFoundException($"No field '{field}'.")];
+
+        /// <summary>One field's values as a typed array (columnar access without per-row lookups, SPEC §18).</summary>
+        public T[] Column<T>(string field)
+        {
+            int i = Schema.IndexOf(field);
+            if (i < 0) throw new KeyNotFoundException($"No field '{field}'.");
+            var a = new T[_rows.Count];
+            for (int r = 0; r < a.Length; r++) a[r] = _rows[r][i] is T v ? v : default;
+            return a;
+        }
+
+        public object[] Column(string field) => Column<object>(field);
+
+        /// <summary>Rows as dictionaries (convenient, not fast).</summary>
+        public IEnumerable<Dictionary<string, object>> ToDictionaries()
+            => _rows.Select(r => Schema.Fields.Select((f, i) => (f.Name, r[i])).ToDictionary(x => x.Name, x => x.Item2, StringComparer.Ordinal));
+
+        /// <summary>The executed plan with actual row counts per operator.</summary>
+        public string Explain()
+        {
+            var sb = new StringBuilder();
+            _plan.Explain(sb, 0, analyze: true);
+            return sb.ToString();
+        }
+
+        public JsonNode ToJson()
+        {
+            var rows = JsonNode.Array();
+            foreach (var r in _rows)
+            {
+                var o = JsonNode.Object();
+                for (int i = 0; i < Schema.Fields.Count; i++) o.Set(Schema.Fields[i].Name, DataValues.ToJson(r[i], Schema.Fields[i].Type));
+                rows.Add(o);
+            }
+            return JsonNode.Object().Set("schema", Schema.ToJson()).Set("rows", rows);
+        }
+    }
+
+    /// <summary>A result delivered in batches (SPEC §18 Streaming Results). Enumerate once.</summary>
+    public sealed class QueryStream
+    {
+        private readonly PhysicalNode _plan;
+        private readonly QueryEnvironment _env;
+        private readonly int _batchSize;
+
+        internal QueryStream(Schema schema, PhysicalNode plan, QueryEnvironment env, int batchSize)
+        {
+            if (batchSize <= 0) throw new ArgumentOutOfRangeException(nameof(batchSize));
+            Schema = schema;
+            _plan = plan;
+            _env = env;
+            _batchSize = batchSize;
+        }
+
+        public Schema Schema { get; }
+
+        public IEnumerable<IReadOnlyList<object[]>> Batches()
+        {
+            var batch = new List<object[]>(_batchSize);
+            long total = 0;
+            foreach (var r in _plan.Run(_env))
+            {
+                if (++total > _env.Options.MaxResultRows)
+                    throw new QueryLimitException("max_result_rows", _env.Options.MaxResultRows, $"The result has more than {_env.Options.MaxResultRows} rows.");
+                batch.Add(r);
+                if (batch.Count == _batchSize) { yield return batch; batch = new List<object[]>(_batchSize); }
+            }
+            if (batch.Count > 0) yield return batch;
+        }
+    }
+}

@@ -874,6 +874,7 @@ namespace AroAro.DataCore.LiteDb
         public RawResult ExecuteRaw(string sql, params object[] args)
         {
             ThrowIfDisposed();
+            AroAro.DataCore.Platform.RawQueryPolicy.Demand();
             
             if (string.IsNullOrWhiteSpace(sql))
                 throw new ArgumentException("SQL query cannot be null or empty", nameof(sql));
@@ -1456,7 +1457,7 @@ namespace AroAro.DataCore.LiteDb
 
         private ILiteDbColumnFacts _columnFactsView;
 
-        private ILiteDbColumnFacts ColumnFacts => _columnFactsView ??= new ColumnFactsView(this);
+        internal ILiteDbColumnFacts ColumnFacts => _columnFactsView ??= new ColumnFactsView(this);
 
         /// <summary>
         /// Drops every cached verdict.
