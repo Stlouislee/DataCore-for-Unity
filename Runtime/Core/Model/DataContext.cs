@@ -44,6 +44,7 @@ namespace AroAro.DataCore.Model
             Platform = options.Platform ?? DataPlatform.Current;
             Types = new TypeResolver();
             foreach (var p in options.TypeProviders) Types.Register(p);
+            if (!options.TypeProviders.Any(p => p.Name == "tensor")) Types.Register(new AroAro.DataCore.Models.TensorTypeProvider());   // built in (SPEC §5.1 Tensor)
             Changes = new ChangeFeed(this);
             Catalog = new DataCatalog(this);
             Extensions = new ExtensionRegistry();
@@ -197,6 +198,36 @@ namespace AroAro.DataCore.Model
         /// <summary>Where this context's project was last saved or opened from (<c>DataProject</c>).</summary>
         public string ProjectPath { get; internal set; }
         internal AroAro.DataCore.Platform.IFileSystem ProjectFileSystem { get; set; }
+
+        private AroAro.DataCore.Models.DataModelRegistry _models;
+        private AroAro.DataCore.Models.AssetStore _assets;
+
+        /// <summary>Data models (time series, spatial, document, tensor, asset) over tables and graphs (SPEC §5.1, §20).</summary>
+        public AroAro.DataCore.Models.DataModelRegistry Models
+        {
+            get { ThrowIfDisposed(); if (_models == null) lock (_lazy) _models ??= new AroAro.DataCore.Models.DataModelRegistry(this); return _models; }
+        }
+
+        /// <summary>Binary assets by reference (SPEC §5.1 Binary/Asset).</summary>
+        public AroAro.DataCore.Models.AssetStore Assets
+        {
+            get { ThrowIfDisposed(); if (_assets == null) lock (_lazy) _assets ??= new AroAro.DataCore.Models.AssetStore(this); return _assets; }
+        }
+
+        private AroAro.DataCore.Quality.ProfileStore _profiles;
+        private AroAro.DataCore.Quality.ValidationService _validation;
+
+        /// <summary>Data profiles (SPEC §13.1), per dataset version.</summary>
+        public AroAro.DataCore.Quality.ProfileStore Profiles
+        {
+            get { ThrowIfDisposed(); if (_profiles == null) lock (_lazy) _profiles ??= new AroAro.DataCore.Quality.ProfileStore(this); return _profiles; }
+        }
+
+        /// <summary>Data validation (SPEC §13.2); results are a queryable dataset.</summary>
+        public AroAro.DataCore.Quality.ValidationService Validation
+        {
+            get { ThrowIfDisposed(); if (_validation == null) lock (_lazy) _validation ??= new AroAro.DataCore.Quality.ValidationService(this); return _validation; }
+        }
 
         private SampleDatasetCatalog _samples;
 
@@ -458,6 +489,7 @@ namespace AroAro.DataCore.Model
                     if (newSchema != null) schemaChanged.Add(s.Dataset);
                     s.Dataset.Version = s.BaseVersion + 1;
                     s.Dataset.Stamp = DataStamp.Next();
+                    s.Dataset.LastModified = now;
                     var op = s.Operations.Count == 1 ? s.Operations.First() : ChangeOperation.Mixed;
                     changeSets.Add(new DataChangeSet(s.Dataset.Id, s.Dataset.Name, s.BaseVersion, s.Dataset.Version, op, changes,
                         s.EventTime ?? now, now, s.Source, newSchema, tx.Id));

@@ -196,6 +196,9 @@ namespace AroAro.DataCore.Plan
         public static void Register(FunctionRegistry r)
         {
             Streaming.TimeFunctions.Register(r);
+            Models.ModelFunctions.Register(r);
+            Models.TensorTypeProvider.RegisterFunctions(r);
+            Models.AssetStore.RegisterFunctions(r);
             // Text
             r.Register(Fn("lower", Text1(DataType.String), a => ((string)a[0]).ToLowerInvariant()));
             r.Register(Fn("upper", Text1(DataType.String), a => ((string)a[0]).ToUpperInvariant()));

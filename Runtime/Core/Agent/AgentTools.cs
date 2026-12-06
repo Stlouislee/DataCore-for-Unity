@@ -223,8 +223,28 @@ namespace AroAro.DataCore.Agent
             // Understanding
             Add("get_schema", "understanding", ToolEffect.Read, "Schema of a dataset (graphs: node and edge schemas) or view, with roles, units, semantic types and keys.",
                 Schemas.Obj(new[] { "name" }, ("name", Schemas.Str("Dataset or view name"))), a => SchemaOf(a.Required("name").AsString()));
-            Add("get_profile", "understanding", ToolEffect.Read, "Profile of a table or view: per field count, missing, distinct, min, max, mean.",
-                Schemas.Obj(new[] { "name" }, ("name", Schemas.Str()), ("fields", Schemas.Arr(Schemas.Str()))), Profile);
+            Add("get_profile", "understanding", ToolEffect.Read,
+                "Profile of a dataset (or view): per field count, missing, distinct, and by kind distribution/quantiles/outliers, top values, text patterns, time range/frequency/gaps, spatial bounds/CRS/coverage; graph degree and connectivity. 'sample' gives estimates (flagged).",
+                Schemas.Obj(new[] { "name" }, ("name", Schemas.Str()), ("fields", Schemas.Arr(Schemas.Str())), ("sample", Schemas.Int("Profile a sample of this many rows"))), a =>
+                {
+                    var name = a.Required("name").AsString();
+                    if (!_ctx.Datasets.Contains(name)) return Profile(a);   // views: the basic profile
+                    var p = _ctx.Profiles.Get(name, new Quality.ProfileOptions { SampleSize = a.Has("sample") ? (int?)a.GetInt64("sample") : null });
+                    var json = p.ToJson();
+                    if (a.Has("fields"))
+                    {
+                        var only = new HashSet<string>(a["fields"].Items.Select(i => i.AsString()), StringComparer.Ordinal);
+                        json.Set("fields", JsonNode.Array(p.Fields.Where(f => only.Contains(f.Name)).Select(f => f.ToJson())));
+                    }
+                    return json;
+                });
+            Add("validate_data", "understanding", ToolEffect.Interact, "Runs data validation (schema constraints, registered rules, unit/CRS consistency) and writes issues to a queryable table.",
+                Schemas.Obj(("dataset", Schemas.Str("One dataset, or all")), ("report", Schemas.Str("Table for the issues (default _validation)"))), a =>
+                {
+                    var r = _ctx.Validation.Run(a.GetString("dataset"), a.GetString("report", Quality.ValidationService.DefaultReport));
+                    return JsonNode.Object().Set("valid", r.IsValid).Set("issues", (long)r.Issues.Count).Set("report", r.Dataset)
+                        .Set("sample", JsonNode.Array(r.Issues.Take(20).Select(i => JsonNode.From(i.ToString()))));
+                });
             Add("get_relationships", "understanding", ToolEffect.Read, "Foreign keys from and to a dataset, entity mappings, and graph structure.",
                 Schemas.Obj(new[] { "name" }, ("name", Schemas.Str())), a => Relationships(a.Required("name").AsString()));
 

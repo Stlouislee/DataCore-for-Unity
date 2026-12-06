@@ -57,7 +57,7 @@
 - [x] **4-03** `DataSource` — P6 (#175)
 - [x] **4-04** `Dataset`（独立身份、结构、生命周期）— P1 (#170)
 - [x] **4-05** `Schema` — P1 (#170)
-- [ ] **4-06** `DataProfile` — P7
+- [x] **4-06** `DataProfile` — P7 (#176)
 - [x] **4-07** `DataSnapshot`（特定版本的只读状态）— P1 (#170)
 - [x] **4-08** `DataChangeSet` — P1 (#170)
 - [x] **4-09** `DataQuery`（定义与执行分离，本身不执行）— P2 (#171)
@@ -81,11 +81,11 @@
 
 - [x] **5.1-01** Tabular：Row、Column、Schema；筛选、连接、聚合。— 部分，P1/P2 (#171)
 - [x] **5.1-02** Graph：Node、Edge、Property；遍历、子图、图模式匹配。— 部分，P1/P2 (#171)
-- [ ] **5.1-03** Time Series：Timestamp、Series、Value；时间范围、窗口、重采样。— P7
-- [ ] **5.1-04** Spatial：Point、Geometry、Bounds、CRS；空间筛选、空间连接、距离。— P7
-- [ ] **5.1-05** Document：JSON、Object、嵌套字段；路径查询、展开、文本检索。— P7
-- [ ] **5.1-06** Tensor / Array：Shape、DType、Axes；切片、索引、数值运算。— P7
-- [ ] **5.1-07** Binary / Asset：URI、Content Type、Metadata；引用、读取、流式加载，不做媒体解码或渲染。— P7
+- [x] **5.1-03** Time Series：Timestamp、Series、Value；时间范围、窗口、重采样。— P7 (#176)
+- [x] **5.1-04** Spatial：Point、Geometry、Bounds、CRS；空间筛选、空间连接、距离。— P7 (#176)
+- [x] **5.1-05** Document：JSON、Object、嵌套字段；路径查询、展开、文本检索。— P7 (#176)
+- [x] **5.1-06** Tensor / Array：Shape、DType、Axes；切片、索引、数值运算。— P7 (#176)
+- [x] **5.1-07** Binary / Asset：URI、Content Type、Metadata；引用、读取、流式加载，不做媒体解码或渲染。— P7 (#176)
 - [x] **5.1-08** 统一数据资源协议：各模型共享身份、Schema、版本、Catalog 契约，同时保留各自原生操作，不强制转成表格。— P1 (#170)
 
 ### 5.2 类型系统
@@ -98,7 +98,7 @@
 - [x] **5.2-06** Date、Time、Timestamp（含时区）、Duration，日期不作为普通字符串存储。— P1 (#170)
 - [x] **5.2-07** UUID、EntityId — P1 (#170)
 - [x] **5.2-08** List、Struct、Map — P7 (#170)
-- [ ] **5.2-09** Coordinate、Geometry — P7
+- [x] **5.2-09** Coordinate、Geometry — P7 (#176)
 - [x] **5.2-10** Binary、BlobRef — P7 (#170)
 - [x] **5.2-11** 自定义逻辑类型（`IDataTypeProvider`）。— P1 接口，P7 示例 (#170)
 - [x] **5.2-12** 统一的 Null 语义。— 部分（`MissingValue`），P1 (#170)
@@ -134,7 +134,7 @@
 - [x] **5.4-03** 图的边有类型字段（类型化关系），可按类型过滤。— P1〔旧 #135〕 (#170)
 - [x] **5.4-04** 跨 Dataset 显式声明实体身份映射（Schema、应用代码或注册的解析规则）。— P3 (#172)
 - [x] **5.4-05** 不同表中相同字符串不会被自动认定为同一实体。— P3 (#172)
-- [ ] **5.4-06** 从一个实体出发可访问其在表格、图、时间序列、空间数据中的对应记录（§5.4 `Machine-001` 场景）。— P7
+- [x] **5.4-06** 从一个实体出发可访问其在表格、图、时间序列、空间数据中的对应记录（§5.4 `Machine-001` 场景）。— P7 (#176)
 
 ## 6. 数据连接
 
@@ -146,7 +146,7 @@
 - [x] **6-06** 本地文件：Excel。— P6 (#175)
 - [~] **6-07** 本地文件：Arrow IPC、Parquet。— P6（Arrow IPC 已支持 (#175)；Parquet 无内置读取器，可经 IDataFormatProvider 接入）
 - [x] **6-08** 本地文件：GraphML。— 部分，P6 (#175)
-- [ ] **6-09** 本地文件：GeoJSON。— P7
+- [x] **6-09** 本地文件：GeoJSON。— P7 (#176)
 - [x] **6-10** HTTP API：REST、分页、认证、重试、增量读取。— P6 (#175)
 - [x] **6-11** Streaming API：WebSocket、SSE、消息订阅。— P6 (#175)
 - [x] **6-12** 数据库：SQLite、PostgreSQL、MySQL、SQL Server、图数据库（各自独立 Provider，可通过 Gateway 接入）。— P6（ADO.NET 连接器 + 方言，测试用 SQLite；图数据库经 Gateway） (#175)
@@ -178,18 +178,18 @@
 - [x] **7.1-06** GroupBy；Sum、Count、Mean、Min、Max、Variance。— 部分，P2 (#171)
 - [x] **7.1-07** 自定义聚合函数。— P2 (#171)
 - [x] **7.1-08** Pivot、Unpivot。— P2 (#171)
-- [ ] **7.1-09** Explode。— P7
+- [x] **7.1-09** Explode。— P7 (#176)
 - [x] **7.1-10** Computed Column、Cast。— 部分（`Expr`、`CalculatedField`），P2 (#171)
 - [x] **7.1-11** 窗口：Rank、Lag、Lead、Rolling、Cumulative。— P2 (#171)
 - [x] **7.1-12** 图：邻居、遍历（BFS/DFS，过滤语义有定义）、路径。— 部分，P2〔旧 #151、#30〕 (#171)
 - [x] **7.1-13** 图：子图、关系模式匹配。— P2 (#171)
-- [ ] **7.1-14** 时间：As-of Join、Resample、Time Window。— P7
+- [x] **7.1-14** 时间：As-of Join、Resample、Time Window。— P7 (#176)
 - [x] **7.1-24** 时间：Time Range 过滤（含参数化时间范围）。— P6 (#175)
-- [ ] **7.1-15** 空间：Bounds、Distance、Within、Intersects、Spatial Join。— P7
-- [ ] **7.1-23** 空间数据支持 CRS 之间的坐标转换（重投影）；空间连接遇到 CRS 不一致时显式转换或报错。— P7
-- [ ] **7.1-16** 文档：Nested Path、Flatten、Text Search。— P7
-- [ ] **7.1-17** 向量：Similarity、Top-K、距离函数。— P7
-- [ ] **7.1-18** 跨模型：Graph-to-Table、Table-to-Graph、Entity Join。— P7
+- [x] **7.1-15** 空间：Bounds、Distance、Within、Intersects、Spatial Join。— P7 (#176)
+- [x] **7.1-23** 空间数据支持 CRS 之间的坐标转换（重投影）；空间连接遇到 CRS 不一致时显式转换或报错。— P7（EPSG:4326↔3857 内置，其他投影经 CrsTransforms.Register 接入） (#176)
+- [x] **7.1-16** 文档：Nested Path、Flatten、Text Search。— P7 (#176)
+- [x] **7.1-17** 向量：Similarity、Top-K、距离函数。— P7 (#176)
+- [x] **7.1-18** 跨模型：Graph-to-Table、Table-to-Graph、Entity Join。— P7 (#176)
 - [x] **7.1-19** Subquery。— P2 (#171)
 - [x] **7.1-20** 参数化查询（引用 DataParameter）。— P3 (#172)
 - [x] **7.1-21** Named Query、Reusable View。— P3 (#172)
@@ -230,10 +230,10 @@
 - [x] **7.3-06** 领域覆盖（以下各项至少有内置实现、示例或适配接口）：Data Processing：清洗、去重、缺失值处理、编码、标准化。— 部分，P4 (#173)
 - [x] **7.3-07** Statistics：分布、相关性、回归、假设检验。— 部分，P4 (#173)
 - [x] **7.3-08** Graph Analytics（PageRank、中心性、社区、路径、连通分量）— 部分，P4 (#173)
-- [ ] **7.3-09** Time Series（平滑、趋势、异常检测、预测）— P7
-- [ ] **7.3-10** Spatial Analytics：距离、聚类、空间聚合。— P7
-- [ ] **7.3-11** Machine Learning：分类、聚类、模型推理、Embedding（模型可外部接入）。— P7
-- [ ] **7.3-12** Optimization：目标函数与约束的表达、求解器调用。— P7
+- [x] **7.3-09** Time Series（平滑、趋势、异常检测、预测）— P7 (#176)
+- [x] **7.3-10** Spatial Analytics：距离、聚类、空间聚合。— P7 (#176)
+- [x] **7.3-11** Machine Learning：分类、聚类、模型推理、Embedding（模型可外部接入）。— P7（kmeans、逻辑回归、外部推理/Embedding 接口） (#176)
+- [x] **7.3-12** Optimization：目标函数与约束的表达、求解器调用。— P7（单纯形 LP + ILinearSolver 外部求解器） (#176)
 - [x] **7.3-13** Simulation（场景输入、执行、状态轨迹）— P5 (#174)
 - [x] **7.3-14** 第三方注册领域算法。— P4 (#173)
 
@@ -265,7 +265,7 @@
 - [x] **9.1-01** Point Selection — P3 (#172)
 - [x] **9.1-02** Predicate Selection — P3 (#172)
 - [x] **9.1-03** Range Selection（数值、时间）— P3 (#172)
-- [ ] **9.1-04** Spatial Selection — P7
+- [x] **9.1-04** Spatial Selection — P7 (#176)
 - [x] **9.1-05** Graph Selection（节点、边、路径、子图）— P3 (#172)
 - [x] **9.1-06** Composite Selection（交、并、差）— P3 (#172)
 - [x] **9.1-07** Named Selection（可保存、复用）— P3 (#172)
@@ -341,21 +341,21 @@
 
 ## 13. 数据质量、语义、溯源
 
-- [ ] **13.1-01** 数值轮廓：分布、均值、分位数、范围、异常值。— 部分（`ColumnStatistics`），P7
-- [ ] **13.1-02** 分类轮廓：基数、频率、类别分布。— P7
-- [ ] **13.1-03** 文本轮廓：长度、空值率、模式。— P7
-- [ ] **13.1-04** 时间轮廓：时间范围、采样频率、缺失区间。— P7
-- [ ] **13.1-05** 图轮廓：节点数、边数、度分布、连通性。— P7
-- [ ] **13.1-06** 空间轮廓：Bounding Box、坐标系、空间覆盖。— P7
-- [ ] **13.1-07** 通用轮廓：数据大小、唯一性、缺失率、版本、更新时间。— P7
-- [ ] **13.1-08** 精确统计与采样估算明确区分；支持按需或增量更新。— P7
-- [ ] **13.2-01** Schema 与类型验证。— P7
-- [ ] **13.2-02** Null、Unique、Range、格式约束。— P7
-- [ ] **13.2-03** 外键与引用完整性。— P7
-- [ ] **13.2-04** 跨字段约束。— P7
-- [ ] **13.2-05** 单位与坐标系一致性。— P7
-- [ ] **13.2-06** 自定义领域验证函数（`IDataValidator`）。— P7
-- [ ] **13.2-07** 验证结果是可查询的数据集，而不只是日志。— P7
+- [x] **13.1-01** 数值轮廓：分布、均值、分位数、范围、异常值。— 部分（`ColumnStatistics`），P7 (#176)
+- [x] **13.1-02** 分类轮廓：基数、频率、类别分布。— P7 (#176)
+- [x] **13.1-03** 文本轮廓：长度、空值率、模式。— P7 (#176)
+- [x] **13.1-04** 时间轮廓：时间范围、采样频率、缺失区间。— P7 (#176)
+- [x] **13.1-05** 图轮廓：节点数、边数、度分布、连通性。— P7 (#176)
+- [x] **13.1-06** 空间轮廓：Bounding Box、坐标系、空间覆盖。— P7 (#176)
+- [x] **13.1-07** 通用轮廓：数据大小、唯一性、缺失率、版本、更新时间。— P7 (#176)
+- [x] **13.1-08** 精确统计与采样估算明确区分；支持按需或增量更新。— P7 (#176)
+- [x] **13.2-01** Schema 与类型验证。— P7 (#176)
+- [x] **13.2-02** Null、Unique、Range、格式约束。— P7 (#176)
+- [x] **13.2-03** 外键与引用完整性。— P7 (#176)
+- [x] **13.2-04** 跨字段约束。— P7 (#176)
+- [x] **13.2-05** 单位与坐标系一致性。— P7 (#176)
+- [x] **13.2-06** 自定义领域验证函数（`IDataValidator`）。— P7 (#176)
+- [x] **13.2-07** 验证结果是可查询的数据集，而不只是日志。— P7 (#176)
 - [x] **13.3-01** 计算成果记录：来源 Dataset、输入版本、查询、算子版本、参数、执行时间、随机种子、执行环境。— P5 (#174)
 - [x] **13.3-02** Dataset 级与计算级 Lineage；支持的算子可提供记录级映射。— P5（记录级映射由 deduplicate 提供，其余算子可选） (#174)
 - [x] **13.3-03** 无法精确重现的结果（源版本已丢失或依赖非确定性外部服务）被显式标记。— P5 (#174)
@@ -453,7 +453,7 @@
 - [x] **18-10** 取消。— P2 (#171)
 - [x] **18-11** 等价查询共享计算。— P3 (#172)
 - [x] **18-12** Out-of-core（后端支持时）。— P6 (#175)
-- [ ] **18-13** 显式采样与近似计算。— P7
+- [x] **18-13** 显式采样与近似计算。— P7 (#176)
 - [x] **18-14** Scene、Session、Context 结束时释放资源。— P1/P4 (#173)
 - [x] **18-15** Arrow 作为交换与批量计算表示，不强制可变数据以 Arrow 存储。— P2 (#171)
 - [x] **18-16** 支持的平台上计算与渲染分离；受限平台用协作式调度或外部执行。— P3 (#172)
@@ -481,15 +481,15 @@
 每个扩展点须能声明名称、版本、输入输出 Schema、依赖、能力和平台支持，并可被 Registry 发现。第三方实现不修改 Core。
 
 - [x] **20-01** `IDataConnector` — P6 (#175)
-- [ ] **20-02** `IDataModelProvider` — P7
+- [x] **20-02** `IDataModelProvider` — P7 (#176)
 - [x] **20-03** `IDataTypeProvider` — P1 (#170)
 - [x] **20-04** `IDataOperator` — P4 (#173)
 - [x] **20-05** `IQueryOperator` — P2 (#171)
 - [x] **20-06** `IExecutionProvider` — P2 (#171)
 - [x] **20-07** `IStorageProvider` — P1 (#170)
 - [x] **20-08** `IDataFormatProvider` — P6 (#175)
-- [ ] **20-09** `IDataProfiler` — P7
-- [ ] **20-10** `IDataValidator` — P7
+- [x] **20-09** `IDataProfiler` — P7 (#176)
+- [x] **20-10** `IDataValidator` — P7 (#176)
 - [x] **20-11** `IDataBindingAdapter` — P4 (#173)
 - [ ] **20-12** `ISyncProvider` — P8
 - [ ] **20-13** `IPolicyProvider` — P8
@@ -518,7 +518,7 @@
 每项在对应阶段出口时验收，以集成测试或演示场景为证据。
 
 - [x] **24-01** 独立数据环境：多个隔离 DataContext（含事件隔离，取代静态 `DataCoreEventManager`）。— P1 (#170)
-- [ ] **24-02** 异构数据与跨模型关联。— P7
+- [x] **24-02** 异构数据与跨模型关联。— P7 (#176)
 - [x] **24-03** 本地与远程数据源跑同一查询。— P6 (#175)
 - [x] **24-04** 可移植查询：序列化、保存、加载、验证、重新执行。— P2 (#171)
 - [x] **24-05** 数据、参数、选择三类变化都能自动更新依赖视图，且旧结果不覆盖新结果。— P3 (#172)

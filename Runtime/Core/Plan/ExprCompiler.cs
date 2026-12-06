@@ -62,8 +62,17 @@ namespace AroAro.DataCore.Plan
         /// <summary>Stands for the field with the event-time role (SPEC §5.3), so time filters need not name it.</summary>
         public const string EventTime = "$event_time";
 
+        /// <summary>Stands for the geometry field (SPEC §9.1 Spatial Selection on any spatial dataset).</summary>
+        public const string GeometryField = "$geometry";
+
         public int Resolve(string name, string path)
         {
+            if (name == GeometryField)
+            {
+                var geo = Enumerable.Range(0, Fields.Count).Where(i => Fields[i].Type.Kind == DataTypeKind.Geometry).ToList();
+                if (geo.Count == 1) return geo[0];
+                throw new QueryValidationException(geo.Count == 0 ? "No geometry field here." : "Several geometry fields here; name one.", path);
+            }
             if (name == EventTime)
             {
                 var roles = Enumerable.Range(0, Fields.Count).Where(i => Fields[i].Source != null && Fields[i].Source.HasRole(FieldRoles.EventTime)).ToList();

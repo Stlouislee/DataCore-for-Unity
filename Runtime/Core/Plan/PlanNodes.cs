@@ -111,6 +111,11 @@ namespace AroAro.DataCore.Plan
                     return new ComputeNode(n.Required("name").AsString(),
                         n.Required("inputs").Members.ToDictionary(m => m.Key, m => m.Value.Kind == JsonKind.String ? (PlanNode)new ScanNode(m.Value.AsString()) : FromJson(m.Value)),
                         n["parameters"] ?? JsonNode.Object(), n.GetString("output"));
+                case "sample":
+                    return new SampleNode(FromJson(n.Required("input")), n.Has("count") ? n.GetInt64("count") : (long?)null,
+                        n.Has("fraction") ? n["fraction"].AsDouble() : (double?)null, n.Has("seed") ? (int)n.GetInt64("seed") : (int?)null);
+                case "explode":
+                    return new ExplodeNode(FromJson(n.Required("input")), n.Required("field").AsString(), n.GetString("as"), n.GetBoolean("keep_empty"), n.GetString("ordinal"));
                 case "operator":
                     return new ExtensionOperatorNode(n.Required("name").AsString(),
                         n.Has("inputs") ? n["inputs"].Items.Select(FromJson).ToArray() : Array.Empty<PlanNode>(), n["arguments"] ?? JsonNode.Object());
@@ -811,6 +816,62 @@ namespace AroAro.DataCore.Plan
         public override string Operator => "match";
         public override IEnumerable<ScalarExpr> Expressions => Nodes.Where(n => n.Where != null).Select(n => n.Where).Concat(Edges.Where(e => e.Where != null).Select(e => e.Where));
         public override JsonNode ToJson() => Head().Set("graph", Graph).Set("nodes", JsonNode.Array(Nodes.Select(n => n.ToJson()))).Set("edges", JsonNode.Array(Edges.Select(e => e.ToJson())));
+    }
+
+    /// <summary>
+    /// An explicit random sample (SPEC §18 显式采样): <see cref="Count"/> rows (reservoir) or each row
+    /// with probability <see cref="Fraction"/>. With a seed the sample is reproducible; without one the
+    /// result is marked non-deterministic. Results computed from samples are estimates.
+    /// </summary>
+    public sealed class SampleNode : PlanNode
+    {
+        public SampleNode(PlanNode input, long? count = null, double? fraction = null, int? seed = null)
+        {
+            Input = input ?? throw new ArgumentNullException(nameof(input));
+            if (count.HasValue == fraction.HasValue) throw new ArgumentException("Give a count or a fraction.");
+            if (count < 0 || fraction < 0 || fraction > 1) throw new ArgumentOutOfRangeException(nameof(count));
+            Count = count; Fraction = fraction; Seed = seed;
+        }
+        public PlanNode Input { get; }
+        public long? Count { get; }
+        public double? Fraction { get; }
+        public int? Seed { get; }
+        public override string Operator => "sample";
+        public override IReadOnlyList<PlanNode> Inputs => new[] { Input };
+        public override PlanNode WithInputs(IReadOnlyList<PlanNode> i) => new SampleNode(i[0], Count, Fraction, Seed);
+        public override JsonNode ToJson()
+        {
+            var o = Head().Set("input", Input.ToJson());
+            if (Count.HasValue) o.Set("count", Count.Value);
+            if (Fraction.HasValue) o.Set("fraction", JsonNode.From(Fraction.Value));
+            if (Seed.HasValue) o.Set("seed", (long)Seed.Value);
+            return o;
+        }
+    }
+
+    /// <summary>
+    /// One row per element of a list field (SPEC §7.1 Explode; document arrays): the field — a list
+    /// or JSON array text — is replaced by the element (as <see cref="As"/> if given). Rows with an
+    /// empty or missing list disappear unless <see cref="KeepEmpty"/>; <see cref="Ordinal"/> adds the position.
+    /// </summary>
+    public sealed class ExplodeNode : PlanNode
+    {
+        public ExplodeNode(PlanNode input, string field, string @as = null, bool keepEmpty = false, string ordinal = null)
+        {
+            Input = input ?? throw new ArgumentNullException(nameof(input));
+            Field = field ?? throw new ArgumentNullException(nameof(field));
+            As = @as; KeepEmpty = keepEmpty; Ordinal = ordinal;
+        }
+
+        public PlanNode Input { get; }
+        public string Field { get; }
+        public string As { get; }
+        public bool KeepEmpty { get; }
+        public string Ordinal { get; }
+        public override string Operator => "explode";
+        public override IReadOnlyList<PlanNode> Inputs => new[] { Input };
+        public override PlanNode WithInputs(IReadOnlyList<PlanNode> i) => new ExplodeNode(i[0], Field, As, KeepEmpty, Ordinal);
+        public override JsonNode ToJson() => Head().Set("input", Input.ToJson()).Set("field", Field).SetIf("as", As).Set("keep_empty", KeepEmpty).SetIf("ordinal", Ordinal);
     }
 
     /// <summary>

@@ -335,16 +335,22 @@ namespace AroAro.DataCore.Connectivity
             var features = n.GetString("type") == "FeatureCollection" ? n.Required("features").Items : new[] { n };
             var objects = features.Select((f, i) =>
             {
-                var obj = JsonNode.Object().Set("id", f["id"] ?? JsonNode.From((long)i))
-                    .Set("geometry_type", f["geometry"]?.GetString("type")).Set("geometry", f["geometry"] == null ? JsonNode.Null : JsonNode.From(f["geometry"].ToJson()));
-                foreach (var m in f["properties"]?.Members ?? Array.Empty<KeyValuePair<string, JsonNode>>()) obj.Set(m.Key, m.Value);
+                var obj = JsonNode.Object().Set("id", f["id"] ?? JsonNode.From((long)i)).Set("geometry_type", f["geometry"]?.GetString("type"));
+                foreach (var m in f["properties"]?.Members ?? Array.Empty<KeyValuePair<string, JsonNode>>()) if (m.Key != "geometry") obj.Set(m.Key, m.Value);
                 return obj;
             }).ToList();
             var r = Infer.FromObjects(objects, o);
-            // Mark the geometry for spatial tools (SPEC §5.3 CRS: GeoJSON is WGS 84).
+            // Geometry as a real spatial value (SPEC §5.2), in WGS 84 as GeoJSON requires (RFC 7946).
             var b = Schema.Builder();
-            foreach (var f in r.Schema.Fields) b.Add(f.Name == "geometry" ? f.WithSemanticType("geometry").WithCrs("EPSG:4326") : f);
+            foreach (var f in r.Schema.Fields) b.Add(f);
+            b.Add(new Field("geometry", DataType.Geometry).WithSemanticType("geometry").WithCrs("EPSG:4326"));
             r.Schema = b.Build();
+            for (int i = 0; i < r.Rows.Count; i++)
+            {
+                var g = features[i]["geometry"];
+                var geom = g == null || g.IsNull ? null : Models.Geometry.FromGeoJson(g, "EPSG:4326");
+                r.Rows[i] = r.Rows[i].Concat(new object[] { geom }).ToArray();
+            }
             return r;
         }
 

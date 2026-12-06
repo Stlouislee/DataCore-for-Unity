@@ -191,6 +191,15 @@ namespace AroAro.DataCore.Plan
                 case EntityId _: return DataType.EntityId;
                 case byte[] _: return DataType.Binary;
                 case Coordinate _: return DataType.Coordinate;
+                case AroAro.DataCore.Models.Geometry _: return DataType.Geometry;
+                case BlobRef _: return DataType.BlobRef;
+                case System.Collections.Generic.IEnumerable<object> list:
+                    // A list's element type from its values (numbers widen to float64 when mixed).
+                    var types = list.Where(x => x != null).Select(InferType).Distinct().ToList();
+                    if (types.Count == 0) return DataType.ListOf(DataType.Null);
+                    if (types.Count == 1) return DataType.ListOf(types[0]);
+                    if (types.All(t => t.IsNumeric)) return DataType.ListOf(DataType.Float64);
+                    throw new ArgumentException("A list literal mixes types; pass the type explicitly.");
                 default: throw new ArgumentException($"Cannot infer a data type for {value.GetType().Name}; pass the type explicitly.");
             }
         }
