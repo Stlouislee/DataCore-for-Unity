@@ -138,6 +138,13 @@ namespace AroAro.DataCore.Connectivity
             if (Mode == SourceMode.Reference || Mode == SourceMode.CachedReference) { _querySource.Invalidate(); Updated?.Invoke(this); return; }
             try
             {
+                if (Connector is FileConnector fc && fc.ReadFile(Ref) is FormatResult fr && fr.IsGraph)
+                {
+                    _owner.WriteGraph(this, fr, ifExists);
+                    LastRefresh = DateTimeOffset.UtcNow;
+                    Updated?.Invoke(this);
+                    return;
+                }
                 var rows = new List<object[]>();
                 Schema schema = null;
                 string token = null;
@@ -399,6 +406,24 @@ namespace AroAro.DataCore.Connectivity
                     else table.UpsertMany(Records(table.Schema), options);
                     break;
             }
+        }
+
+        /// <summary>Graph files (GraphML) become graphs: nodes with their attributes, edges with theirs.</summary>
+        internal void WriteGraph(DataSource src, FormatResult r, ImportConflict policy)
+        {
+            var ctx = Context;
+            if (ctx.Datasets.TryGet(src.Target, out _))
+            {
+                if (policy != ImportConflict.Replace) throw new InvalidOperationException($"Dataset '{src.Target}' already exists; graphs are re-imported with Replace.");
+                ctx.Datasets.Drop(src.Target);
+            }
+            var eb = Schema.Builder();
+            foreach (var f in r.EdgeSchema.Fields.Skip(2)) eb.Add(f);
+            var g = ctx.Datasets.CreateGraph(src.Target, r.Schema, eb.Build(), $"From source '{src.Name}'");
+            var nodeFields = r.Schema.Fields.Skip(1).ToList();
+            g.AddNodes(r.Rows.Select(n => ((object)n[0], (IDictionary<string, object>)nodeFields.Select((f, i) => (f.Name, n[i + 1])).Where(x => x.Item2 != null).ToDictionary(x => x.Name, x => x.Item2))));
+            var edgeFields = r.EdgeSchema.Fields.Skip(2).ToList();
+            g.AddEdges(r.Edges.Select(e => ((object)e[0], (object)e[1], (string)null, (IDictionary<string, object>)edgeFields.Select((f, i) => (f.Name, e[i + 2])).Where(x => x.Item2 != null).ToDictionary(x => x.Name, x => x.Item2))));
         }
 
         public void Dispose()

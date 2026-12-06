@@ -194,6 +194,10 @@ namespace AroAro.DataCore.Model
             get { ThrowIfDisposed(); if (_sources == null) lock (_lazy) _sources ??= new AroAro.DataCore.Connectivity.SourceCollection(this); return _sources; }
         }
 
+        /// <summary>Where this context's project was last saved or opened from (<c>DataProject</c>).</summary>
+        public string ProjectPath { get; internal set; }
+        internal AroAro.DataCore.Platform.IFileSystem ProjectFileSystem { get; set; }
+
         private SampleDatasetCatalog _samples;
 
         /// <summary>Sample datasets, built-in and registered (SPEC §20 extension through the same registry).</summary>

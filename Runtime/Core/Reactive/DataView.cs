@@ -496,7 +496,7 @@ namespace AroAro.DataCore.Reactive
             long outputVersion;
             lock (_sync)
             {
-                if (_disposed || Policy.Mode != RefreshMode.Auto || State != ViewState.Ready || _stale || Result == null) return;
+                if (_disposed || _owner.Batching || Policy.Mode != RefreshMode.Auto || State != ViewState.Ready || _stale || Result == null) return;   // batches coalesce updates
                 if (!_incrementalChecked) { _incremental = IncrementalPlan.TryCreate(Plan); _incrementalChecked = true; }
                 if (_incremental == null || _incremental.Dataset != cs.DatasetName) return;
                 if (!Result.DatasetVersions.TryGetValue(cs.DatasetName, out var v) || v != cs.BaseVersion) return;
@@ -743,6 +743,20 @@ namespace AroAro.DataCore.Reactive
         /// <summary>Receives every state change (computing, stale, failed, …) with the current result and versions.</summary>
         public IDisposable SubscribeUpdates(Action<ViewUpdate> onUpdate, bool onMainThread = false)
             => Computation.Subscribe(this, onUpdate ?? throw new ArgumentNullException(nameof(onUpdate)), onMainThread);
+
+        /// <summary>
+        /// A plan that runs an operator over this view's result (SPEC §22 <c>trafficView.Compute("CongestionIndex")</c>);
+        /// define it as another view to keep the computation live.
+        /// </summary>
+        public PlanNode Compute(string operatorName, IReadOnlyDictionary<string, object> parameters = null, string output = null)
+        {
+            var op = _owner.Context.Operators[operatorName];
+            var port = op.Descriptor.Inputs.FirstOrDefault(p => p.Kind == AroAro.DataCore.Compute.PortKind.Table)
+                ?? throw new AroAro.DataCore.Compute.OperatorException($"Operator '{operatorName}' takes no table input.");
+            var json = Serialization.JsonNode.Object();
+            foreach (var kv in parameters ?? new Dictionary<string, object>()) json.Set(kv.Key, Provenance.LineageStore.ValueJson(kv.Value));
+            return new ComputeNode(op.Descriptor.Name, new Dictionary<string, PlanNode> { [port.Name] = new ScanNode(Name) }, json, output);
+        }
 
         /// <summary>Recomputes now (all policies), cancelling a running computation.</summary>
         public Task Refresh()

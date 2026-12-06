@@ -153,6 +153,23 @@ namespace AroAro.DataCore.Workspaces
 
         internal Dictionary<string, DatasetState> ForkPointSnapshot { get { lock (_sync) return ForkPoint; } }
 
+        /// <summary>Runs an operator in this workspace (SPEC §22 <c>scenario.ComputeAsync</c>); its datasets are the workspace's.</summary>
+        public System.Threading.Tasks.Task<Compute.OperatorResult> ComputeAsync(string operatorName, IReadOnlyDictionary<string, object> parameters = null,
+            object input = null, Compute.ExecutionOptions options = null)
+            => Context.Compute.ExecuteAsync(operatorName, input, options, parameters);
+
+        /// <summary>
+        /// Saves the project this workspace belongs to (SPEC §22 <c>scenario.SaveAsync()</c>): where it was
+        /// last saved or opened from, else <c>{name}.dcproject</c> under the app's data directory.
+        /// </summary>
+        public System.Threading.Tasks.Task SaveAsync(string path = null)
+        {
+            var root = BaseContext;
+            for (var p = Parent; p != null; p = p.Parent) root = p.BaseContext;
+            DataProject.Save(root, path ?? root.ProjectPath ?? DataProject.SafeFileName(root.Name ?? "project") + ".dcproject", fileSystem: root.ProjectFileSystem);
+            return System.Threading.Tasks.Task.CompletedTask;
+        }
+
         internal void ResetForkPoint(Dictionary<string, DatasetState> state)
         {
             lock (_sync) ForkPoint = state;
@@ -281,6 +298,14 @@ namespace AroAro.DataCore.Workspaces
         /// <summary>Parameters, selections and entity mappings start as copies of the base's (the analysis scene, SPEC §11.1).</summary>
         internal static void CopyInteractionState(DataContext from, DataContext to)
         {
+            // External sources read on demand are references, not data: the workspace reads them too (read-only).
+            foreach (var src in from.Sources.All.Where(x => x.Mode == Connectivity.SourceMode.Reference || x.Mode == Connectivity.SourceMode.CachedReference))
+                if (!to.Sources.TryGet(src.Name, out _))
+                    to.Sources.Register(src.Name, src.Connector, new Connectivity.SourceOptions
+                    {
+                        Mode = src.Mode, Dataset = src.Options.Dataset, CacheTtl = src.Options.CacheTtl, RemoteExecution = src.Options.RemoteExecution,
+                        Connection = src.Options.Connection, AllowWrite = false
+                    });
             foreach (var m in from.Identity.Mappings.Where(m => m.Origin == "registered")) to.Identity.Map(m.EntityType, m.Dataset, m.Field, m.ToFieldValue);
             foreach (var p in from.Parameters.All)
                 if (!to.Parameters.TryGet(p.Name, out _))
