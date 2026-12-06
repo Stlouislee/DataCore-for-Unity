@@ -103,6 +103,9 @@ namespace AroAro.DataCore.Plan
 
         public bool TryGetNamed(string name, out PlanNode plan) => _named.TryGetValue(name, out plan);
 
+        /// <summary>All saved named queries.</summary>
+        public IReadOnlyDictionary<string, PlanNode> NamedQueries => new Dictionary<string, PlanNode>(_named, StringComparer.Ordinal);
+
         // ── Public API ─────────────────────────────────────────────
 
         /// <summary>Runs a plan and materializes the result.</summary>

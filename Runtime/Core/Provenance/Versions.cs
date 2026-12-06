@@ -61,6 +61,13 @@ namespace AroAro.DataCore.Provenance
             return pin;
         }
 
+        internal void Restore(string dataset, long version, DatasetState state, string reason)
+        {
+            var pin = new PinnedVersion(dataset, version, state, reason);
+            lock (_pins) _pins.Add(pin);
+            if (state.Stored.Kind == "table") _context.Queries.RegisterSource(new PinnedSource(pin), listInCatalog: false);
+        }
+
         public bool TryGet(string dataset, long version, out PinnedVersion pin)
         {
             lock (_pins) pin = _pins.FirstOrDefault(p => p.Dataset == dataset && p.Version == version);

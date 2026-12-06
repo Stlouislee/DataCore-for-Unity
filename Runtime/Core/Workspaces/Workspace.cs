@@ -148,6 +148,9 @@ namespace AroAro.DataCore.Workspaces
             return r;
         }
 
+        internal void RestoreCheckpoint(Checkpoint cp) { lock (_sync) _checkpoints.Add(cp); }
+        internal void RestoreEvent(WorkspaceEvent e) { lock (_sync) _history.Add(e); }
+
         internal Dictionary<string, DatasetState> ForkPointSnapshot { get { lock (_sync) return ForkPoint; } }
 
         internal void ResetForkPoint(Dictionary<string, DatasetState> state)
@@ -243,6 +246,24 @@ namespace AroAro.DataCore.Workspaces
             _root.Catalog.Register(new CatalogEntry(ResourceKinds.Workspace, "workspace:" + name, name, w,
                 metadata: new Dictionary<string, string> { ["base"] = from?.Name ?? "(root)" }));
             w.Record(empty ? "create" : "fork", empty ? "created empty" : $"forked from {from?.Name ?? "root"} ({state.Count} datasets)");
+            return w;
+        }
+
+        /// <summary>Recreates a saved workspace (empty; the project loader fills it).</summary>
+        internal Workspace Restore(string name, Workspace parent, string id, DateTimeOffset created)
+        {
+            var baseCtx = parent?.Context ?? _root;
+            var w = new Workspace(this, name, baseCtx, parent, CreateContext(baseCtx, _root.Name + "/" + name));
+            if (id != null) w.Id = id;
+            w.Created = created;
+            w.ResetForkPoint(new Dictionary<string, DatasetState>(StringComparer.Ordinal));
+            lock (_items)
+            {
+                if (_items.ContainsKey(name)) { w.Dispose(); throw new InvalidOperationException($"A workspace named '{name}' already exists."); }
+                _items[name] = w;
+            }
+            _root.Catalog.Register(new CatalogEntry(ResourceKinds.Workspace, "workspace:" + name, name, w,
+                metadata: new Dictionary<string, string> { ["base"] = parent?.Name ?? "(root)" }));
             return w;
         }
 
