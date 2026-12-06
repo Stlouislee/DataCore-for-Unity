@@ -1,0 +1,30 @@
+#!/bin/sh
+# Runs the package's Unity tests (PlayMode by default) in a throwaway project and prints a summary.
+# usage: Tools~/unity-test.sh [EditMode|PlayMode] [unity-version]
+set -e
+PLATFORM=${1:-PlayMode}
+VER=${2:-6000.4.0f1}
+REPO=$(cd "$(dirname "$0")/.." && pwd -W 2>/dev/null || pwd)
+HOST=${TMPDIR:-/tmp}/datacore-unity-host
+mkdir -p "$HOST/Assets" "$HOST/Packages"
+cat > "$HOST/Packages/manifest.json" <<JSON
+{ "dependencies": { "com.aroaro.datacore": "file:$REPO", "com.unity.test-framework": "1.4.5", "com.unity.modules.uielements": "1.0.0" },
+  "testables": ["com.aroaro.datacore"] }
+JSON
+UNITY="/c/Program Files/Unity/Hub/Editor/$VER/Editor/Unity.exe"
+RESULTS="$HOST/results-$PLATFORM.xml"
+rm -f "$RESULTS"
+"$UNITY" -batchmode -nographics -projectPath "$HOST" -runTests -testPlatform "$PLATFORM" \
+  -testFilter "AroAro.DataCore.Tests.UnityComponentTests" -testResults "$RESULTS" -logFile "$HOST/test.log" || true
+if [ ! -f "$RESULTS" ]; then grep "error CS" "$HOST/test.log" | sort -u; echo "no test results (see $HOST/test.log)"; exit 1; fi
+grep -o '<test-run [^>]*' "$RESULTS" | grep -o '\(total\|passed\|failed\|skipped\)="[0-9]*"' | tr '\n' ' '; echo
+if grep -q 'result="Failed"' "$RESULTS"; then
+  python - "$RESULTS" <<'PY'
+import sys, xml.etree.ElementTree as ET
+for t in ET.parse(sys.argv[1]).iter('test-case'):
+    if t.get('result') == 'Failed':
+        m = t.find('failure/message'); s = t.find('failure/stack-trace')
+        print('FAILED', t.get('fullname')); print('  ', (m.text or '').strip()[:800]); print('  ', (s.text or '').strip()[:600])
+PY
+  exit 1
+fi

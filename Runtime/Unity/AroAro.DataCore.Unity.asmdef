@@ -19,6 +19,12 @@
   ],
   "autoReferenced": true,
   "defineConstraints": [],
-  "versionDefines": [],
+  "versionDefines": [
+    {
+      "name": "com.unity.modules.uielements",
+      "expression": "1.0.0",
+      "define": "DATACORE_UITOOLKIT"
+    }
+  ],
   "noEngineReferences": false
 }
