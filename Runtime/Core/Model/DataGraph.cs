@@ -286,7 +286,7 @@ namespace AroAro.DataCore.Model
         {
             IEnumerable<DataRecord> candidates;
             var tx = Context.CurrentTransaction;
-            if (tx != null && tx.TryGetStage(this, out _))
+            if (tx != null)
             {
                 candidates = view.All();
             }
@@ -310,7 +310,7 @@ namespace AroAro.DataCore.Model
         public GraphSnapshot Snapshot()
         {
             var tx = Context.CurrentTransaction;
-            if (tx != null && tx.TryGetStage(this, out _))
+            if (tx != null)
                 return new GraphSnapshot(Version, Context.ReadView(this, NodesCollection).All().ToList(), Context.ReadView(this, EdgesCollection).All().ToList());
             return Context.ReadCommitted(() => new GraphSnapshot(Version, Collection(NodesCollection).Snapshot(), Collection(EdgesCollection).Snapshot()));
         }

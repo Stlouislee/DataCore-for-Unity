@@ -34,7 +34,7 @@ namespace AroAro.DataCore.Model
             get
             {
                 var tx = Context.CurrentTransaction;
-                if (tx != null && tx.TryGetStage(this, out _)) return Context.ReadView(this, RowsCollection).All().Count();
+                if (tx != null) return Context.ReadView(this, RowsCollection).All().Count();
                 return Context.ReadCommitted(() => Collection(RowsCollection).Count);
             }
         }
@@ -58,7 +58,7 @@ namespace AroAro.DataCore.Model
         public TableSnapshot Snapshot()
         {
             var tx = Context.CurrentTransaction;
-            if (tx != null && tx.TryGetStage(this, out _))
+            if (tx != null)
             {
                 var view = Context.ReadView(this, RowsCollection);
                 return new TableSnapshot(this, Version, view.Schema, view.All().ToList());
@@ -80,7 +80,7 @@ namespace AroAro.DataCore.Model
             var f = schema[field];
             var v = DataValues.Normalize(value, f.Type, Context.Types);
             var tx = Context.CurrentTransaction;
-            if ((tx == null || !tx.TryGetStage(this, out _)) && v != null)
+            if (tx == null && v != null)
             {
                 var hit = Context.ReadCommitted(() =>
                 {
@@ -243,25 +243,26 @@ namespace AroAro.DataCore.Model
             {
                 var view = scope.View(RowsCollection);
                 var old = view.Schema;
+                if (!old.PrimaryKey.SequenceEqual(newSchema.PrimaryKey))
+                    throw new ConstraintViolationException(Name, null, "the primary key cannot change (record identities would change); create a new dataset and copy the records.");
                 changes = SchemaCompatibility.Compare(old, newSchema);
-                foreach (var c in changes.Where(c => c.Impact == SchemaChangeImpact.RequiresMigration || c.Impact == SchemaChangeImpact.Breaking))
+                foreach (var c in changes)
                 {
-                    if (c.Field == null && !old.PrimaryKey.SequenceEqual(newSchema.PrimaryKey) && old.HasPrimaryKey != newSchema.HasPrimaryKey)
-                        throw new ConstraintViolationException(Name, null, "adding or removing the primary key needs a new dataset (record identities would change).");
                     if (c.Field != null && old.TryGetField(c.Field, out var of) && newSchema.TryGetField(c.Field, out var nf)
                         && !of.Type.Equals(nf.Type) && !SchemaCompatibility.IsLosslessWidening(of.Type, nf.Type))
                         throw new ConstraintViolationException(Name, c.Field, $"type {of.Type} → {nf.Type} is not a lossless widening; add a new field and convert explicitly.");
                 }
+                // The new schema reaches the transaction only if every record migrates (it is part of the pending batch).
                 var versioned = newSchema.WithVersion(old.Version + 1);
-                scope.Stage.Overlay(RowsCollection).NewSchema = versioned;
-                foreach (var r in view.All().ToList())
+                var records = view.All().ToList();
+                view.SetPendingSchema(versioned);
+                foreach (var r in records)
                 {
                     var input = new Dictionary<string, object>(StringComparer.Ordinal);
                     foreach (var f in versioned.Fields)
                         if (r.TryGetValue(f.Name, out var v)) input[f.Name] = v;
                     var values = RecordFactory.BuildValues(Name, versioned, input, null, Context.Types);
-                    var key = versioned.HasPrimaryKey ? RecordFactory.KeyFromValues(versioned, values) : r.Key;
-                    var migrated = new DataRecord(versioned, key, values);
+                    var migrated = new DataRecord(versioned, r.Key, values);
                     RecordFactory.CheckUnique(view, migrated);
                     view.Put(migrated);
                 }

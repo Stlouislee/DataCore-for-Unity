@@ -115,7 +115,7 @@
 - [x] **5.3-03** 语义类型与单位（`semantic_type`、`unit`）。— 部分（`SemanticType`），P1 (#170)
 - [x] **5.3-04** 时间字段的时区、空间字段的 CRS。— P1（P7 实际使用 CRS） (#170)
 - [x] **5.3-05** 主键约束。— P1 (#170)
-- [x] **5.3-06** 外键。— P1 (#170)
+- [x] **5.3-06** 外键。— P1 (#170；引用完整性校验见 13.2-03)
 - [x] **5.3-07** 唯一性约束。— P1 (#170)
 - [x] **5.3-08** Nullability。— P1 (#170)
 - [x] **5.3-09** 默认值。— P1 (#170)
@@ -316,7 +316,7 @@
 ## 12. 持久化、版本、同步
 
 - [ ] **12-01** Metadata Store、Dataset Store、Artifact Store 逻辑分离（可共享物理后端）。— P1/P5
-- [x] **12-02** 存储后端抽象（`IStorageProvider`）取代以 LiteDB 为中心的 `IDataStore`；非 LiteDB 后端不再有静默返回 null 的属性。— P1〔旧 #8〕 (#170)
+- [ ] **12-02** 存储后端抽象（`IStorageProvider`）取代以 LiteDB 为中心的 `IDataStore`；非 LiteDB 后端不再有静默返回 null 的属性。— P1〔旧 #8〕 — 新模型已用 IStorageProvider；旧 IDataStore 随 0-05 退役后勾选
 - [x] **12.1-01** InMemory Provider。— P1 (#170)
 - [ ] **12.1-02** File-based Provider。— P5
 - [x] **12.1-03** Embedded Database Provider（LiteDB），在 Android/Quest 上可用。— 部分，P1〔旧 #2〕 (#170)

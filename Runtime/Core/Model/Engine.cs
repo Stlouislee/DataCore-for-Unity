@@ -46,6 +46,18 @@ namespace AroAro.DataCore.Model
 
         public RowKey NextGeneratedKey() => new RowKey(Interlocked.Increment(ref _nextGenerated));
 
+        /// <summary>Highest generated key handed out (persisted, so keys are never reused, even after deletes and reopen).</summary>
+        public long Sequence => Interlocked.Read(ref _nextGenerated);
+
+        public void SetSequence(long value)
+        {
+            long current;
+            while ((current = Interlocked.Read(ref _nextGenerated)) < value)
+                Interlocked.CompareExchange(ref _nextGenerated, value, current);
+        }
+
+        public void InheritSequence(RecordCollection from) => SetSequence(from.Sequence);
+
         public bool TryFindUnique(string field, object value, out RowKey key)
         {
             key = default;
@@ -105,10 +117,16 @@ namespace AroAro.DataCore.Model
 
         private void TrackGenerated(RowKey key)
         {
-            if (Schema.HasPrimaryKey || key.Parts.Count != 1 || !(key.Parts[0] is long n)) return;
-            long current;
-            while ((current = Interlocked.Read(ref _nextGenerated)) < n)
-                Interlocked.CompareExchange(ref _nextGenerated, n, current);
+            if (key.Parts.Count != 1) return;
+            long n;
+            switch (key.Parts[0])
+            {
+                case long l when !Schema.HasPrimaryKey: n = l; break;
+                // Generated edge ids look like "e<n>"; keep the counter ahead of any loaded one.
+                case string s when s.Length > 1 && s[0] == 'e' && long.TryParse(s.Substring(1), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var parsed): n = parsed; break;
+                default: return;
+            }
+            SetSequence(n);
         }
 
         private void RebuildIndexes()
@@ -195,18 +213,25 @@ namespace AroAro.DataCore.Model
     internal sealed class CollectionView
     {
         private readonly CollectionOverlay _overlay;
+        private readonly object _lock;
         private readonly Dictionary<RowKey, DataRecord> _pending = new Dictionary<RowKey, DataRecord>();
         private readonly List<RowKey> _pendingOrder = new List<RowKey>();
         private bool _pendingTruncate;
+        private Schema _pendingSchema;
 
-        public CollectionView(CollectionOverlay overlay, string datasetName)
+        /// <param name="commitLock">Guards reads of the committed collection, which commits update in place.</param>
+        public CollectionView(CollectionOverlay overlay, string datasetName, object commitLock)
         {
             _overlay = overlay;
             DatasetName = datasetName;
+            _lock = commitLock;
         }
 
         public string DatasetName { get; }
-        public Schema Schema => _overlay.Schema;
+        public Schema Schema => _pendingSchema ?? _overlay.Schema;
+
+        /// <summary>Schema for the pending batch; reaches the transaction only on <see cref="Flush"/>.</summary>
+        public void SetPendingSchema(Schema schema) => _pendingSchema = schema;
         public RecordCollection Committed => _overlay.Committed;
 
         private bool Truncated => _pendingTruncate || _overlay.Truncated;
@@ -217,14 +242,19 @@ namespace AroAro.DataCore.Model
             if (_pendingTruncate) { record = null; return false; }
             if (_overlay.Changes.TryGetValue(key, out record)) return record != null;
             if (_overlay.Truncated) { record = null; return false; }
-            return _overlay.Committed.TryGet(key, out record);
+            lock (_lock) return _overlay.Committed.TryGet(key, out record);
         }
 
         /// <summary>All visible records, ordered by key.</summary>
         public IEnumerable<DataRecord> All()
         {
             var merged = new SortedDictionary<RowKey, DataRecord>();
-            if (!Truncated) foreach (var r in _overlay.Committed.Snapshot()) merged[r.Key] = r;
+            if (!Truncated)
+            {
+                IReadOnlyCollection<DataRecord> committed;
+                lock (_lock) committed = _overlay.Committed.Snapshot();
+                foreach (var r in committed) merged[r.Key] = r;
+            }
             if (!_pendingTruncate)
                 foreach (var kv in _overlay.Changes)
                     if (kv.Value == null) merged.Remove(kv.Key); else merged[kv.Key] = kv.Value;
@@ -260,13 +290,21 @@ namespace AroAro.DataCore.Model
                 foreach (var kv in _overlay.Changes)
                     if (kv.Value != null && !kv.Key.Equals(except) && !_pending.ContainsKey(kv.Key)
                         && ValueEqualityComparer.Instance.Equals(kv.Value[field], value)) { owner = kv.Key; return true; }
-            if (!Truncated && _overlay.Committed.TryFindUnique(field, value, out var k) && !k.Equals(except)
-                && TryGet(k, out var current) && ValueEqualityComparer.Instance.Equals(current[field], value))
+            bool found;
+            RowKey k = default;
+            lock (_lock) found = !Truncated && _overlay.Committed.TryFindUnique(field, value, out k);
+            if (found && !k.Equals(except) && TryGet(k, out var current) && current.TryGetValue(field, out var cv)
+                && ValueEqualityComparer.Instance.Equals(cv, value))
             {
                 owner = k;
                 return true;
             }
-            if (!Truncated && !_overlay.Committed.Schema.Contains(field)) { owner = default; return false; }
+            if (!Truncated && !_overlay.Committed.Schema.Contains(field))
+            {
+                // The field is new in this batch: compare against every visible committed record.
+                foreach (var r in All())
+                    if (!r.Key.Equals(except) && r.TryGetValue(field, out var v) && ValueEqualityComparer.Instance.Equals(v, value)) { owner = r.Key; return true; }
+            }
             owner = default;
             return false;
         }
@@ -274,6 +312,8 @@ namespace AroAro.DataCore.Model
         /// <summary>Moves the validated batch into the transaction overlay.</summary>
         public void Flush()
         {
+            if (_pendingSchema != null) _overlay.NewSchema = _pendingSchema;
+            _pendingSchema = null;
             if (_pendingTruncate)
             {
                 // Remember what the transaction saw before clearing, for the change set.

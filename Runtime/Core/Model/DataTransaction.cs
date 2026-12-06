@@ -11,7 +11,7 @@ namespace AroAro.DataCore.Model
     /// </summary>
     /// <remarks>
     /// Optimistic concurrency: the transaction remembers each dataset's version when it first
-    /// touches it. If another commit changed that dataset meanwhile, <see cref="Commit"/> throws
+    /// reads or writes it. If another commit changed that dataset meanwhile, <see cref="Commit"/> throws
     /// <see cref="DataConflictException"/> and commits nothing.
     /// Writes made outside any transaction run in their own single-operation transaction.
     /// </remarks>
@@ -48,15 +48,22 @@ namespace AroAro.DataCore.Model
             return stage;
         }
 
-        /// <summary>Commits every change atomically.</summary>
-        /// <exception cref="DataConflictException">A dataset changed since this transaction first read it.</exception>
+        /// <summary>Commits every change atomically, then notifies subscribers.</summary>
+        /// <exception cref="DataConflictException">A dataset changed since this transaction first read or wrote it.</exception>
         /// <exception cref="StorageException">Persisting failed; nothing was committed.</exception>
         public void Commit()
+        {
+            CommitInternal();
+            // Subscribers run after the transaction has ended, so their own writes start new transactions.
+            _context.Changes.Drain();
+        }
+
+        internal void CommitInternal()
         {
             EnsureActive();
             try
             {
-                _context.Commit(this);
+                _context.CommitCore(this);
                 State = TransactionState.Committed;
             }
             catch

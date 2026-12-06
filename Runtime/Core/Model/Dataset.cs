@@ -60,6 +60,9 @@ namespace AroAro.DataCore.Model
             return c;
         }
 
+        /// <summary>Swaps in a fully prepared collection (schema change or replace), after storage committed.</summary>
+        internal void ReplaceCollection(string name, RecordCollection replacement) => _collections[name] = replacement;
+
         /// <summary>Loads persisted records the first time a collection is used (lazy loading, SPEC §18).</summary>
         internal RecordCollection Collection(string name)
         {
@@ -90,6 +93,9 @@ namespace AroAro.DataCore.Model
             var cols = JsonNode.Object();
             foreach (var c in _collections) cols.Set(c.Key, c.Value.Schema.ToJson(Context.Types));
             o.Set("collections", cols);
+            var seq = JsonNode.Object();
+            foreach (var c in _collections) if (c.Value.Sequence > 0) seq.Set(c.Key, c.Value.Sequence);
+            o.Set("sequences", seq);
             return o;
         }
 

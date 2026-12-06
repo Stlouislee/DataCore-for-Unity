@@ -242,13 +242,46 @@ namespace AroAro.DataCore.Model
             get { lock (_sync) return _subscriptions.Count; }
         }
 
-        internal void Publish(IReadOnlyList<DataChangeSet> changeSets)
+        private readonly Queue<DataChangeSet> _queue = new Queue<DataChangeSet>();
+        private readonly object _drainLock = new object();
+        private bool _draining;
+
+        /// <summary>Queues change sets; called under the commit lock, so the queue is in commit order.</summary>
+        internal void Enqueue(IEnumerable<DataChangeSet> changeSets)
         {
-            List<Subscription> subs;
-            lock (_sync) subs = _subscriptions;
-            foreach (var cs in changeSets)
-                foreach (var s in subs)
-                    s.Deliver(cs);
+            lock (_queue) foreach (var cs in changeSets) _queue.Enqueue(cs);
+        }
+
+        /// <summary>
+        /// Delivers queued change sets in commit order. One thread delivers at a time; a write made
+        /// by a subscriber queues its change set, which the running delivery loop then delivers.
+        /// </summary>
+        internal void Drain()
+        {
+            lock (_drainLock)
+            {
+                if (_draining) return;
+                _draining = true;
+                try
+                {
+                    while (true)
+                    {
+                        DataChangeSet cs;
+                        lock (_queue)
+                        {
+                            if (_queue.Count == 0) return;
+                            cs = _queue.Dequeue();
+                        }
+                        List<Subscription> subs;
+                        lock (_sync) subs = _subscriptions;
+                        foreach (var s in subs) s.Deliver(cs);
+                    }
+                }
+                finally
+                {
+                    _draining = false;
+                }
+            }
         }
 
         private void Remove(Subscription s)

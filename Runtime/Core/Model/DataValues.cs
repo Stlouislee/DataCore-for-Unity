@@ -113,8 +113,12 @@ namespace AroAro.DataCore.Model
                     break;
                 case DataTypeKind.String:
                 case DataTypeKind.Categorical:
-                    if (value is string s) { result = s; return true; }
-                    if (value is char ch) { result = ch.ToString(); return true; }
+                    if (value is string s)
+                    {
+                        if (!IsWellFormed(s)) { error = "Text contains an unpaired surrogate (not valid Unicode)."; return false; }
+                        result = s; return true;
+                    }
+                    if (value is char ch && !char.IsSurrogate(ch)) { result = ch.ToString(); return true; }
                     break;
                 case DataTypeKind.Date:
                     if (value is DcDate) { result = value; return true; }
@@ -211,6 +215,16 @@ namespace AroAro.DataCore.Model
             return false;
         }
 
+        private static bool IsWellFormed(string s)
+        {
+            for (int i = 0; i < s.Length; i++)
+            {
+                if (char.IsHighSurrogate(s[i])) { if (i + 1 >= s.Length || !char.IsLowSurrogate(s[i + 1])) return false; i++; }
+                else if (char.IsLowSurrogate(s[i])) return false;
+            }
+            return true;
+        }
+
         private static bool TryReadMembers(object value, out Dictionary<string, object> members)
         {
             members = null;
@@ -234,11 +248,9 @@ namespace AroAro.DataCore.Model
                 case ulong ul: result = ul; return true;
                 case decimal m: result = m; return decimal.Truncate(m) == m;
                 case double d:
-                    if (double.IsNaN(d) || double.IsInfinity(d) || Math.Floor(d) != d || Math.Abs(d) > 7.9e28) return false;
-                    result = (decimal)d; return true;
+                    return Math.Floor(d) == d && DoubleToDecimal(d, out result);
                 case float f:
-                    if (float.IsNaN(f) || float.IsInfinity(f) || Math.Floor(f) != f || Math.Abs(f) > 7.9e28) return false;
-                    result = (decimal)f; return true;
+                    return Math.Floor(f) == f && DoubleToDecimal(f, out result);
                 default: return false;
             }
         }
@@ -280,19 +292,49 @@ namespace AroAro.DataCore.Model
                 case uint ui: result = ui; return true;
                 case ulong ul: result = ul; return true;
                 case double d: return TryDoubleToDecimal(d, out result);
-                case float f: return TryDoubleToDecimal(double.Parse(f.ToString("R", CultureInfo.InvariantCulture), CultureInfo.InvariantCulture), out result);
+                case float f: return TryDoubleToDecimal(double.Parse(RoundTrip(f), CultureInfo.InvariantCulture), out result);
                 default: return false;
             }
         }
 
         /// <summary>The decimal whose text is the double's shortest round-trip text.</summary>
-        private static bool TryDoubleToDecimal(double d, out decimal result)
+        private static bool TryDoubleToDecimal(double d, out decimal result) => DoubleToDecimal(d, out result);
+
+        /// <summary>
+        /// The decimal a double stands for: its exact value when it is an integer (computed from
+        /// its bits, so 2^60 stays 1152921504606846976), otherwise the number its shortest
+        /// round-trip text names (0.1 → 0.1m). False when no decimal represents it.
+        /// </summary>
+        internal static bool DoubleToDecimal(double d, out decimal result)
         {
             result = 0;
-            if (double.IsNaN(d) || double.IsInfinity(d)) return false;
-            string text = d.ToString("R", CultureInfo.InvariantCulture);
-            if (!decimal.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out result)) return false;
+            if (double.IsNaN(d) || double.IsInfinity(d) || Math.Abs(d) >= 7.9e28) return false;
+            if (Math.Floor(d) == d)
+            {
+                if (Math.Abs(d) < 9.2233720368547758E18) { result = (long)d; return true; }
+                long bits = BitConverter.DoubleToInt64Bits(d);
+                long mantissa = (bits & 0xFFFFFFFFFFFFFL) | 0x10000000000000L;
+                int exponent = (int)((bits >> 52) & 0x7FF) - 1075;
+                decimal m = mantissa;
+                for (int i = 0; i < exponent; i++) m *= 2;
+                result = d < 0 ? -m : m;
+                return true;
+            }
+            if (!decimal.TryParse(RoundTrip(d), NumberStyles.Float, CultureInfo.InvariantCulture, out result)) return false;
             return (double)result == d;
+        }
+
+        /// <summary>Shortest text that parses back to the same double (guards against "R" round-trip bugs on some Mono builds).</summary>
+        internal static string RoundTrip(double d)
+        {
+            string s = d.ToString("R", CultureInfo.InvariantCulture);
+            return double.Parse(s, NumberStyles.Float, CultureInfo.InvariantCulture).Equals(d) ? s : d.ToString("G17", CultureInfo.InvariantCulture);
+        }
+
+        internal static string RoundTrip(float f)
+        {
+            string s = f.ToString("R", CultureInfo.InvariantCulture);
+            return float.Parse(s, NumberStyles.Float, CultureInfo.InvariantCulture).Equals(f) ? s : f.ToString("G9", CultureInfo.InvariantCulture);
         }
 
         private static bool TryToInstant(DateTime value, string zone, out DateTimeOffset instant, out string error)
@@ -316,6 +358,16 @@ namespace AroAro.DataCore.Model
                     if (!TimeZones.TryFind(zone, out var tz))
                     {
                         error = $"Time zone '{zone}' is not known on this platform, so a zone-less time cannot be interpreted.";
+                        return false;
+                    }
+                    if (tz.IsInvalidTime(value))
+                    {
+                        error = $"{value:yyyy-MM-dd HH:mm:ss} does not exist in '{zone}' (skipped by a daylight-saving change).";
+                        return false;
+                    }
+                    if (tz.IsAmbiguousTime(value))
+                    {
+                        error = $"{value:yyyy-MM-dd HH:mm:ss} occurs twice in '{zone}' (daylight-saving change); give an explicit offset.";
                         return false;
                     }
                     var offset = tz.GetUtcOffset(value);
@@ -372,7 +424,12 @@ namespace AroAro.DataCore.Model
                     ok = double.TryParse(t, NumberStyles.Float, inv, out double d);
                     if (ok)
                     {
-                        if (target.Kind == DataTypeKind.Float32) { result = double.IsNaN(d) || double.IsInfinity(d) ? null : (object)(float)d; return true; }
+                        if (target.Kind == DataTypeKind.Float32)
+                        {
+                            if (double.IsNaN(d) || double.IsInfinity(d)) { result = null; return true; }
+                            if (float.IsInfinity((float)d)) { error = $"'{s}' is outside the float32 range."; return false; }
+                            result = (float)d; return true;
+                        }
                         result = double.IsNaN(d) || double.IsInfinity(d) ? null : (object)d; return true;
                     }
                     break;
@@ -390,7 +447,8 @@ namespace AroAro.DataCore.Model
                     {
                         result = dto.ToUniversalTime(); return true;
                     }
-                    if (DateTime.TryParse(t, inv, DateTimeStyles.None, out var local))
+                    // NoCurrentDateDefault: text with only a time would otherwise mean "today", making casts depend on the clock.
+                    if (DateTime.TryParse(t, inv, DateTimeStyles.NoCurrentDateDefault, out var local) && local.Date != DateTime.MinValue.Date)
                         return TryNormalize(DateTime.SpecifyKind(local, DateTimeKind.Unspecified), target, out result, out error, resolver);
                     ok = false;
                     break;
@@ -438,8 +496,8 @@ namespace AroAro.DataCore.Model
                 case null: return null;
                 case string s: return s;
                 case bool b: return b ? "true" : "false";
-                case double d: return d.ToString("R", inv);
-                case float f: return f.ToString("R", inv);
+                case double d: return RoundTrip(d);
+                case float f: return RoundTrip(f);
                 case decimal m: return m.ToString(inv);
                 case DateTimeOffset dto: return dto.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.FFFFFFF'Z'", inv);
                 case DateTime dt: return dt.ToString("o", inv);
@@ -463,10 +521,11 @@ namespace AroAro.DataCore.Model
         {
             if (a == null) return b == null ? 0 : -1;
             if (b == null) return 1;
-            if (TryNumeric(a, out decimal da, out double xa) && TryNumeric(b, out decimal db, out double xb))
+            if (TryNumeric(a, out bool ea, out decimal da, out double xa) && TryNumeric(b, out bool eb, out decimal db, out double xb))
             {
-                // Exact comparison when both are exactly representable as decimal.
-                if (da != decimal.MinValue && db != decimal.MinValue) return da.CompareTo(db);
+                bool fa = a is double || a is float, fb = b is double || b is float;
+                if (fa && fb) return xa.CompareTo(xb);           // two binary floats: compare as such
+                if (ea && eb) return da.CompareTo(db);           // exact otherwise
                 return xa.CompareTo(xb);
             }
             switch (a)
@@ -478,7 +537,17 @@ namespace AroAro.DataCore.Model
                 case DcDate a1 when b is DcDate b1: return a1.CompareTo(b1);
                 case DcTime a2 when b is DcTime b2: return a2.CompareTo(b2);
                 case Guid ga when b is Guid gb: return string.CompareOrdinal(ga.ToString("N"), gb.ToString("N"));
-                case EntityId ea when b is EntityId eb: return ea.CompareTo(eb);
+                case EntityId ea2 when b is EntityId eb2: return ea2.CompareTo(eb2);
+                case byte[] ba2 when b is byte[] bb2:
+                    for (int i = 0; i < Math.Min(ba2.Length, bb2.Length); i++) if (ba2[i] != bb2[i]) return ba2[i].CompareTo(bb2[i]);
+                    return ba2.Length.CompareTo(bb2.Length);
+                case IReadOnlyList<object> la when b is IReadOnlyList<object> lb:
+                    for (int i = 0; i < Math.Min(la.Count, lb.Count); i++) { int c = Compare(la[i], lb[i]); if (c != 0) return c; }
+                    return la.Count.CompareTo(lb.Count);
+                case IReadOnlyDictionary<string, object> sa2 when b is IReadOnlyDictionary<string, object> sb2:
+                    return CompareEntries(sa2.Select(p => new KeyValuePair<object, object>(p.Key, p.Value)), sb2.Select(p => new KeyValuePair<object, object>(p.Key, p.Value)));
+                case IReadOnlyDictionary<object, object> ma when b is IReadOnlyDictionary<object, object> mb:
+                    return CompareEntries(ma, mb);
             }
             // Different families: order by family name so sorting stays total and deterministic.
             int family = string.CompareOrdinal(a.GetType().Name, b.GetType().Name);
@@ -486,10 +555,25 @@ namespace AroAro.DataCore.Model
             return string.CompareOrdinal(ToCanonicalString(a), ToCanonicalString(b));
         }
 
-        /// <summary>decimal form (or decimal.MinValue if not exact) and double form of a number.</summary>
-        private static bool TryNumeric(object v, out decimal exact, out double approx)
+        /// <summary>Maps and structs compare as their entries sorted by key.</summary>
+        private static int CompareEntries(IEnumerable<KeyValuePair<object, object>> a, IEnumerable<KeyValuePair<object, object>> b)
         {
-            exact = decimal.MinValue;
+            var x = a.OrderBy(p => p.Key, Comparer<object>.Create(Compare)).ToList();
+            var y = b.OrderBy(p => p.Key, Comparer<object>.Create(Compare)).ToList();
+            for (int i = 0; i < Math.Min(x.Count, y.Count); i++)
+            {
+                int c = Compare(x[i].Key, y[i].Key);
+                if (c == 0) c = Compare(x[i].Value, y[i].Value);
+                if (c != 0) return c;
+            }
+            return x.Count.CompareTo(y.Count);
+        }
+
+        /// <summary>Exact decimal form (when one exists) and double form of a number.</summary>
+        private static bool TryNumeric(object v, out bool hasExact, out decimal exact, out double approx)
+        {
+            hasExact = true;
+            exact = 0;
             approx = 0;
             switch (v)
             {
@@ -500,30 +584,10 @@ namespace AroAro.DataCore.Model
                 case short s: exact = s; approx = s; return true;
                 case byte b: exact = b; approx = b; return true;
                 case decimal m: exact = m; approx = (double)m; return true;
-                case double d:
-                    approx = d;
-                    if (!double.IsNaN(d) && !double.IsInfinity(d) && Math.Abs(d) < 7.9e28) exact = ExactDecimal(d);
-                    return true;
-                case float f:
-                    approx = f;
-                    if (!float.IsNaN(f) && !float.IsInfinity(f) && Math.Abs(f) < 7.9e28) exact = ExactDecimal(f);
-                    return true;
-                default: return false;
+                case double d: approx = d; hasExact = DoubleToDecimal(d, out exact); return true;
+                case float f: approx = f; hasExact = DoubleToDecimal(double.Parse(RoundTrip(f), CultureInfo.InvariantCulture), out exact); return true;
+                default: hasExact = false; return false;
             }
-        }
-
-        /// <summary>
-        /// Decimal equal to the double's exact binary value when that fits in 28 digits; otherwise
-        /// MinValue (signalling "compare as double").
-        /// </summary>
-        private static decimal ExactDecimal(double d)
-        {
-            // (decimal)d rounds to 15 significant digits, which would make 0.1 == 0.1000000000000000055;
-            // the "R" round-trip text is unambiguous for the double, so equal texts mean equal doubles.
-            if (decimal.TryParse(d.ToString("R", CultureInfo.InvariantCulture), NumberStyles.Float, CultureInfo.InvariantCulture, out var m)
-                && (double)m == d)
-                return m;
-            return decimal.MinValue;
         }
 
         /// <summary>Value equality consistent with <see cref="Compare"/> and with deep equality for collections.</summary>
@@ -544,7 +608,7 @@ namespace AroAro.DataCore.Model
                 case DataTypeKind.Int64: return JsonNode.From((long)value);
                 case DataTypeKind.UInt32: return JsonNode.From((long)(uint)value);
                 case DataTypeKind.UInt64: return JsonNode.From((ulong)value);
-                case DataTypeKind.Float32: return JsonNode.Number(((float)value).ToString("R", CultureInfo.InvariantCulture));
+                case DataTypeKind.Float32: return JsonNode.Number(RoundTrip((float)value));
                 case DataTypeKind.Float64: return JsonNode.From((double)value);
                 case DataTypeKind.Decimal: return JsonNode.From((decimal)value);
                 case DataTypeKind.List:
@@ -610,6 +674,8 @@ namespace AroAro.DataCore.Model
                 case DataTypeKind.Extension:
                     var provider = resolver?.Resolve(type) ?? throw new DataTypeMismatchException($"No type provider for {type}.");
                     return provider.FromJson(node);
+                case DataTypeKind.Binary:
+                    return Convert.FromBase64String(node.AsString()); // not via Cast: "" is an empty array, not missing
                 case DataTypeKind.Timestamp:
                     return DateTimeOffset.Parse(node.AsString(), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal).ToUniversalTime();
                 default:

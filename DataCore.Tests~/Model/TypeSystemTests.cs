@@ -216,4 +216,92 @@ public class TypeSystemTests
             other.Datasets.CreateTable("p", Schema.Builder().Key("sku", DataType.String).Add("price", DataType.Extension("money")).Build())
                 .Insert(new Dictionary<string, object> { ["sku"] = "A", ["price"] = new Money() }));
     }
+
+    // ── Regression tests from the P1 review ───────────────────────
+
+    [Fact]
+    public void Large_Integral_Doubles_Convert_Exactly()
+    {
+        Assert.Equal(9007199254740992L, DataValues.Normalize(9007199254740992.0, DataType.Int64));
+        Assert.Equal(16777216, DataValues.Normalize(16777216f, DataType.Int32));
+        Assert.Equal(123456789012345680L, DataValues.Normalize(1.23456789012345678e17, DataType.Int64));
+        Assert.Equal(1152921504606846976m, DataValues.Normalize(1152921504606846976.0, DataType.Decimal));
+    }
+
+    [Fact]
+    public void Numeric_Equality_Is_Exact()
+    {
+        Assert.True(DataValues.Equals(1L << 60, (double)(1L << 60)));
+        Assert.False(DataValues.Equals(decimal.MinValue, decimal.MinValue + 1));
+        Assert.False(DataValues.Equals(9007199254740993L, 9007199254740992.0));
+        Assert.True(DataValues.Equals(0.1, 0.1m));
+        Assert.Equal(DataValues.GetHashCode(1L << 60), DataValues.GetHashCode((double)(1L << 60)));
+    }
+
+    [Fact]
+    public void Casts_Refuse_Overflow_And_Clock_Dependent_Results()
+    {
+        Assert.Throws<DataTypeMismatchException>(() => DataValues.Cast("1e39", DataType.Float32));
+        Assert.Throws<DataTypeMismatchException>(() => DataValues.Cast("10:00", DataType.Timestamp));
+    }
+
+    [Fact]
+    public void Daylight_Saving_Gaps_And_Overlaps_Are_Rejected_Not_Guessed()
+    {
+        var zone = DataType.TimestampIn("America/New_York");
+        if (!DataValues.TryNormalize(new DateTime(2026, 1, 15, 12, 0, 0), zone, out _, out _)) return; // zone data not available here
+        Assert.False(DataValues.TryNormalize(new DateTime(2026, 3, 8, 2, 30, 0), zone, out _, out var gap));
+        Assert.Contains("does not exist", gap);
+        Assert.False(DataValues.TryNormalize(new DateTime(2026, 11, 1, 1, 30, 0), zone, out _, out var overlap));
+        Assert.Contains("twice", overlap);
+    }
+
+    [Fact]
+    public void Collections_Have_A_Total_Order()
+    {
+        var a = DataValues.Normalize(new object[] { 1L, 2L }, DataType.ListOf(DataType.Int64));
+        var b = DataValues.Normalize(new object[] { 1L, 3L }, DataType.ListOf(DataType.Int64));
+        Assert.True(DataValues.Compare(a, b) < 0);
+        Assert.True(DataValues.Compare(b, a) > 0);
+        Assert.Equal(0, DataValues.Compare(a, DataValues.Normalize(new object[] { 1L, 2L }, DataType.ListOf(DataType.Int64))));
+    }
+
+    [Fact]
+    public void Json_Rejects_Non_Ascii_Digits_And_Loose_Escapes()
+    {
+        Assert.Throws<FormatException>(() => JsonNode.Parse("1\u0663".Replace("\\u0663", "\u0663")));
+        Assert.Throws<FormatException>(() => JsonNode.Parse("\"\\u 12a\""));
+    }
+
+    [Fact]
+    public void The_Spec_Yaml_Schema_Parses()
+    {
+        var s = Schema.ParseYaml(@"
+dataset: machines
+
+fields:
+  - name: machine_id
+    type: string
+    role: primary_key
+
+  - name: temperature
+    type: float64
+    semantic_type: temperature
+    unit: celsius
+
+  - name: observed_at
+    type: timestamp
+    timezone: UTC
+    role: event_time
+
+  - name: location
+    type: geometry
+    crs: EPSG:4326
+");
+        Assert.Equal(new[] { "machine_id" }, s.PrimaryKey);
+        Assert.Equal("celsius", s["temperature"].Unit);
+        Assert.True(s["observed_at"].HasRole(FieldRoles.EventTime));
+        Assert.Equal("EPSG:4326", s["location"].Crs);
+        Assert.Throws<FormatException>(() => Yaml.Parse("a: &x 1\nb: *x".Replace("\\n", "\n")));
+    }
 }

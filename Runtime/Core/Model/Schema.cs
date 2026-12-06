@@ -268,6 +268,12 @@ namespace AroAro.DataCore.Model
 
         public static Schema Parse(string json, TypeResolver resolver = null) => FromJson(JsonNode.Parse(json), resolver);
 
+        /// <summary>
+        /// Reads a schema written in YAML, in the shape of SPEC §5.3 (a top-level <c>fields</c> list;
+        /// an optional <c>dataset</c> name is ignored here).
+        /// </summary>
+        public static Schema ParseYaml(string yaml, TypeResolver resolver = null) => FromJson(Yaml.Parse(yaml), resolver);
+
         public override string ToString() => "(" + string.Join(", ", Fields) + ")";
     }
 

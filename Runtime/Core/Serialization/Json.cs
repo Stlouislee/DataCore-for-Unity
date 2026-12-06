@@ -385,8 +385,14 @@ namespace AroAro.DataCore.Serialization
                         case 't': sb.Append('\t'); break;
                         case 'u':
                             if (_i + 4 > _s.Length) throw Error("Bad \\u escape");
-                            if (!int.TryParse(_s.Substring(_i, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out int code))
-                                throw Error("Bad \\u escape");
+                            int code = 0;
+                            for (int k = 0; k < 4; k++)
+                            {
+                                char h = _s[_i + k];
+                                int hv = h >= '0' && h <= '9' ? h - '0' : h >= 'a' && h <= 'f' ? h - 'a' + 10 : h >= 'A' && h <= 'F' ? h - 'A' + 10 : -1;
+                                if (hv < 0) throw Error("Bad \\u escape");
+                                code = code * 16 + hv;
+                            }
                             sb.Append((char)code);
                             _i += 4;
                             break;
@@ -395,26 +401,28 @@ namespace AroAro.DataCore.Serialization
                 }
             }
 
+            private static bool IsAsciiDigit(char c) => c >= '0' && c <= '9';
+
             private JsonNode ParseNumber()
             {
                 int start = _i;
                 if (_s[_i] == '-') _i++;
                 if (AtEnd) throw Error("Bad number");
                 if (_s[_i] == '0') _i++;
-                else if (_s[_i] >= '1' && _s[_i] <= '9') { while (!AtEnd && char.IsDigit(_s[_i])) _i++; }
+                else if (_s[_i] >= '1' && _s[_i] <= '9') { while (!AtEnd && IsAsciiDigit(_s[_i])) _i++; }
                 else throw Error("Bad number");
                 if (!AtEnd && _s[_i] == '.')
                 {
                     _i++;
-                    if (AtEnd || !char.IsDigit(_s[_i])) throw Error("Bad number");
-                    while (!AtEnd && char.IsDigit(_s[_i])) _i++;
+                    if (AtEnd || !IsAsciiDigit(_s[_i])) throw Error("Bad number");
+                    while (!AtEnd && IsAsciiDigit(_s[_i])) _i++;
                 }
                 if (!AtEnd && (_s[_i] == 'e' || _s[_i] == 'E'))
                 {
                     _i++;
                     if (!AtEnd && (_s[_i] == '+' || _s[_i] == '-')) _i++;
-                    if (AtEnd || !char.IsDigit(_s[_i])) throw Error("Bad number");
-                    while (!AtEnd && char.IsDigit(_s[_i])) _i++;
+                    if (AtEnd || !IsAsciiDigit(_s[_i])) throw Error("Bad number");
+                    while (!AtEnd && IsAsciiDigit(_s[_i])) _i++;
                 }
                 return new JsonNode(JsonKind.Number, text: _s.Substring(start, _i - start));
             }

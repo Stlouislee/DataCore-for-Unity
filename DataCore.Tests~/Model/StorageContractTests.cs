@@ -100,7 +100,10 @@ public abstract class StorageContractTests : IDisposable
 
         Assert.NotNull(read);
         foreach (var f in schema.Fields)
+        {
             Assert.True(ValueEqualityComparer.Instance.Equals(written[f.Name], read[f.Name]), $"{f.Name}: {written[f.Name]} != {read[f.Name]}");
+            Assert.Equal(written[f.Name]?.GetType(), read[f.Name]?.GetType()); // no silent type drift (int vs long vs decimal)
+        }
         Assert.Equal(ts, (DateTimeOffset)read["ts"]); // tick precision kept
         Assert.Equal(12345678901234567890.123456789m, read["dec"]); // decimal never via double
     }
@@ -396,6 +399,184 @@ public abstract class StorageContractTests : IDisposable
         ctx = Reopen(ctx);
         Assert.Equal(5L, ctx.Datasets.GetTable("t").Find(1)["n"]);
         Assert.Equal(2, ctx.Datasets.GetTable("t").Schema.Version);
+    }
+
+    // ── Regression tests from the P1 review ───────────────────────
+
+    [Fact]
+    public void Adding_An_Indexed_And_A_Unique_Field_Migrates_Records()
+    {
+        var ctx = Open();
+        var t = ctx.Datasets.CreateTable("t", Schema.Builder().Key("id", DataType.Int32).Build());
+        t.InsertMany(new[] { R(("id", 1)), R(("id", 2)) });
+        t.AlterSchema(t.Schema.ToBuilder().Add(new Field("tag", DataType.String).AsIndexed()).Add(new Field("code", DataType.String).AsUnique()).Build());
+        Assert.Equal(2, t.Version);
+        t.Patch(1, R(("tag", "x"), ("code", "c1")));
+        Assert.Single(t.FindBy("tag", "x"));
+        Assert.Throws<ConstraintViolationException>(() => t.Patch(2, R(("code", "c1"))));
+        ctx = Reopen(ctx);
+        t = ctx.Datasets.GetTable("t");
+        Assert.Equal(3, t.Version);
+        Assert.Equal("x", t.Find(1)["tag"]);
+        Assert.Null(t.Find(2)["tag"]);
+    }
+
+    [Fact]
+    public void A_Failed_Schema_Change_Inside_A_Transaction_Changes_Nothing()
+    {
+        var ctx = Open();
+        var t = ctx.Datasets.CreateTable("t", Schema.Builder().Key("id", DataType.Int32).Add("a", DataType.String).Build());
+        t.Insert(R(("id", 1), ("a", "x")));
+        using (var tx = ctx.BeginTransaction())
+        {
+            Assert.Throws<ConstraintViolationException>(() =>
+                t.AlterSchema(t.Schema.ToBuilder().Add(new Field("b", DataType.String, nullable: false)).Build()));
+            t.Patch(1, R(("a", "y")));
+            tx.Commit();
+        }
+        Assert.False(t.Schema.Contains("b"));
+        ctx = Reopen(ctx);
+        t = ctx.Datasets.GetTable("t");
+        Assert.False(t.Schema.Contains("b"));
+        Assert.Equal("y", t.Find(1)["a"]);
+        Assert.Equal(1, t.Schema.Version);
+    }
+
+    [Fact]
+    public void The_Primary_Key_Cannot_Be_Changed_By_A_Schema_Change()
+    {
+        var ctx = Open();
+        var t = ctx.Datasets.CreateTable("t", Schema.Builder().Key("id", DataType.Int32).Add("code", DataType.String, nullable: false).Build());
+        t.Insert(R(("id", 1), ("code", "A")));
+        var rekeyed = Schema.Builder().Add("id", DataType.Int32, false).Key("code", DataType.String).Build();
+        Assert.Throws<ConstraintViolationException>(() => t.AlterSchema(rekeyed));
+        Assert.Equal(1, t.Count);
+    }
+
+    [Fact]
+    public void Generated_Edge_Ids_And_Row_Keys_Are_Never_Reused_After_Reopen()
+    {
+        var ctx = Open();
+        var g = ctx.Datasets.CreateGraph("g");
+        g.AddNode("a"); g.AddNode("b");
+        var e1 = (string)g.AddEdge("a", "b")["id"];
+        var e2 = (string)g.AddEdge("a", "b")["id"];
+        g.RemoveEdge(e2);
+        var log = ctx.Datasets.CreateTable("log", Schema.Builder().Add("m", DataType.String).Build());
+        log.Insert(R(("m", "1")));
+        var last = log.Insert(R(("m", "2")));
+        log.Delete(last.Key);
+
+        ctx = Reopen(ctx);
+        g = ctx.Datasets.GetGraph("g");
+        var e3 = (string)g.AddEdge("a", "b")["id"];
+        Assert.NotEqual(e1, e3);
+        Assert.NotEqual(e2, e3); // a deleted id is not handed out again
+        var again = ctx.Datasets.GetTable("log").Insert(R(("m", "3")));
+        Assert.True(again.Key.CompareTo(last.Key) > 0);
+    }
+
+    [Fact]
+    public void Writes_Made_By_Subscribers_During_A_Commit_Are_Kept()
+    {
+        var ctx = Open();
+        var t = ctx.Datasets.CreateTable("t", Schema.Builder().Key("id", DataType.Int32).Build());
+        var audit = ctx.Datasets.CreateTable("audit", Schema.Builder().Add("note", DataType.String).Build());
+        using var sub = ctx.Changes.Subscribe(cs => audit.Insert(R(("note", cs.ToString()))), "t");
+        t.Insert(R(("id", 1)));
+        using (var tx = ctx.BeginTransaction())
+        {
+            t.Insert(R(("id", 2)));
+            tx.Commit();
+        }
+        Assert.Equal(2, audit.Count);
+        ctx = Reopen(ctx);
+        Assert.Equal(2, ctx.Datasets.GetTable("audit").Count);
+    }
+
+    [Fact]
+    public void Keys_And_Field_Names_That_Differ_Only_In_Case_Stay_Distinct()
+    {
+        var ctx = Open();
+        var t = ctx.Datasets.CreateTable("t", Schema.Builder().Key("id", DataType.String).Add("Name", DataType.String).Add("name", DataType.String).Build());
+        t.Insert(R(("id", "A"), ("Name", "upper"), ("name", "lower")));
+        t.Insert(R(("id", "a"), ("Name", "U2"), ("name", "l2")));
+        ctx = Reopen(ctx);
+        t = ctx.Datasets.GetTable("t");
+        Assert.Equal(2, t.Count);
+        Assert.Equal("upper", t.Find("A")["Name"]);
+        Assert.Equal("lower", t.Find("A")["name"]);
+        Assert.Equal("l2", t.Find("a")["name"]);
+    }
+
+    [Fact]
+    public void A_Lost_Update_Is_Detected()
+    {
+        var ctx = Open();
+        var t = ctx.Datasets.CreateTable("acct", Schema.Builder().Key("id", DataType.Int32).Add("bal", DataType.Int32).Build());
+        t.Insert(R(("id", 1), ("bal", 100)));
+        var tx = ctx.BeginTransaction();
+        int read = (int)t.Find(1)["bal"];
+        RunOnOtherFlow(() => t.Patch(1, R(("bal", 50))));
+        t.Patch(1, R(("bal", read + 10)));
+        Assert.Throws<DataConflictException>(() => tx.Commit());
+        Assert.Equal(50, t.Find(1)["bal"]);
+    }
+
+    [Fact]
+    public void Concurrent_Single_Writes_Do_Not_Conflict()
+    {
+        var ctx = Open();
+        var t = ctx.Datasets.CreateTable("t", Schema.Builder().Key("id", DataType.Int32).Build());
+        var errors = new System.Collections.Concurrent.ConcurrentBag<Exception>();
+        var threads = Enumerable.Range(0, 4).Select(w => new Thread(() =>
+        {
+            for (int i = 0; i < 200; i++)
+                try { t.Insert(R(("id", w * 1000 + i))); } catch (Exception ex) { errors.Add(ex); }
+        })).ToList();
+        threads.ForEach(x => x.Start());
+        threads.ForEach(x => x.Join());
+        Assert.Empty(errors);
+        Assert.Equal(800, t.Count);
+        Assert.Equal(800, t.Version);
+    }
+
+    [Fact]
+    public void Change_Sets_Arrive_In_Commit_Order_Under_Concurrency()
+    {
+        var ctx = Open();
+        var t = ctx.Datasets.CreateTable("t", Schema.Builder().Key("id", DataType.Int32).Build());
+        var versions = new List<long>();
+        using var sub = ctx.Changes.Subscribe(cs => { lock (versions) versions.Add(cs.NewVersion); });
+        var threads = Enumerable.Range(0, 4).Select(w => new Thread(() =>
+        {
+            for (int i = 0; i < 100; i++) t.Insert(R(("id", w * 1000 + i)));
+        })).ToList();
+        threads.ForEach(x => x.Start());
+        threads.ForEach(x => x.Join());
+        Assert.Equal(Enumerable.Range(1, 400).Select(i => (long)i), versions);
+    }
+
+    [Fact]
+    public void Catalog_Reflects_Schema_Changes()
+    {
+        var ctx = Open();
+        var t = ctx.Datasets.CreateTable("t", Schema.Builder().Key("id", DataType.Int32).Build());
+        t.AlterSchema(t.Schema.ToBuilder().Add(new Field("temp", DataType.Float64).WithSemanticType("temperature")).Build());
+        Assert.Single(ctx.Catalog.Search(new CatalogQuery { SemanticType = "temperature" }));
+    }
+
+    [Fact]
+    public void Empty_Binary_And_Unpaired_Surrogates_Are_Handled_The_Same_By_Every_Provider()
+    {
+        var ctx = Open();
+        var t = ctx.Datasets.CreateTable("t", Schema.Builder().Key("id", DataType.Int32).Add("b", DataType.Binary).Add("s", DataType.String).Build());
+        t.Insert(R(("id", 1), ("b", new byte[0])));
+        Assert.Throws<ConstraintViolationException>(() => t.Insert(R(("id", 2), ("s", "bad\uD800"))));
+        ctx = Reopen(ctx);
+        var b = ctx.Datasets.GetTable("t").Find(1)["b"];
+        Assert.NotNull(b);
+        Assert.Empty((byte[])b);
     }
 }
 

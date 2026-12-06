@@ -83,7 +83,7 @@ namespace AroAro.DataCore.LiteDb
                     var f = schema.Fields[i];
                     values[i] = d.TryGetValue(FieldName(f.Name), out var bv) ? Decode(bv, f.Type) : null;
                 }
-                return new StoredRecord(d["_id"].AsString, values);
+                return new StoredRecord(Unhex(d["_id"].AsString), values);
             }).ToList();
         }
 
@@ -123,14 +123,14 @@ namespace AroAro.DataCore.LiteDb
                     {
                         var col = _db.GetCollection(CollectionName(write.DatasetId, write.Collection));
                         if (write.Truncate) col.DeleteAll();
-                        foreach (var k in write.Deletes) col.Delete(k.ToStorageString());
+                        foreach (var k in write.Deletes) col.Delete(StoredId(k));
                         foreach (var doc in docs) col.Upsert(doc);
                     }
                     _db.Commit();
                     foreach (var name in emptied)
                     {
                         try { _db.DropCollection(name); }
-                        catch (LiteException ex) { DataCoreLog.Warning($"Emptied collection '{name}' could not be dropped: {ex.Message}"); }
+                        catch (Exception ex) { DataCoreLog.Warning($"Emptied collection '{name}' could not be dropped (data is committed): {ex.Message}"); }
                     }
                 }
                 catch
@@ -145,17 +145,33 @@ namespace AroAro.DataCore.LiteDb
 
         private static string CollectionName(string datasetId, string collection) => Prefix(datasetId) + collection;
 
-        /// <summary>BSON field names cannot start with '$' or contain '.'; such names are escaped.</summary>
-        private static string FieldName(string name)
+        /// <summary>
+        /// Field names and record ids are stored as lowercase hex of their UTF-8 bytes: LiteDB
+        /// compares document keys and <c>_id</c> strings case-insensitively, so "A"/"a" or
+        /// "Name"/"name" would otherwise collide and silently overwrite each other.
+        /// </summary>
+        private static string FieldName(string name) => "f" + Hex(name);
+
+        private static string StoredId(RowKey key) => Hex(key.ToStorageString());
+
+        private static string Hex(string text)
         {
-            if (name == "_id") return "_f_id";
-            if (name.IndexOf('.') < 0 && !name.StartsWith("$", StringComparison.Ordinal) && !name.StartsWith("_f_", StringComparison.Ordinal)) return name;
-            return "_f_" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(name)).Replace('/', '-').Replace('+', '_').Replace("=", "");
+            var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+            var sb = new System.Text.StringBuilder(bytes.Length * 2);
+            foreach (var b in bytes) sb.Append(b.ToString("x2", CultureInfo.InvariantCulture));
+            return sb.ToString();
+        }
+
+        private static string Unhex(string hex)
+        {
+            var bytes = new byte[hex.Length / 2];
+            for (int i = 0; i < bytes.Length; i++) bytes[i] = byte.Parse(hex.Substring(2 * i, 2), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+            return System.Text.Encoding.UTF8.GetString(bytes);
         }
 
         private BsonDocument Encode(DataRecord record)
         {
-            var doc = new BsonDocument { ["_id"] = record.Key.ToStorageString() };
+            var doc = new BsonDocument { ["_id"] = StoredId(record.Key) };
             foreach (var f in record.Schema.Fields) doc[FieldName(f.Name)] = Encode(record[f.Name], f.Type);
             return doc;
         }

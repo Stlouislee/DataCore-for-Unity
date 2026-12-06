@@ -124,45 +124,58 @@ namespace AroAro.DataCore.Model
             if (_current.Value == tx) _current.Value = null;
         }
 
-        /// <summary>Stages a write in the current transaction (or a new single-operation one) and commits if implicit.</summary>
+        /// <summary>
+        /// Stages a write in the current transaction, or — outside a transaction — validates and
+        /// commits it as one operation under the commit lock (so independent single writes never
+        /// conflict with each other).
+        /// </summary>
         internal void Write(Dataset dataset, ChangeOperation operation, WriteOptions options, Action<WriteScope> stage)
         {
             dataset.ThrowIfDropped();
             var tx = CurrentTransaction;
-            bool implicitTx = tx == null;
-            if (implicitTx) tx = new DataTransaction(this, implicitScope: true);
-            try
+            if (tx != null)
             {
-                var s = tx.Stage(dataset);
-                var scope = new WriteScope(s);
-                stage(scope);
-                scope.Flush();
-                s.Operations.Add(operation);
-                options ??= WriteOptions.Default;
-                if (options.EventTime.HasValue) s.EventTime = options.EventTime;
-                if (options.Source != null) s.Source = options.Source;
-                if (implicitTx) tx.Commit();
+                Stage(tx, dataset, operation, options, stage);
+                return;
             }
-            catch
+            var single = new DataTransaction(this, implicitScope: true);
+            lock (_commitLock)
             {
-                if (implicitTx && tx.State == TransactionState.Active) tx.Rollback();
-                throw;
+                Stage(single, dataset, operation, options, stage);
+                single.CommitInternal();
             }
+            Changes.Drain();
         }
 
-        /// <summary>A read view of a collection: the transaction's view if one has touched the dataset, else committed data.</summary>
+        private static void Stage(DataTransaction tx, Dataset dataset, ChangeOperation operation, WriteOptions options, Action<WriteScope> stage)
+        {
+            var s = tx.Stage(dataset);
+            var scope = new WriteScope(s, dataset.Context._commitLock);
+            stage(scope);            // a throw here discards the pending batch: the transaction is unchanged
+            scope.Flush();
+            s.Operations.Add(operation);
+            options ??= WriteOptions.Default;
+            if (options.EventTime.HasValue) s.EventTime = options.EventTime;
+            if (options.Source != null) s.Source = options.Source;
+        }
+
+        /// <summary>
+        /// A read view of a collection. Inside a transaction the view includes its own writes, and
+        /// the first read records the dataset's version so a later write detects lost updates.
+        /// </summary>
         internal CollectionView ReadView(Dataset dataset, string collection)
         {
             dataset.ThrowIfDropped();
             var tx = CurrentTransaction;
-            if (tx != null && tx.TryGetStage(dataset, out var stage))
-                return new CollectionView(stage.Overlay(collection), dataset.Name);
             lock (_commitLock)
             {
-                var committed = dataset.Collection(collection);
-                return new CollectionView(new CollectionOverlay(committed), dataset.Name);
+                if (tx != null) return new CollectionView(tx.Stage(dataset).Overlay(collection), dataset.Name, _commitLock);
+                return new CollectionView(new CollectionOverlay(dataset.Collection(collection)), dataset.Name, _commitLock);
             }
         }
+
+        /// <summary>True when the caller runs inside a transaction (reads then go through its view).</summary>
+        internal bool InTransaction => CurrentTransaction != null;
 
         /// <summary>Runs a short read against committed state under the commit lock.</summary>
         internal T ReadCommitted<T>(Func<T> read)
@@ -170,11 +183,10 @@ namespace AroAro.DataCore.Model
             lock (_commitLock) return read();
         }
 
-        /// <summary>Record count as the caller sees it (transaction view if the dataset is staged).</summary>
+        /// <summary>Record count as the caller sees it.</summary>
         internal int ReadCommittedOrView(Dataset dataset, string collection)
         {
-            var tx = CurrentTransaction;
-            if (tx != null && tx.TryGetStage(dataset, out _)) return ReadView(dataset, collection).All().Count();
+            if (InTransaction) return ReadView(dataset, collection).All().Count();
             lock (_commitLock) return dataset.Collection(collection).Count;
         }
 
@@ -183,10 +195,16 @@ namespace AroAro.DataCore.Model
             lock (_commitLock) return dataset.Version;
         }
 
-        internal void Commit(DataTransaction tx)
+        /// <summary>
+        /// Commits a transaction. Everything that can fail — conflict checks, migrations, index
+        /// builds, encoding — happens before storage is asked to persist; after storage succeeds,
+        /// only reference swaps and in-place updates that cannot fail remain. Change sets are
+        /// queued in commit order and delivered by <see cref="ChangeFeed.Drain"/>.
+        /// </summary>
+        internal void CommitCore(DataTransaction tx)
         {
             ThrowIfDisposed();
-            var changeSets = new List<DataChangeSet>();
+            var schemaChanged = new List<Dataset>();
             lock (_commitLock)
             {
                 var stages = tx.Stages.Where(s => s.HasChanges).ToList();
@@ -197,19 +215,23 @@ namespace AroAro.DataCore.Model
                 }
                 if (stages.Count == 0) return;
 
+                // 1. Prepare: replacement collections, record changes, the storage commit.
+                var prepared = new List<(DatasetStage Stage, string Name, CollectionOverlay Overlay, RecordCollection Replacement, List<RecordChange> Changes)>();
                 var commit = new StorageCommit(tx.Id);
                 foreach (var s in stages)
                 {
-                    var schemaChanges = s.Overlays.Where(o => o.Value.NewSchema != null).ToDictionary(o => o.Key, o => o.Value.NewSchema);
-                    commit.CatalogUpserts.Add(s.Dataset.ToStored(s.BaseVersion + 1, schemaChanges));
                     foreach (var kv in s.Overlays.Where(o => !o.Value.IsEmpty))
                     {
                         var o = kv.Value;
-                        var w = new CollectionWrite(s.Dataset.Id, kv.Key, o.Schema) { Truncate = o.Truncated || o.NewSchema != null };
-                        if (w.Truncate)
+                        RecordCollection replacement = null;
+                        var w = new CollectionWrite(s.Dataset.Id, kv.Key, o.Schema);
+                        if (o.NewSchema != null || o.Truncated)
                         {
-                            // Rewrite the full visible content: the layout (or everything) changed.
-                            foreach (var r in new CollectionView(o, s.Dataset.Name).All()) w.Upserts.Add(r);
+                            replacement = new RecordCollection(kv.Key, o.Schema);
+                            replacement.InheritSequence(o.Committed);
+                            replacement.Load(new CollectionView(o, s.Dataset.Name, _commitLock).All());
+                            w.Truncate = true;
+                            w.Upserts.AddRange(replacement.Snapshot());
                         }
                         else
                         {
@@ -217,9 +239,21 @@ namespace AroAro.DataCore.Model
                                 if (c.Value == null) w.Deletes.Add(c.Key); else w.Upserts.Add(c.Value);
                         }
                         commit.Writes.Add(w);
+                        var changes = new List<RecordChange>();
+                        foreach (var key in o.Order)
+                        {
+                            var after = o.Changes[key];
+                            o.Before.TryGetValue(key, out var before);
+                            if (before != null || after != null)
+                                changes.Add(new RecordChange(s.Dataset.Kind == DatasetKind.Table ? null : kv.Key, key, before, after));
+                        }
+                        prepared.Add((s, kv.Key, o, replacement, changes));
                     }
+                    var schemas = s.Overlays.Where(o => o.Value.NewSchema != null).ToDictionary(o => o.Key, o => o.Value.NewSchema);
+                    commit.CatalogUpserts.Add(s.Dataset.ToStored(s.BaseVersion + 1, schemas));
                 }
 
+                // 2. Persist. If this throws, nothing in memory has changed.
                 try
                 {
                     _storage.Commit(commit);
@@ -229,38 +263,34 @@ namespace AroAro.DataCore.Model
                     throw new StorageException($"Storage '{_storage.Info.Name}' failed to commit; nothing was changed. {ex.Message}", ex);
                 }
 
+                // 3. Apply (cannot fail) and queue change sets in commit order.
                 var now = DateTimeOffset.UtcNow;
+                var changeSets = new List<DataChangeSet>();
                 foreach (var s in stages)
                 {
                     var changes = new List<RecordChange>();
                     Schema newSchema = null;
-                    foreach (var kv in s.Overlays)
+                    foreach (var p in prepared.Where(x => x.Stage == s))
                     {
-                        var o = kv.Value;
-                        if (o.IsEmpty) continue;
-                        var target = o.Committed;
-                        if (o.NewSchema != null) { target.SetSchema(o.NewSchema); newSchema = o.NewSchema; }
-                        if (o.Truncated) target.Clear();
-                        foreach (var key in o.Order)
-                        {
-                            var after = o.Changes[key];
-                            o.Before.TryGetValue(key, out var before);
-                            if (after == null) target.Remove(key); else target.Put(after);
-                            if (before != null || after != null)
-                                changes.Add(new RecordChange(s.Dataset.Kind == DatasetKind.Table ? null : kv.Key, key, before, after));
-                        }
-                        if (o.NewSchema != null && o.Order.Count == 0)
-                        {
-                            // Schema change rewrote records in place (migration); reload them from the view.
-                        }
+                        if (p.Replacement != null) s.Dataset.ReplaceCollection(p.Name, p.Replacement);
+                        else
+                            foreach (var key in p.Overlay.Order)
+                            {
+                                var after = p.Overlay.Changes[key];
+                                if (after == null) p.Overlay.Committed.Remove(key); else p.Overlay.Committed.Put(after);
+                            }
+                        if (p.Overlay.NewSchema != null) newSchema = p.Overlay.NewSchema;
+                        changes.AddRange(p.Changes);
                     }
+                    if (newSchema != null) schemaChanged.Add(s.Dataset);
                     s.Dataset.Version = s.BaseVersion + 1;
                     var op = s.Operations.Count == 1 ? s.Operations.First() : ChangeOperation.Mixed;
                     changeSets.Add(new DataChangeSet(s.Dataset.Id, s.Dataset.Name, s.BaseVersion, s.Dataset.Version, op, changes,
                         s.EventTime ?? now, now, s.Source, newSchema, tx.Id));
                 }
+                Changes.Enqueue(changeSets);
             }
-            Changes.Publish(changeSets);
+            foreach (var d in schemaChanged) Catalog.OnDatasetChanged(d);
         }
 
         // ── Datasets ───────────────────────────────────────────────
@@ -400,9 +430,10 @@ namespace AroAro.DataCore.Model
     internal sealed class WriteScope
     {
         private readonly DatasetStage _stage;
+        private readonly object _lock;
         private readonly Dictionary<string, CollectionView> _views = new Dictionary<string, CollectionView>(StringComparer.Ordinal);
 
-        public WriteScope(DatasetStage stage) { _stage = stage; }
+        public WriteScope(DatasetStage stage, object commitLock) { _stage = stage; _lock = commitLock; }
 
         public DatasetStage Stage => _stage;
 
@@ -410,7 +441,7 @@ namespace AroAro.DataCore.Model
         {
             if (!_views.TryGetValue(collection, out var v))
             {
-                v = new CollectionView(_stage.Overlay(collection), _stage.Dataset.Name);
+                lock (_lock) v = new CollectionView(_stage.Overlay(collection), _stage.Dataset.Name, _lock);
                 _views[collection] = v;
             }
             return v;
@@ -515,6 +546,9 @@ namespace AroAro.DataCore.Model
                 default:
                     throw new CapabilityNotSupportedException("dataset-kind:" + stored.Kind, "this version of DataCore cannot open it.");
             }
+            if (def.Has("sequences"))
+                foreach (var kv in def["sequences"].Members)
+                    if (ds.Collections.TryGetValue(kv.Key, out var c)) c.SetSequence(kv.Value.AsInt64());
             ds.Description = def.GetString("description");
             if (def.Has("metadata"))
                 foreach (var kv in def["metadata"].Members) ds._metadata[kv.Key] = kv.Value.AsString();
