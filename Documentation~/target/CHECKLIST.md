@@ -32,7 +32,7 @@
 - [x] **0-02** `DataCore.Tests~` 直接编译 Core 与 Provider 程序集，不再需要 `UnityStubs`。〔§17.3；旧 #79〕 (#169)
 - [x] **0-03** CI 增加 Core 程序集的 IL2CPP/AOT 兼容检查（禁止 `dynamic`、运行时代码生成、未保留的反射）。〔§17〕 (#169)
 - [x] **0-04** `RawResult` 等公开 API 不再暴露 `LiteDB.BsonValue`。〔§21 约束 1；旧 #22〕 (#169)
-- [ ] **0-05** 旧 API（`IDataStore`、`DataCoreStore`、`ITabularDataset`、`IGraphDataset`、`ISession`、静态 `DataCoreEventManager`）在新模型覆盖其能力后标记 `[Obsolete]`，CHANGELOG 给出迁移路径，最终移除。— P4
+- [ ] **0-05** 旧 API（`IDataStore`、`DataCoreStore`、`ITabularDataset`、`IGraphDataset`、`ISession`、静态 `DataCoreEventManager`）在新模型覆盖其能力后标记 `[Obsolete]`，CHANGELOG 给出迁移路径，最终移除。— P4 → P5（`ISession` 需由 Workspace 取代后统一标记）
 
 ## 1. 产品定义
 
@@ -64,9 +64,9 @@
 - [x] **4-10** `DataView` — P3 (#172)
 - [x] **4-11** `DataParameter` — P3 (#172)
 - [x] **4-12** `DataSelection` — P3 (#172)
-- [ ] **4-13** `DataOperator` — P4
+- [x] **4-13** `DataOperator` — P4 (#173)
 - [x] **4-14** `Dataflow` — P3 (#172)
-- [ ] **4-15** `DataJob`（计算任务及执行状态）— P4
+- [x] **4-15** `DataJob`（计算任务及执行状态）— P4 (#173)
 - [ ] **4-16** `Workspace` — P5
 - [ ] **4-17** `Session`（用户、应用实例或 Agent 的运行时上下文）— P5
 - [x] **4-18** `DataTransaction` — P1 (#170)
@@ -201,7 +201,7 @@
 - [x] **7.2-02** IR 可序列化为 JSON（§7.2 示例格式），可保存、加载、复制、传给其他设备。— P2 (#171)
 - [ ] **7.2-03** 前端：Fluent C# 生成 IR，现有 `ITabularQuery`/`IGraphQuery` 改为 IR 前端。— P2
 - [x] **7.2-04** 前端：SQL/DSL 生成 IR。— P2 (#171)
-- [ ] **7.2-05** 前端：Editor 与 Agent 可生成 IR。— P4
+- [ ] **7.2-05** 前端：Editor 与 Agent 可生成 IR。— P4（Agent 部分已由 #173 完成：工具以 IR JSON 为输入；Editor 查询构建器随 P8）
 - [x] **7.2-06** Planner：类型检查、能力匹配、优化。— P2 (#171)
 - [x] **7.2-07** 执行引擎：托管内存引擎（语义参考实现）。— 部分，P2 (#171)
 - [x] **7.2-08** 执行引擎：数据库引擎（LiteDB 等）。— 部分（0.6 下推），P2 (#171)
@@ -222,20 +222,20 @@
 
 ### 7.3 算法与计算
 
-- [ ] **7.3-01** `IDataOperator`：Descriptor、Validate、ExecuteAsync（异步、可取消）。— P4
-- [ ] **7.3-02** 多输入、多输出、异构数据模型。— P4
-- [ ] **7.3-03** OperatorDescriptor 含：输入输出类型、参数、成本提示、支持的设备与后端、是否确定性、是否有副作用、是否支持增量。— P4
-- [ ] **7.3-04** 现有 `IAlgorithm`/`AlgorithmPipeline` 通过适配器接入 Operator 体系。— P4
-- [ ] **7.3-05** 统一的调用、输入输出、资源控制、结果保存与组合机制。— P4
-- [ ] **7.3-06** 领域覆盖（以下各项至少有内置实现、示例或适配接口）：Data Processing：清洗、去重、缺失值处理、编码、标准化。— 部分，P4
-- [ ] **7.3-07** Statistics：分布、相关性、回归、假设检验。— 部分，P4
-- [ ] **7.3-08** Graph Analytics（PageRank、中心性、社区、路径、连通分量）— 部分，P4
+- [x] **7.3-01** `IDataOperator`：Descriptor、Validate、ExecuteAsync（异步、可取消）。— P4 (#173)
+- [x] **7.3-02** 多输入、多输出、异构数据模型。— P4 (#173)
+- [x] **7.3-03** OperatorDescriptor 含：输入输出类型、参数、成本提示、支持的设备与后端、是否确定性、是否有副作用、是否支持增量。— P4 (#173)
+- [x] **7.3-04** 现有 `IAlgorithm`/`AlgorithmPipeline` 通过适配器接入 Operator 体系。— P4 (#173)
+- [x] **7.3-05** 统一的调用、输入输出、资源控制、结果保存与组合机制。— P4 (#173)
+- [x] **7.3-06** 领域覆盖（以下各项至少有内置实现、示例或适配接口）：Data Processing：清洗、去重、缺失值处理、编码、标准化。— 部分，P4 (#173)
+- [x] **7.3-07** Statistics：分布、相关性、回归、假设检验。— 部分，P4 (#173)
+- [x] **7.3-08** Graph Analytics（PageRank、中心性、社区、路径、连通分量）— 部分，P4 (#173)
 - [ ] **7.3-09** Time Series（平滑、趋势、异常检测、预测）— P7
 - [ ] **7.3-10** Spatial Analytics：距离、聚类、空间聚合。— P7
 - [ ] **7.3-11** Machine Learning：分类、聚类、模型推理、Embedding（模型可外部接入）。— P7
 - [ ] **7.3-12** Optimization：目标函数与约束的表达、求解器调用。— P7
 - [ ] **7.3-13** Simulation（场景输入、执行、状态轨迹）— P5
-- [ ] **7.3-14** 第三方注册领域算法。— P4
+- [x] **7.3-14** 第三方注册领域算法。— P4 (#173)
 
 ## 8. 响应式运行时
 
@@ -362,46 +362,46 @@
 
 ## 14. Unity 集成
 
-- [ ] **14.1-01** DataContext 生命周期：Application、Scene、Component 作用域，以及手动管理。— P4
+- [x] **14.1-01** DataContext 生命周期：Application、Scene、Component 作用域，以及手动管理。— P4 (#173)
 - [x] **14.1-02** 同一应用可运行多个独立 DataContext。— P1（Core），P4（Unity） (#170)
-- [ ] **14.1-03** `DataCoreEditorComponent.Instance` 保留为便利入口，但不是强制的生命周期架构。— P4
-- [ ] **14.2-01** 数据字段映射到 Unity 属性：Transform、Material Property、颜色/视觉状态、Scale、实体引用、可见性。— P4
-- [ ] **14.2-02** 反向映射：场景中选中 GameObject → 取得数据实体 → 触发 Selection 变化。— P4
-- [ ] **14.2-03** 只提供身份与绑定，不接管渲染。— P4
-- [ ] **14.3-01** `DataContextBehaviour` — P4
+- [x] **14.1-03** `DataCoreEditorComponent.Instance` 保留为便利入口，但不是强制的生命周期架构。— P4 (#173)
+- [x] **14.2-01** 数据字段映射到 Unity 属性：Transform、Material Property、颜色/视觉状态、Scale、实体引用、可见性。— P4 (#173)
+- [x] **14.2-02** 反向映射：场景中选中 GameObject → 取得数据实体 → 触发 Selection 变化。— P4 (#173)
+- [x] **14.2-03** 只提供身份与绑定，不接管渲染。— P4 (#173)
+- [x] **14.3-01** `DataContextBehaviour` — P4 (#173)
 - [ ] **14.3-02** `DataSourceComponent` — P6
-- [ ] **14.3-03** `DataViewComponent` — P4
-- [ ] **14.3-04** `DataEntityBinding` — P4
-- [ ] **14.3-05** `DataPropertyBinding` — P4
-- [ ] **14.3-06** `DataParameterBinding` — P4
-- [ ] **14.3-07** `DataSelectionBinding` — P4
+- [x] **14.3-03** `DataViewComponent` — P4 (#173)
+- [x] **14.3-04** `DataEntityBinding` — P4 (#173)
+- [x] **14.3-05** `DataPropertyBinding` — P4 (#173)
+- [x] **14.3-06** `DataParameterBinding` — P4 (#173)
+- [x] **14.3-07** `DataSelectionBinding` — P4 (#173)
 - [ ] **14.3-08** `DataStreamComponent` — P6
 - [ ] **14.3-09** `DataWorkspaceComponent` — P5
-- [ ] **14.3-10** `DataOperatorComponent` — P4
-- [ ] **14.3-11** UI Toolkit 适配（基于 Unity 6 原生数据绑定与数据源版本机制，不自建绑定引擎）。— P4
-- [ ] **14.3-12** uGUI、UnityEvent 适配。— P4
-- [ ] **14.3-13** 批量输出：NativeArray、ComputeBuffer、GPU Instancing、ECS，不要求一行对应一个 GameObject。— P4
+- [x] **14.3-10** `DataOperatorComponent` — P4 (#173)
+- [x] **14.3-11** UI Toolkit 适配（基于 Unity 6 原生数据绑定与数据源版本机制，不自建绑定引擎）。— P4 (#173)
+- [x] **14.3-12** uGUI、UnityEvent 适配。— P4 (#173)
+- [x] **14.3-13** 批量输出：NativeArray、ComputeBuffer、GPU Instancing、ECS，不要求一行对应一个 GameObject。— P4（ECS 通过 NativeArray 对接，不依赖 Entities 包） (#173)
 
 ## 15. AI 原生
 
-- [ ] **15.1-01** Discovery：列出、搜索 Dataset，列出 View。— P4
-- [ ] **15.1-02** Understanding：Schema、Profile、关系。— P4（Profile 依赖 P7）
-- [ ] **15.1-03** Query：验证、解释、执行（基于 IR）。— P4
-- [ ] **15.1-04** Computation：列出、描述、运行算子。— P4
+- [x] **15.1-01** Discovery：列出、搜索 Dataset，列出 View。— P4 (#173)
+- [x] **15.1-02** Understanding：Schema、Profile、关系。— P4（Profile 依赖 P7）（Profile 为基础统计，完整 Profiling 随 P7 扩展） (#173)
+- [x] **15.1-03** Query：验证、解释、执行（基于 IR）。— P4 (#173)
+- [x] **15.1-04** Computation：列出、描述、运行算子。— P4 (#173)
 - [ ] **15.1-05** Workspace：创建、打开、分叉、比较、合并。— P5
-- [ ] **15.1-06** Mutation：插入、更新、删除、创建 Dataset。— P4
-- [ ] **15.1-07** Interaction：读写参数与 Selection。— P4
+- [x] **15.1-06** Mutation：插入、更新、删除、创建 Dataset。— P4 (#173)
+- [x] **15.1-07** Interaction：读写参数与 Selection。— P4 (#173)
 - [ ] **15.1-08** Artifacts：物化、保存、导出结果。— P5
-- [ ] **15.1-09** Monitoring：任务状态、进度、取消。— P4
+- [x] **15.1-09** Monitoring：任务状态、进度、取消。— P4 (#173)
 - [ ] **15.1-10** Provenance：Lineage、版本、执行历史。— P5
-- [ ] **15.1-11** Agent 接口与应用代码共用同一套契约，不另建数据管理系统。— P4
-- [ ] **15.2-01** §15.2 场景端到端：Agent 发现数据 → 异常检测 → 图关系查询 → 物化结果 → 更新共享 Selection → 场景组件通过绑定响应。— P4（异常检测依赖 P7）
-- [ ] **15.3-01** 接入形式：直接 C# 调用。— P4
-- [ ] **15.3-02** 结构化 Tool Schema。— P4
-- [ ] **15.3-03** 可序列化 Query 作为 Agent 输入。— P4
-- [ ] **15.3-04** HTTP API Adapter。— P4
-- [ ] **15.3-05** MCP Adapter（独立程序集，不进入内部运行机制）。— P4
-- [ ] **15.3-06** 不使用 AI 的应用不需要任何 LLM SDK、API Key 或 Agent Runtime。— P4
+- [x] **15.1-11** Agent 接口与应用代码共用同一套契约，不另建数据管理系统。— P4 (#173)
+- [x] **15.2-01** §15.2 场景端到端：Agent 发现数据 → 异常检测 → 图关系查询 → 物化结果 → 更新共享 Selection → 场景组件通过绑定响应。— P4（异常检测依赖 P7）（异常检测暂用 z-score，专用检测器随 P7） (#173)
+- [x] **15.3-01** 接入形式：直接 C# 调用。— P4 (#173)
+- [x] **15.3-02** 结构化 Tool Schema。— P4 (#173)
+- [x] **15.3-03** 可序列化 Query 作为 Agent 输入。— P4 (#173)
+- [x] **15.3-04** HTTP API Adapter。— P4 (#173)
+- [x] **15.3-05** MCP Adapter（独立程序集，不进入内部运行机制）。— P4 (#173)
+- [x] **15.3-06** 不使用 AI 的应用不需要任何 LLM SDK、API Key 或 Agent Runtime。— P4 (#173)
 
 ## 16. Editor 与开发体验
 
@@ -433,8 +433,8 @@
 - [ ] **17.2-01** Desktop：§17.2 表中所有能力。— P8
 - [ ] **17.2-02** Mobile / Native XR：§17.2 表中所有能力。— P8
 - [ ] **17.2-03** WebGL：基础数据模型、基础查询、Reactive DataView 在本地运行；异步任务用协作式调度或远程执行；浏览器持久化；HTTP 受浏览器策略约束，原始协议经 Gateway；重型算法用 WASM、分帧或远程；GPU 取决于 Web 图形能力。— P8
-- [ ] **17.2-04** 执行选择考虑平台、算法能力、资源预算（`MemoryBudgetMB`）、远程执行许可（`AllowRemoteExecution`）。— P4
-- [ ] **17.2-06** `ExecutionOptions` 支持 `PreferredBackend`（含 Auto）、`MemoryBudgetMB`、`AllowRemoteExecution`，§17.2 示例可运行。— P4
+- [x] **17.2-04** 执行选择考虑平台、算法能力、资源预算（`MemoryBudgetMB`）、远程执行许可（`AllowRemoteExecution`）。— P4 (#173)
+- [x] **17.2-06** `ExecutionOptions` 支持 `PreferredBackend`（含 Auto）、`MemoryBudgetMB`、`AllowRemoteExecution`，§17.2 示例可运行。— P4 (#173)
 - [x] **17.2-05** 无合适后端时返回 `CapabilityNotSupported`；不静默换算法、不自动把本地数据发到远端、不崩溃。— P2 (#171)
 - [x] **17.3-01** Core 可在 .NET Server、命令行工具、测试、独立计算服务中运行。— P0 (#169)
 - [x] **17.3-02** UnityEngine 依赖只存在于 Integration 层。— P0 (#169)
@@ -454,7 +454,7 @@
 - [x] **18-11** 等价查询共享计算。— P3 (#172)
 - [ ] **18-12** Out-of-core（后端支持时）。— P6
 - [ ] **18-13** 显式采样与近似计算。— P7
-- [ ] **18-14** Scene、Session、Context 结束时释放资源。— P1/P4
+- [x] **18-14** Scene、Session、Context 结束时释放资源。— P1/P4 (#173)
 - [x] **18-15** Arrow 作为交换与批量计算表示，不强制可变数据以 Arrow 存储。— P2 (#171)
 - [x] **18-16** 支持的平台上计算与渲染分离；受限平台用协作式调度或外部执行。— P3 (#172)
 - [x] **18-17** 每帧主线程结果应用时间预算可配置（如 2 ms）。— P3 (#172)
@@ -467,7 +467,7 @@
 - [ ] **19-04** 写回需显式命令并通过权限验证。— P8
 - [ ] **19-05** 凭据安全存储（`ICredentialStore`）。— P6
 - [ ] **19-06** 敏感字段：标记、遮蔽、受控导出；异常信息不泄露敏感数据。— P8〔旧 #25〕
-- [ ] **19-07** 远程执行策略：声明数据是否允许发送到远程计算。— P4
+- [x] **19-07** 远程执行策略：声明数据是否允许发送到远程计算。— P4 (#173)
 - [ ] **19-08** 审计日志。— P8
 - [ ] **19-09** 算子权限：限制有副作用或外部访问的算子。— P8
 - [x] **19-10** 查询安全：参数化、结果限制、超时、扫描限制；原始 SQL 默认不开放。— P2〔旧 #23、#55〕 (#171)
@@ -483,26 +483,26 @@
 - [ ] **20-01** `IDataConnector` — P6
 - [ ] **20-02** `IDataModelProvider` — P7
 - [x] **20-03** `IDataTypeProvider` — P1 (#170)
-- [ ] **20-04** `IDataOperator` — P4
+- [x] **20-04** `IDataOperator` — P4 (#173)
 - [x] **20-05** `IQueryOperator` — P2 (#171)
 - [x] **20-06** `IExecutionProvider` — P2 (#171)
 - [x] **20-07** `IStorageProvider` — P1 (#170)
 - [ ] **20-08** `IDataFormatProvider` — P6
 - [ ] **20-09** `IDataProfiler` — P7
 - [ ] **20-10** `IDataValidator` — P7
-- [ ] **20-11** `IDataBindingAdapter` — P4
+- [x] **20-11** `IDataBindingAdapter` — P4 (#173)
 - [ ] **20-12** `ISyncProvider` — P8
 - [ ] **20-13** `IPolicyProvider` — P8
 - [ ] **20-14** `IDataTransport` — P6
 - [x] **20-15** 统一 Registry：扩展的发现与元数据。— P1 机制，各阶段注册 (#170)
-- [ ] **20-16** 内置示例数据集通过同一 Registry 机制扩展。— 部分，P4
+- [x] **20-16** 内置示例数据集通过同一 Registry 机制扩展。— 部分，P4 (#173)
 
 ## 21. 包架构
 
 - [ ] **21-01** 逻辑模块按 §21 全部列出（Core；Models；Catalog、Metadata、Profiling、Validation、Provenance；Query；Computation；Reactive；Interaction；Streaming、Workspace、Session、Project、Versioning、Synchronization、Security；Providers；Platform；Unity；Integration；Editor；Tests）。依赖方向：Editor、Unity、Integration → Runtime → Core Contracts ← Providers ← Platform。— P0 起逐步落实
 - [x] **21-02** 约束：Core 不依赖 UnityEngine、LiteDB、AI SDK。— P0 (#169)
 - [ ] **21-03** 约束：Provider 实现 Core 契约。— P1/P2
-- [ ] **21-04** 约束：上层功能统一通过 DataCore Runtime 访问。— P3/P4
+- [x] **21-04** 约束：上层功能统一通过 DataCore Runtime 访问。— P3/P4 (#173)
 
 ## 22. 开发体验
 
@@ -522,12 +522,12 @@
 - [ ] **24-03** 本地与远程数据源跑同一查询。— P6
 - [x] **24-04** 可移植查询：序列化、保存、加载、验证、重新执行。— P2 (#171)
 - [x] **24-05** 数据、参数、选择三类变化都能自动更新依赖视图，且旧结果不覆盖新结果。— P3 (#172)
-- [ ] **24-06** 基于稳定身份的跨视图联动（图表、表格、场景）。— P4
+- [x] **24-06** 基于稳定身份的跨视图联动（图表、表格、场景）。— P4 (#173)
 - [ ] **24-07** 实时数据：持续接收、断线恢复、受控预算。— P6
 - [ ] **24-08** 可创建、修改、保存、比较多个 Workspace，不污染原始数据。— P5
-- [ ] **24-09** 第三方多输入输出算法在 Dataflow 中组合。— P4
+- [x] **24-09** 第三方多输入输出算法在 Dataflow 中组合。— P4 (#173)
 - [ ] **24-10** 计算成果能说明其数据版本、参数、计算方法与来源。— P5
-- [ ] **24-11** 人与 Agent 共享同一数据契约。— P4
+- [x] **24-11** 人与 Agent 共享同一数据契约。— P4 (#173)
 - [ ] **24-12** DataProject 跨平台保存、恢复、交换。— P8
 - [ ] **24-13** 跨平台 API 一致，不支持的能力有明确诊断。— P8
 - [ ] **24-14** 写回、远程计算、敏感数据受显式政策约束。— P8
