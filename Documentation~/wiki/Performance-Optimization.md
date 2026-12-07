@@ -69,6 +69,39 @@ condition can't be partitioned and fail the same way.
 - Heavy operators can run on a remote or isolated executor (`IOperatorExecutor`). `ExecutionOptions`
   sets memory budgets, so a job that would not fit fails up front instead of exhausting memory.
 
+## Heavy compute on WebGL
+
+A WebGL player has one thread, so anything that runs in one go freezes the page for that long.
+
+- The heavy built-in operators are sliced (see [Usage Guides](Usage-Guides.md#heavy-compute-on-webgl)):
+  on WebGL their jobs take a few steps per frame. A frame's DataCore time is the budget plus at most
+  one step; steps aim at a quarter of the budget. Raise `DataCoreFrameLoop.Budget` to finish sooner,
+  lower it for smoother frames. `job.LongestSlice` tells you how well an operator keeps to it.
+- Preparing a job (reading its inputs into memory) still happens on the frame that calls `Jobs.Run`.
+  Very large inputs are cheaper as query inputs that filter and project first.
+- Operators that you write in JavaScript or WebAssembly can run in Web Workers (`WebWorkerExecutor`):
+  the main thread only copies the Arrow bytes. DuckDB-Wasm in a worker runs whole queries
+  (`DuckDbExecutionProvider.QueryAsync`); each query sends copies of the tables it scans, so it pays
+  off for heavy queries over moderate data, not for small lookups.
+- Garbage collection pauses come on top of the budget. Fewer allocations in your own sliced operators
+  help.
+- `Tools~/webgl-smoke.sh` measures all of this in a real WebGL build in headless Chromium.
+
+Measured with `Tools~/webgl-smoke.sh` (Unity 6000.4, WebGL release build, headless Chromium 145,
+default 2 ms budget; the workloads of `DataCore.Tests~/Compute/SlicedWorkloads.cs`):
+
+| Operator | In one go (main thread blocked) | Sliced: frames, DataCore time per frame p95 / max |
+| --- | --- | --- |
+| `pagerank` (1,500 nodes, 6,000 edges, 60 iterations) | 199 ms | 83 frames, 2.4 / 2.6 ms |
+| `betweenness_centrality` (200 nodes) | 317 ms | 136 frames, 2.7 / 3.1 ms |
+| `kmeans` (2,000 rows, k = 5) | 121 ms | 42 frames, 2.6 / 2.9 ms |
+| `spatial_cluster` (700 points) | 2,336 ms | 983 frames, 2.5 / 3.2 ms |
+| `nearest` (700 × 150) | 555 ms | 234 frames, 2.4 / 2.7 ms |
+
+Each sliced result equals the one-go result in the same player. DuckDB-Wasm in a worker ran the
+27-query conformance corpus with results equal to the managed engine; the first query (loading DuckDB
+from the CDN) took about 2.5 s, later ones 45–90 ms, and frames stayed at 16–27 ms meanwhile.
+
 ## Streams
 
 - Bound streams with `Retention` and `MaxRows`.

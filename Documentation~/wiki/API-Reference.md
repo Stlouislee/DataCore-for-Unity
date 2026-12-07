@@ -67,8 +67,9 @@ your IDE shows them.
 - `IDataOperator`, `OperatorBase`, `OperatorDescriptor`, `PortDescriptor`, `OperatorParameter`,
   `OperatorResult`, `OperatorValue`, `RowSet`.
 - `OperatorInput`: a dataset name, a query, or a value.
-- `DataJob`: `Status`, `Progress`, `Task`, `Wait()`, `Cancel()`, `Changed`, `Provenance`.
-- `ExecutionOptions`: `Backend`, `MemoryBudgetMB`, `AllowRemoteExecution`, `Seed`.
+- `DataJob`: `Status`, `Progress`, `Task`, `Wait()`, `Cancel()`, `Changed`, `Provenance`, `Slices`, `LongestSlice`.
+- `ExecutionOptions`: `Backend`, `MemoryBudgetMB`, `AllowRemoteExecution`, `Seed`, `Cooperative`.
+- Sliced operators (frame-loop execution without threads): `ISlicedOperator`, `SlicedOperatorBase`, `OperatorSlicer`.
 - Extension interfaces: `IInferenceModel`, `IEmbeddingProvider`, `ILinearSolver` (register with `InferenceModels`).
 
 ## Reactive (`AroAro.DataCore.Reactive`)
@@ -120,6 +121,11 @@ your IDE shows them.
 - Platform implementations:
   - `ManagedFileSystem` and `HttpClientTransport` (Runtime assembly);
   - `UnityWebRequestTransport` and `UnityHostBootstrap` (Unity assembly).
+- Workers and DuckDB:
+  - `WorkerFrame`, `IWorkerChannel`, `ArrowWorkerExecutor` (Runtime assembly): operators in another
+    runtime over Arrow IPC;
+  - `WebWorkerExecutor` (Unity assembly, WebGL): Web Workers, `Define`, `ImportScript`, `UseDuckDb`;
+  - `DuckDbSql`, `DuckDbExecutionProvider` (`QueryAsync`), `ProviderConformance` (Runtime assembly).
 - Tooling (`AroAro.DataCore.Tooling`): `PlatformValidator`, `DataBrowser` (pages, search, graph node
   views, `ParseValue`), `DataDefinitions`, `SchemaDesign`.
 

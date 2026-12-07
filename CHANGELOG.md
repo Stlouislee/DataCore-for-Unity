@@ -148,6 +148,40 @@
 - `Tools~/unity-test.sh` honours `DATACORE_UNITY_HOST` (host project directory) and
   `DATACORE_UNITY_PACKAGES` (extra host packages, e.g. `com.unity.entities@1.5.0`).
 
+### Heavy compute on WebGL (P9 D)
+
+- Sliced operators: `pagerank`, `label_propagation`, `betweenness_centrality`, `connected_components`,
+  `kmeans`, `linear_regression`, `logistic_regression`, `linear_program` (simplex), `resample`,
+  `spatial_cluster` and `nearest` run as short steps. Without threads (WebGL) their jobs run on the
+  frame loop within `DataCoreFrameLoop.Budget`, with progress and cancellation; results are
+  bit-identical to the previous one-go implementation.
+- `ISlicedOperator`, `SlicedOperatorBase` and `OperatorSlicer` for writing your own sliced operators;
+  `ExecutionOptions.Cooperative` to ask for frame-loop execution on any platform; `DataJob.Slices`
+  and `DataJob.LongestSlice` diagnostics.
+- `WebWorkerExecutor` (Unity, WebGL): an isolated `IOperatorExecutor` running JavaScript/WASM operators
+  in Web Workers. Inputs and outputs are Arrow IPC (`WorkerFrame`); errors become `OperatorException`;
+  cancelling terminates the worker. `ArrowWorkerExecutor` is the platform-independent part, for any
+  `IWorkerChannel`; `ArrowWorkerExecutor.Declare` and `WithCompute` register worker operators.
+- `DuckDbExecutionProvider` and `DuckDbSql`: query plans as DuckDB SQL, run in DuckDB-Wasm in a worker
+  (`WebWorkerExecutor.UseDuckDb(moduleUrl)`; DuckDB is loaded from that URL, never bundled). Same rows
+  and order as the managed engine; plans it cannot translate with the same meaning stay managed (text
+  ordering, `lower`/`upper`/`length`, `LIKE '_'`, float modulo and integer-vs-float comparisons are
+  among them). `QueryAsync` works without threads.
+- `ProviderConformance`: a query corpus (with non-ASCII text, integers beyond 2^53 and empty results)
+  for checking execution providers against the managed engine, and the plans a provider must decline.
+- `ArrowExchange.SchemaOf(Apache.Arrow.Schema)`.
+- `Tools~/webgl-smoke.sh`: builds a WebGL test scene with Unity in batch mode and runs it in headless
+  Chromium (Playwright); not part of CI.
+
+Also:
+- `spatial_cluster` no longer queues points that already belong to a cluster (same clusters, less memory).
+- The test project compiles loops optimized up front (`TieredCompilationQuickJitForLoops=false`) and
+  references DuckDB.NET (tests only).
+- `Runtime/Plugins` now ships `System.Runtime.CompilerServices.Unsafe` 6.0: without it every IL2CPP build
+  (WebGL, iOS, Android) failed to link Apache.Arrow and System.Collections.Immutable.
+- Sliced jobs complete their task with no synchronization context, so `ConfigureAwait(false)`
+  continuations run on WebGL instead of waiting for a thread pool that is not there.
+
 ## 0.15.0 (P8 — sync, security, editor, platforms)
 
 ### New Features

@@ -129,6 +129,53 @@ public class WikiSnippetTests : IDisposable
         Assert.Equal(4.0, doubled.Result[0, "v"]);
     }
 
+    private sealed class SlowSum : SlicedOperatorBase
+    {
+        // ── wiki: Heavy compute on WebGL (sliced operator) ──
+        public override OperatorDescriptor Descriptor { get; } = new OperatorDescriptor
+        {
+            Name = "slow_sum", Inputs = new[] { new PortDescriptor("input", PortKind.Table) },
+            Outputs = new[] { new PortDescriptor("output", PortKind.Table) },
+            Parameters = new[] { new OperatorParameter("field", DataType.String, required: true) }
+        };
+
+        protected override IEnumerable<OperatorResult> Run(OperatorContext c, CancellationToken ct)
+        {
+            var t = c.Table("input");
+            int i = t.Index(c.Param<string>("field"));
+            double sum = 0;
+            for (int r = 0; r < t.Count; r++)
+            {
+                if (t.Rows[r][i] != null) sum += TypeRules.ToDouble(t.Rows[r][i]);
+                if (c.Slicer.Tick()) { c.Report((double)r / t.Count); yield return null; }   // the frame may end here
+            }
+            var schema = Schema.Builder().Add("sum", DataType.Float64).Build();
+            yield return OperatorResult.Single("output", new RowSet(schema, new List<object[]> { new object[] { sum } }));
+        }
+        // ────
+    }
+
+    [Fact]
+    public async Task Heavy_Compute_On_WebGL()
+    {
+        using var dc = DataContext.Create();
+        var t = dc.Datasets.CreateTable("orders", Schema.Builder().Key("id", DataType.Int32).Add("customer", DataType.String).Add("amount", DataType.Float64).Build());
+        t.InsertMany(Enumerable.Range(0, 20_000).Select(i => (IDictionary<string, object>)new Dictionary<string, object> { ["id"] = i, ["customer"] = "c" + (i % 7), ["amount"] = i * 0.5 }));
+        dc.Operators.Register(new SlowSum());
+        var job = dc.Jobs.Run("slow_sum", new Dictionary<string, OperatorInput> { ["input"] = "orders" }, new Dictionary<string, object> { ["field"] = "amount" },
+            new ExecutionOptions { Cooperative = true });
+        while (!job.Task.IsCompleted) AroAro.DataCore.Reactive.DataCoreFrameLoop.Pump(TimeSpan.FromTicks(1));   // what the Unity host does every frame
+        Assert.Equal(Enumerable.Range(0, 20_000).Sum(i => i * 0.5), (await job.Task).Table("output")[0, "sum"]);
+        Assert.True(job.Slices > 1);
+
+        // ── wiki: Heavy compute on WebGL (DuckDB) — with a worker double in place of WebWorkerExecutor ──
+        var workers = new ArrowWorkerExecutor("duckdb-native", new DataCore.Tests.Compute.DuckDbProviderTests.NativeDuckDbWorker());
+        var duck = new DuckDbExecutionProvider(dc, workers);
+        var rows = await duck.QueryAsync(Query.From("orders").GroupBy("customer").Aggregate(Agg.Sum("amount", "total")));
+        // ────
+        Assert.Equal(7, rows.Count);
+    }
+
     [Fact]
     public void Workspaces_Projects_Streams_Sync_Security_Quality()
     {

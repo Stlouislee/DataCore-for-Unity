@@ -135,7 +135,7 @@ namespace AroAro.DataCore.Compute
     /// if given), aggregates each value field (mean, sum, min, max, last, count) and fills empty buckets
     /// (none, previous, linear).
     /// </summary>
-    internal sealed class Resample : OperatorBase
+    internal sealed class Resample : SlicedOperatorBase
     {
         public override OperatorDescriptor Descriptor { get; } = new OperatorDescriptor
         {
@@ -171,8 +171,9 @@ namespace AroAro.DataCore.Compute
             return b.Build();
         }
 
-        protected override OperatorResult Execute(OperatorContext c, CancellationToken ct)
+        protected override IEnumerable<OperatorResult> Run(OperatorContext c, CancellationToken ct)
         {
+            var sl = c.Slicer;
             var t = c.Table("input");
             string time = c.Param<string>("time"), group = c.Param<string>("group"), agg = c.Param<string>("aggregate"), fill = c.Param<string>("fill");
             long size = (long)(c.Param<double>("interval_seconds") * TimeSpan.TicksPerSecond);
@@ -180,10 +181,35 @@ namespace AroAro.DataCore.Compute
             int ti = t.Index(time), gi = group == null ? -1 : t.Index(group);
             var fi = fields.Select(t.Index).ToArray();
             var rows = new List<object[]>();
-            foreach (var series in t.Rows.Where(r => r[ti] != null).GroupBy(r => gi < 0 ? null : r[gi], ValueEqualityComparer.Instance).OrderBy(g => g.Key, Comparer<object>.Create(DataValues.Compare)))
+            // = t.Rows.Where(time present).GroupBy(group, ValueEqualityComparer).OrderBy(key, DataValues.Compare), built in slices:
+            // groups in order of first appearance, then a stable sort by key.
+            var groups = new List<(object Key, List<object[]> Rows)>();
+            var byKey = new Dictionary<object, int>(ValueEqualityComparer.Instance);
+            int nullGroup = -1;
+            foreach (var r in t.Rows)
+            {
+                if (sl.Tick()) yield return null;
+                if (r[ti] == null) continue;
+                object key = gi < 0 ? null : r[gi];
+                int at;
+                if (key == null) { if (nullGroup < 0) { nullGroup = groups.Count; groups.Add((null, new List<object[]>())); } at = nullGroup; }
+                else if (!byKey.TryGetValue(key, out at)) { at = groups.Count; byKey[key] = at; groups.Add((key, new List<object[]>())); }
+                groups[at].Rows.Add(r);
+            }
+            foreach (var series in groups.OrderBy(g => g.Key, Comparer<object>.Create(DataValues.Compare)))
             {
                 ct.ThrowIfCancellationRequested();
-                var buckets = series.GroupBy(r => ((DateTimeOffset)r[ti]).UtcTicks / size).ToDictionary(g => g.Key, g => g.OrderBy(r => (DateTimeOffset)r[ti]).ToList());
+                // = series.GroupBy(bucket).ToDictionary(key, g => g.OrderBy(time).ToList()), in slices.
+                var buckets = new Dictionary<long, List<object[]>>();
+                foreach (var r in series.Rows)
+                {
+                    long b = ((DateTimeOffset)r[ti]).UtcTicks / size;
+                    if (!buckets.TryGetValue(b, out var list)) buckets[b] = list = new List<object[]>();
+                    list.Add(r);
+                    if (sl.Tick()) yield return null;
+                }
+                foreach (var list in buckets.Values)
+                    foreach (var step in Sliced.Sort(list, (x, y) => ((DateTimeOffset)x[ti]).CompareTo((DateTimeOffset)y[ti]), sl)) yield return step;
                 long first = buckets.Keys.Min(), last = buckets.Keys.Max();
                 var values = new List<(long Bucket, double?[] V)>();
                 for (long k = first; k <= last; k++)
@@ -197,6 +223,7 @@ namespace AroAro.DataCore.Compute
                                 : agg == "sum" ? xs.Sum() : agg == "min" ? xs.Min() : agg == "max" ? xs.Max() : agg == "last" ? xs.Last() : xs.Average();
                         }
                     values.Add((k, v));
+                    if (sl.Tick()) yield return null;
                 }
                 for (int j = 0; j < fi.Length; j++)
                 {
@@ -223,7 +250,9 @@ namespace AroAro.DataCore.Compute
                 }
             }
             var schema = OutputSchema("output", new Dictionary<string, Schema> { ["input"] = t.Schema }, c.Parameters);
-            return OperatorResult.Single("output", RowSet.Build(schema, rows));
+            RowSet output = null;
+            foreach (var step in Sliced.Build(schema, rows, sl, r => output = r)) yield return step;
+            yield return OperatorResult.Single("output", output);
         }
     }
 }

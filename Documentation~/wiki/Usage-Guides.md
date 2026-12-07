@@ -209,6 +209,95 @@ Running options:
 - `ExecutionOptions` sets the backend, memory budget, whether remote execution is allowed, and the seed.
 - Operators on other processes or services plug in as `IOperatorExecutor` compute providers.
 
+## Heavy compute on WebGL
+
+In a WebGL player, C# runs as WebAssembly on the browser's main thread: there are no threads, and
+managed code cannot move into a Web Worker. DataCore keeps heavy work from freezing frames in two ways.
+
+**Sliced operators.** The heavy built-in operators — `pagerank`, `label_propagation`,
+`betweenness_centrality`, `connected_components`, `kmeans`, `linear_regression`,
+`logistic_regression`, `linear_program` (simplex), `resample`, `spatial_cluster` and `nearest` — are
+written as a sequence of short steps. Where the platform has no threads, their jobs run on the frame
+loop a few steps per frame, within `DataCoreFrameLoop.Budget` (2 ms by default). Nothing changes in
+your code: `Progress`, `Changed` and `Cancel()` work as usual, and the results are identical to a run
+in one go. `ExecutionOptions.Cooperative = true` asks for the same on other platforms (for example, to
+keep a job on Unity's main thread).
+
+Your own operators can do the same: derive from `SlicedOperatorBase` and yield `null` whenever
+`c.Slicer` says the slice is used up (`Tick()` in tight loops, `Due` after bigger units of work):
+
+```csharp
+sealed class SlowSum : SlicedOperatorBase
+{
+    public override OperatorDescriptor Descriptor { get; } = new OperatorDescriptor
+    {
+        Name = "slow_sum", Inputs = new[] { new PortDescriptor("input", PortKind.Table) },
+        Outputs = new[] { new PortDescriptor("output", PortKind.Table) },
+        Parameters = new[] { new OperatorParameter("field", DataType.String, required: true) }
+    };
+
+    protected override IEnumerable<OperatorResult> Run(OperatorContext c, CancellationToken ct)
+    {
+        var t = c.Table("input");
+        int i = t.Index(c.Param<string>("field"));
+        double sum = 0;
+        for (int r = 0; r < t.Count; r++)
+        {
+            if (t.Rows[r][i] != null) sum += TypeRules.ToDouble(t.Rows[r][i]);
+            if (c.Slicer.Tick()) { c.Report((double)r / t.Count); yield return null; }   // the frame may end here
+        }
+        var schema = Schema.Builder().Add("sum", DataType.Float64).Build();
+        yield return OperatorResult.Single("output", new RowSet(schema, new List<object[]> { new object[] { sum } }));
+    }
+}
+```
+
+`job.Slices` and `job.LongestSlice` show how a sliced job kept to the budget.
+
+**Web Workers.** `WebWorkerExecutor` (Unity integration) runs operators written in JavaScript or
+WebAssembly in Web Workers. Inputs and outputs travel as Arrow IPC, the reply completes the job's task
+through a callback, a failure becomes an `OperatorException`, and cancelling a job terminates its
+worker. The worker only gets copies, so the executor counts as isolated (untrusted operators may run
+there).
+
+```csharp
+var workers = new WebWorkerExecutor();
+workers.Define("DataCore.register('echo', function (inputs, params) { return { outputs: { output: inputs.input } }; });");
+// or: workers.ImportScript("https://example.com/my-operators.js");
+var dc = DataContext.Create(new DataContextOptions { Platform = ArrowWorkerExecutor.WithCompute(DataPlatform.Current, workers) });
+workers.Declare(dc, new OperatorDescriptor
+{
+    Name = "echo", Inputs = new[] { new PortDescriptor("input", PortKind.Table) }, Outputs = new[] { new PortDescriptor("output", PortKind.Table) }
+});
+var job = dc.Jobs.Run("echo", new Dictionary<string, OperatorInput> { ["input"] = "orders" });
+```
+
+In a worker, a table input is a `Uint8Array` with an Arrow IPC stream (graphs: `{ nodes, edges, key }`),
+and an operator returns `{ outputs: { port: arrowIpcBytes }, metrics: { … } }` or a promise of it.
+
+**DuckDB-Wasm.** Queries can run in DuckDB-Wasm inside a worker. The package does not ship DuckDB:
+point the executor at a build of `@duckdb/duckdb-wasm` (a CDN or your own server).
+`DuckDbExecutionProvider` translates the query IR to DuckDB SQL (`DuckDbSql`), sends copies of the
+scanned tables as Arrow, and returns the same rows, in the same order, as the managed engine.
+
+```csharp
+workers.UseDuckDb("https://cdn.jsdelivr.net/npm/@duckdb/duckdb-wasm@1.32.0/+esm");
+var duck = new DuckDbExecutionProvider(dc, workers);
+var rows = await duck.QueryAsync(Query.From("orders").GroupBy("customer").Aggregate(Agg.Sum("amount", "total")));
+```
+
+- Without threads a synchronous query cannot wait for a worker, so on WebGL use `QueryAsync`. On
+  platforms with threads you can also `dc.Queries.RegisterProvider(duck)`, and the engine hands it
+  every plan it can translate.
+- Plans it cannot translate with the same meaning are refused with the reason (`duck.Compile(...)`)
+  and stay in the managed engine: windows, set operations, timestamps, masked fields, and anything
+  where DuckDB answers differently — ordering or comparing text with `<`/`>`, `min`/`max` of text
+  (DuckDB orders UTF-8 bytes, .NET UTF-16 code units), `lower`, `upper` and `length` (case mapping,
+  code points), `LIKE` with `_`, modulo of floats, and comparing integers with floats (DuckDB compares
+  as `DOUBLE`). Text equality, grouping, `IN`, substring tests and `LIKE '%…%'` are translated.
+  Floating-point sums can differ from the managed engine's compensated sums in the last digits.
+- `ProviderConformance` holds the query corpus used to check a provider against the managed engine.
+
 ## What-if analysis in a workspace
 
 ```csharp
