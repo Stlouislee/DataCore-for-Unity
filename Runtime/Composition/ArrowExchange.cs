@@ -153,6 +153,17 @@ namespace AroAro.DataCore
             return (schema, rows);
         }
 
+        /// <summary>The DataCore schema of an Arrow schema: from the DataCore metadata when present, else inferred from the Arrow types.</summary>
+        public static DcSchema SchemaOf(ArrowSchema schema)
+        {
+            if (schema == null) throw new ArgumentNullException(nameof(schema));
+            if (schema.Metadata != null && schema.Metadata.TryGetValue("datacore.schema", out var sj)) return DcSchema.Parse(sj);
+            var b = DcSchema.Builder();
+            foreach (var af in schema.FieldsList)
+                b.Add(new DcField(af.Name, af.Metadata != null && af.Metadata.TryGetValue(TypeKey, out var json) ? DcType.FromJson(JsonNode.Parse(json)) : InferType(af.DataType), af.IsNullable));
+            return b.Build();
+        }
+
         private static DcType InferType(IArrowType t) => t.TypeId switch
         {
             ArrowTypeId.Boolean => DcType.Bool,

@@ -246,7 +246,7 @@ namespace AroAro.DataCore.Compute
         private static Geometry Geo(object v) => v as Geometry ?? (v is Coordinate c ? Geometry.Point(c) : null);
 
         /// <summary>DBSCAN over points (metres for EPSG:4326, CRS units otherwise).</summary>
-        private sealed class SpatialCluster : OperatorBase
+        private sealed class SpatialCluster : SlicedOperatorBase
         {
             public override OperatorDescriptor Descriptor { get; } = new OperatorDescriptor
             {
@@ -256,36 +256,53 @@ namespace AroAro.DataCore.Compute
             };
             protected override IEnumerable<string> ValidateMore(IReadOnlyDictionary<string, OperatorValue> i, IReadOnlyDictionary<string, object> p) => MissingFields(i, "input", ParamFields(p, "geometry"));
             public override Schema OutputSchema(string port, IReadOnlyDictionary<string, Schema> s, IReadOnlyDictionary<string, object> p) => Rebuild(s["input"], null, new Field("cluster", DataType.Int32, false));
-            protected override OperatorResult Execute(OperatorContext c, CancellationToken ct)
+            protected override IEnumerable<OperatorResult> Run(OperatorContext c, CancellationToken ct)
             {
+                var s = c.Slicer;
                 var t = c.Table("input");
                 int gi = t.Index(c.Param<string>("geometry"));
                 double eps = c.Param<double>("eps"); int minPts = c.Param<int>("min_points");
                 var g = t.Rows.Select(r => Geo(r[gi])).ToList();
                 var label = Enumerable.Repeat(int.MinValue, g.Count).ToArray();
-                List<int> Neighbours(int i) => Enumerable.Range(0, g.Count).Where(j => g[i] != null && g[j] != null && SpatialOps.Distance(g[i], g[j]) <= eps).ToList();
+                // Enumerable.Range(0, n).Where(j => close(i, j)).ToList(), a slice of candidates at a time.
+                IEnumerable<OperatorResult> Neighbours(int i, List<int> into)
+                {
+                    into.Clear();
+                    for (int j = 0; j < g.Count; j++)
+                    {
+                        if (g[i] != null && g[j] != null && SpatialOps.Distance(g[i], g[j]) <= eps) into.Add(j);
+                        if (s.Tick()) yield return null;
+                    }
+                }
                 int cluster = 0;
                 for (int i = 0; i < g.Count; i++)
                 {
                     ct.ThrowIfCancellationRequested();
+                    if (s.Due) yield return null;
                     if (label[i] != int.MinValue) continue;
-                    var n = Neighbours(i);
+                    var n = new List<int>();
+                    foreach (var step in Neighbours(i, n)) yield return step;
                     if (n.Count < minPts) { label[i] = -1; continue; }
                     label[i] = cluster;
                     var queue = new Queue<int>(n.Where(j => j != i));
                     while (queue.Count > 0)
                     {
+                        if (s.Tick()) yield return null;
                         int j = queue.Dequeue();
                         if (label[j] == -1) label[j] = cluster;
                         if (label[j] != int.MinValue) continue;
                         label[j] = cluster;
-                        var nj = Neighbours(j);
-                        if (nj.Count >= minPts) foreach (var k in nj) queue.Enqueue(k);
+                        var nj = new List<int>();
+                        foreach (var step in Neighbours(j, nj)) yield return step;
+                        // Points already in a cluster would be dequeued and skipped (their label never changes again): not queued.
+                        if (nj.Count >= minPts) foreach (var k in nj) if (label[k] < 0) queue.Enqueue(k);
+                        if (s.Due) yield return null;
                     }
                     cluster++;
+                    c.Report((double)(i + 1) / g.Count);
                 }
                 var rows = t.Rows.Select((r, i) => r.Concat(new object[] { label[i] == int.MinValue ? -1 : label[i] }).ToArray()).ToList();
-                return OperatorResult.Single("output", new RowSet(OutputSchema("output", new Dictionary<string, Schema> { ["input"] = t.Schema }, c.Parameters), rows),
+                yield return OperatorResult.Single("output", new RowSet(OutputSchema("output", new Dictionary<string, Schema> { ["input"] = t.Schema }, c.Parameters), rows),
                     new Dictionary<string, object> { ["clusters"] = (long)cluster, ["noise"] = (long)label.Count(x => x == -1 || x == int.MinValue) });
             }
         }
@@ -329,7 +346,7 @@ namespace AroAro.DataCore.Compute
         }
 
         /// <summary>The k nearest features of a second table for each feature of the first.</summary>
-        private sealed class Nearest : OperatorBase
+        private sealed class Nearest : SlicedOperatorBase
         {
             public override OperatorDescriptor Descriptor { get; } = new OperatorDescriptor
             {
@@ -342,20 +359,23 @@ namespace AroAro.DataCore.Compute
                 => MissingFields(i, "input", ParamFields(p, "geometry")).Concat(MissingFields(i, "targets", ParamFields(p, "target_geometry", "target_key")));
             public override Schema OutputSchema(string port, IReadOnlyDictionary<string, Schema> s, IReadOnlyDictionary<string, object> p)
                 => Rebuild(s["input"], null, new Field("nearest_" + (string)p["target_key"], s["targets"][(string)p["target_key"]].Type), new Field("distance", DataType.Float64), new Field("rank", DataType.Int32));
-            protected override OperatorResult Execute(OperatorContext c, CancellationToken ct)
+            protected override IEnumerable<OperatorResult> Run(OperatorContext c, CancellationToken ct)
             {
+                var s = c.Slicer;
                 var t = c.Table("input"); var targets = c.Table("targets");
                 int gi = t.Index(c.Param<string>("geometry")), tg = targets.Index(c.Param<string>("target_geometry")), tk = targets.Index(c.Param<string>("target_key"));
                 int k = Math.Max(1, c.Param<int>("k"));
                 var rows = new List<object[]>();
                 foreach (var r in t.Rows)
                 {
+                    if (s.Due) yield return null;
                     var g = Geo(r[gi]);
                     if (g == null) continue;
+                    ct.ThrowIfCancellationRequested();
                     var best = targets.Rows.Select(x => (Row: x, G: Geo(x[tg]))).Where(x => x.G != null).Select(x => (x.Row, D: SpatialOps.Distance(g, x.G))).OrderBy(x => x.D).Take(k).ToList();
                     for (int i = 0; i < best.Count; i++) rows.Add(r.Concat(new object[] { best[i].Row[tk], best[i].D, i + 1 }).ToArray());
                 }
-                return OperatorResult.Single("output", new RowSet(OutputSchema("output", new Dictionary<string, Schema> { ["input"] = t.Schema, ["targets"] = targets.Schema }, c.Parameters), rows));
+                yield return OperatorResult.Single("output", new RowSet(OutputSchema("output", new Dictionary<string, Schema> { ["input"] = t.Schema, ["targets"] = targets.Schema }, c.Parameters), rows));
             }
         }
 
@@ -464,7 +484,7 @@ namespace AroAro.DataCore.Compute
 
         // ── Machine learning (SPEC §7.3: 分类、聚类、模型推理、Embedding) ──
 
-        private sealed class KMeans : OperatorBase
+        private sealed class KMeans : SlicedOperatorBase
         {
             public override OperatorDescriptor Descriptor { get; } = new OperatorDescriptor
             {
@@ -481,8 +501,9 @@ namespace AroAro.DataCore.Compute
                 foreach (var f in ParamFields(p, "features")) b.Add(f, DataType.Float64);
                 return b.Build();
             }
-            protected override OperatorResult Execute(OperatorContext c, CancellationToken ct)
+            protected override IEnumerable<OperatorResult> Run(OperatorContext c, CancellationToken ct)
             {
+                var s = c.Slicer;
                 var t = c.Table("input");
                 var feats = List(c, "features"); var idx = feats.Select(t.Index).ToArray();
                 int k = c.Param<int>("k");
@@ -494,7 +515,12 @@ namespace AroAro.DataCore.Compute
                 var cents = new List<double[]> { pts[c.Random.Next(pts.Count)] };
                 while (cents.Count < k)
                 {
-                    var d = pts.Select(p => cents.Min(ce => D2(p, ce))).ToArray();
+                    var d = new double[pts.Count];
+                    for (int i = 0; i < d.Length; i++)
+                    {
+                        d[i] = cents.Min(ce => D2(pts[i], ce));
+                        if (s.Tick()) yield return null;
+                    }
                     double r = c.Random.NextDouble() * d.Sum(), acc = 0; int pick = 0;
                     for (; pick < d.Length - 1; pick++) { acc += d[pick]; if (acc >= r) break; }
                     cents.Add(pts[pick]);
@@ -505,17 +531,36 @@ namespace AroAro.DataCore.Compute
                 {
                     ct.ThrowIfCancellationRequested();
                     bool moved = false;
-                    for (int i = 0; i < pts.Count; i++) { int best = Enumerable.Range(0, k).OrderBy(j => D2(pts[i], cents[j])).First(); if (best != assign[i] || iter == 0) { moved |= best != assign[i]; assign[i] = best; } }
-                    for (int j = 0; j < k; j++) { var m = pts.Where((_, i) => assign[i] == j).ToList(); if (m.Count > 0) cents[j] = Enumerable.Range(0, idx.Length).Select(f => m.Average(p => p[f])).ToArray(); }
+                    for (int i = 0; i < pts.Count; i++)
+                    {
+                        int best = Enumerable.Range(0, k).OrderBy(j => D2(pts[i], cents[j])).First(); if (best != assign[i] || iter == 0) { moved |= best != assign[i]; assign[i] = best; }
+                        if (s.Tick()) yield return null;
+                    }
+                    for (int j = 0; j < k; j++)
+                    {
+                        var m = pts.Where((_, i) => assign[i] == j).ToList(); if (m.Count > 0) cents[j] = Enumerable.Range(0, idx.Length).Select(f => m.Average(p => p[f])).ToArray();
+                        if (s.Due) yield return null;
+                    }
+                    c.Report((double)(iter + 1) / c.Param<int>("iterations"));
                     if (!moved && iter > 0) break;
                 }
                 int pi = 0;
                 var labels = X.Select(x => x == null ? (int?)null : assign[pi++]).ToList();
-                var rows = t.Rows.Select((r, i) => r.Concat(new object[] { labels[i] }).ToArray()).ToList();
+                var rows = new List<object[]>(t.Count);
+                for (int i = 0; i < t.Count; i++)
+                {
+                    rows.Add(t.Rows[i].Concat(new object[] { labels[i] }).ToArray());
+                    if (s.Tick()) yield return null;
+                }
                 var cRows = cents.Select((ce, j) => new object[] { j }.Concat(ce.Cast<object>()).ToArray()).ToList();
-                double inertia = pts.Select((p, i) => D2(p, cents[assign[i]])).Sum();
+                double inertia = 0;   // = pts.Select(…).Sum(): the same additions in the same order
+                for (int i = 0; i < pts.Count; i++)
+                {
+                    inertia += D2(pts[i], cents[assign[i]]);
+                    if (s.Tick()) yield return null;
+                }
                 var input = new Dictionary<string, Schema> { ["input"] = t.Schema };
-                return new OperatorResult(new Dictionary<string, OperatorValue>
+                yield return new OperatorResult(new Dictionary<string, OperatorValue>
                 {
                     ["output"] = OperatorValue.Of(new RowSet(OutputSchema("output", input, c.Parameters), rows)),
                     ["centroids"] = OperatorValue.Of(new RowSet(OutputSchema("centroids", input, c.Parameters), cRows))
@@ -524,7 +569,7 @@ namespace AroAro.DataCore.Compute
         }
 
         /// <summary>Binary logistic regression (gradient descent on standardized features); outputs coefficients and training accuracy.</summary>
-        private sealed class LogisticRegression : OperatorBase
+        private sealed class LogisticRegression : SlicedOperatorBase
         {
             private static readonly Schema Out = Schema.Builder().Add("term", DataType.String).Add("coefficient", DataType.Float64).Add("mean", DataType.Float64).Add("scale", DataType.Float64).Build();
             public override OperatorDescriptor Descriptor { get; } = new OperatorDescriptor
@@ -536,15 +581,22 @@ namespace AroAro.DataCore.Compute
             };
             protected override IEnumerable<string> ValidateMore(IReadOnlyDictionary<string, OperatorValue> i, IReadOnlyDictionary<string, object> p)
                 => MissingFields(i, "input", ParamFields(p, "target", "features")).Concat(NonNumeric(i, "input", ParamFields(p, "features")));
-            protected override OperatorResult Execute(OperatorContext c, CancellationToken ct)
+            protected override IEnumerable<OperatorResult> Run(OperatorContext c, CancellationToken ct)
             {
+                var s = c.Slicer;
                 var t = c.Table("input");
                 var feats = List(c, "features"); var idx = feats.Select(t.Index).ToArray(); int yi = t.Index(c.Param<string>("target"));
-                var data = t.Rows.Where(r => r[yi] != null && idx.All(i => r[i] != null))
-                    .Select(r => (X: idx.Select(i => TypeRules.ToDouble(r[i])).ToArray(), Y: r[yi] is bool b ? (b ? 1.0 : 0.0) : TypeRules.ToDouble(r[yi]))).ToList();
+                var data = new List<(double[] X, double Y)>();
+                foreach (var r in t.Rows)
+                {
+                    if (r[yi] != null && idx.All(i => r[i] != null)) data.Add((idx.Select(i => TypeRules.ToDouble(r[i])).ToArray(), r[yi] is bool b ? (b ? 1.0 : 0.0) : TypeRules.ToDouble(r[yi])));
+                    if (s.Tick()) yield return null;
+                }
                 if (data.Count < 2 || data.Select(d => d.Y).Distinct().Count() < 2) throw new OperatorException("Need rows of both classes.");
                 var mu = Enumerable.Range(0, idx.Length).Select(j => data.Average(d => d.X[j])).ToArray();
-                var sd = Enumerable.Range(0, idx.Length).Select(j => Math.Sqrt(data.Average(d => (d.X[j] - mu[j]) * (d.X[j] - mu[j]))) is double s && s > 0 ? s : 1).ToArray();
+                if (s.Due) yield return null;
+                var sd = Enumerable.Range(0, idx.Length).Select(j => Math.Sqrt(data.Average(d => (d.X[j] - mu[j]) * (d.X[j] - mu[j]))) is double sv && sv > 0 ? sv : 1).ToArray();
+                if (s.Due) yield return null;
                 var w = new double[idx.Length + 1];
                 double lr = c.Param<double>("learning_rate");
                 for (int it = 0; it < c.Param<int>("iterations"); it++)
@@ -556,13 +608,15 @@ namespace AroAro.DataCore.Compute
                         double z = w[0]; for (int j = 0; j < x.Length; j++) z += w[j + 1] * (x[j] - mu[j]) / sd[j];
                         double err = 1 / (1 + Math.Exp(-z)) - y;
                         g[0] += err; for (int j = 0; j < x.Length; j++) g[j + 1] += err * (x[j] - mu[j]) / sd[j];
+                        if (s.Tick()) yield return null;
                     }
                     for (int j = 0; j < w.Length; j++) w[j] -= lr * g[j] / data.Count;
+                    if ((it & 15) == 0) c.Report((double)(it + 1) / c.Param<int>("iterations"));
                 }
                 double acc = data.Count(d => (Sigmoid(w, mu, sd, d.X) >= 0.5) == (d.Y >= 0.5)) / (double)data.Count;
                 var rows = new List<object[]> { new object[] { "intercept", w[0], 0.0, 1.0 } };
                 for (int j = 0; j < feats.Count; j++) rows.Add(new object[] { feats[j], w[j + 1], mu[j], sd[j] });
-                return OperatorResult.Single("model", RowSet.Build(Out, rows), new Dictionary<string, object> { ["accuracy"] = acc, ["n"] = (long)data.Count });
+                yield return OperatorResult.Single("model", RowSet.Build(Out, rows), new Dictionary<string, object> { ["accuracy"] = acc, ["n"] = (long)data.Count });
             }
 
             internal static double Sigmoid(double[] w, double[] mu, double[] sd, double[] x)
@@ -645,7 +699,7 @@ namespace AroAro.DataCore.Compute
 
         // ── Optimization (SPEC §7.3: 目标函数与约束、求解器) ──
 
-        private sealed class LinearProgramOperator : OperatorBase
+        private sealed class LinearProgramOperator : SlicedOperatorBase
         {
             private static readonly Schema Out = Schema.Builder().Add("variable", DataType.String).Add("value", DataType.Float64).Build();
             public override OperatorDescriptor Descriptor { get; } = new OperatorDescriptor
@@ -655,7 +709,7 @@ namespace AroAro.DataCore.Compute
                 Inputs = new[] { TableIn("objective"), TableIn("constraints") }, Outputs = new[] { TableOut("solution", Out) },
                 Parameters = new[] { P("sense", DataType.String, "maximize | minimize", false, "maximize", "maximize", "minimize"), P("solver", DataType.String, "Registered solver (default: built-in simplex)") }
             };
-            protected override OperatorResult Execute(OperatorContext c, CancellationToken ct)
+            protected override IEnumerable<OperatorResult> Run(OperatorContext c, CancellationToken ct)
             {
                 var lp = new LinearProgram { Maximize = c.Param<string>("sense") == "maximize" };
                 foreach (var r in c.Table("objective").Rows) lp.Objective[(string)r[0]] = TypeRules.ToDouble(r[1]);
@@ -671,10 +725,11 @@ namespace AroAro.DataCore.Compute
                     foreach (var r in g) { var v = (string)r[1]; coef[v] = (coef.TryGetValue(v, out var x) ? x : 0) + TypeRules.ToDouble(r[2]); }
                     lp.Constraints.Add(new LinearConstraint(coef, (string)first[3], TypeRules.ToDouble(first[4])));
                 }
-                var solver = c.Param<string>("solver") is string s ? InferenceModels.Solver(c.Context, s) : new SimplexSolver();
-                var sol = solver.Solve(lp, ct);
+                LinearSolution sol = null;
+                if (c.Param<string>("solver") is string s) sol = InferenceModels.Solver(c.Context, s).Solve(lp, ct);
+                else foreach (var step in new SimplexSolver().Slices(lp, ct, c.Slicer)) if (step == null) yield return null; else sol = step;
                 if (sol.Status != "optimal") throw new OperatorException($"The linear program is {sol.Status}.");
-                return OperatorResult.Single("solution", RowSet.Build(Out, sol.Values.OrderBy(k => k.Key, StringComparer.Ordinal).Select(kv => new object[] { kv.Key, kv.Value })),
+                yield return OperatorResult.Single("solution", RowSet.Build(Out, sol.Values.OrderBy(k => k.Key, StringComparer.Ordinal).Select(kv => new object[] { kv.Key, kv.Value })),
                     new Dictionary<string, object> { ["objective"] = sol.Objective, ["status"] = sol.Status });
             }
         }
@@ -738,6 +793,13 @@ namespace AroAro.DataCore.Compute
 
         public LinearSolution Solve(LinearProgram p, CancellationToken ct)
         {
+            foreach (var r in Slices(p, ct, OperatorSlicer.Never)) if (r != null) return r;
+            throw new InvalidOperationException("The simplex produced no solution.");
+        }
+
+        /// <summary>The same solve, yielding <c>null</c> between pivots when <paramref name="slicer"/> is due; the solution last.</summary>
+        public IEnumerable<LinearSolution> Slices(LinearProgram p, CancellationToken ct, OperatorSlicer slicer)
+        {
             var vars = p.Objective.Keys.Concat(p.Constraints.SelectMany(c => c.Coefficients.Keys)).Distinct().ToList();
             int n = vars.Count, m = p.Constraints.Count;
             // Normalize to rhs ≥ 0, then add slack (≤), surplus + artificial (≥), artificial (=).
@@ -768,8 +830,10 @@ namespace AroAro.DataCore.Compute
                 for (int j = 0; j <= cols; j++) T[m, j] = 0;
                 foreach (var a in artificial) T[m, a] = 1;
                 for (int i = 0; i < m; i++) if (artificial.Contains(basis[i])) for (int j = 0; j <= cols; j++) T[m, j] -= T[i, j];
-                if (!Run(T, basis, m, cols, ct)) return new LinearSolution("unbounded", double.NaN, new Dictionary<string, double>());
-                if (-T[m, cols] > 1e-9) return new LinearSolution("infeasible", double.NaN, new Dictionary<string, double>());
+                var ok = new bool[1];
+                foreach (var _ in Run(T, basis, m, cols, ct, slicer, ok)) yield return null;
+                if (!ok[0]) { yield return new LinearSolution("unbounded", double.NaN, new Dictionary<string, double>()); yield break; }
+                if (-T[m, cols] > 1e-9) { yield return new LinearSolution("infeasible", double.NaN, new Dictionary<string, double>()); yield break; }
                 // Artificials still basic (at zero, degenerate) are pivoted out on any real column; a row with
                 // none is redundant and stays inert. Left in, Phase 2 would relax their constraints.
                 int firstArt = n + slack;
@@ -790,11 +854,13 @@ namespace AroAro.DataCore.Compute
             for (int j = 0; j <= cols; j++) T[m, j] = 0;
             for (int j = 0; j < n; j++) T[m, j] = (p.Maximize ? -1 : 1) * (p.Objective.TryGetValue(vars[j], out var cj) ? cj : 0);
             for (int i = 0; i < m; i++) { double f = T[m, basis[i]]; if (f != 0) for (int j = 0; j <= cols; j++) T[m, j] -= f * T[i, j]; }
-            if (!Run(T, basis, m, cols, ct, n + slack)) return new LinearSolution("unbounded", double.NaN, new Dictionary<string, double>());   // artificials never re-enter
+            var ok2 = new bool[1];
+            foreach (var _ in Run(T, basis, m, cols, ct, slicer, ok2, n + slack)) yield return null;   // artificials never re-enter
+            if (!ok2[0]) { yield return new LinearSolution("unbounded", double.NaN, new Dictionary<string, double>()); yield break; }
             var values = vars.ToDictionary(v => v, v => 0.0, StringComparer.Ordinal);
             for (int i = 0; i < m; i++) if (basis[i] < n) values[vars[basis[i]]] = T[i, cols];
             double obj = p.Objective.Sum(kv => kv.Value * values[kv.Key]);
-            return new LinearSolution("optimal", obj, values);
+            yield return new LinearSolution("optimal", obj, values);
         }
 
         private static void Pivot(double[,] T, int[] basis, int m, int cols, int pr, int pc)
@@ -805,7 +871,8 @@ namespace AroAro.DataCore.Compute
             basis[pr] = pc;
         }
 
-        private static bool Run(double[,] T, int[] basis, int m, int cols, CancellationToken ct, int enter = -1)
+        /// <summary>Simplex iterations; yields between pivots when due; <paramref name="ok"/>[0] is false if unbounded.</summary>
+        private static IEnumerable<object> Run(double[,] T, int[] basis, int m, int cols, CancellationToken ct, OperatorSlicer slicer, bool[] ok, int enter = -1)
         {
             if (enter < 0) enter = cols;
             for (int iter = 0; iter < 10_000; iter++)
@@ -813,11 +880,12 @@ namespace AroAro.DataCore.Compute
                 ct.ThrowIfCancellationRequested();
                 int pc = -1;
                 for (int j = 0; j < enter; j++) if (T[m, j] < -1e-12) { pc = j; break; }   // Bland: smallest index
-                if (pc < 0) return true;
+                if (pc < 0) { ok[0] = true; yield break; }
                 int pr = -1; double best = double.MaxValue;
                 for (int i = 0; i < m; i++) if (T[i, pc] > 1e-12) { double r = T[i, cols] / T[i, pc]; if (r < best - 1e-12 || (Math.Abs(r - best) <= 1e-12 && basis[i] < basis[pr])) { best = r; pr = i; } }
-                if (pr < 0) return false;
+                if (pr < 0) { ok[0] = false; yield break; }
                 Pivot(T, basis, m, cols, pr, pc);
+                if (slicer.Due) yield return null;
             }
             throw new OperatorException("The simplex did not converge.");
         }

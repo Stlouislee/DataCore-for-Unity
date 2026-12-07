@@ -271,6 +271,9 @@ namespace AroAro.DataCore.Compute
 
         public IProgress<OperatorProgress> Progress { get; }
 
+        /// <summary>When a sliced operator should yield (<see cref="ISlicedOperator"/>); never due unless the job runs cooperatively.</summary>
+        public OperatorSlicer Slicer { get; internal set; } = OperatorSlicer.Never;
+
         /// <summary>Seeded from <see cref="ExecutionOptions.Seed"/> (0 by default), so randomized operators are reproducible.</summary>
         public Random Random { get; }
 

@@ -40,6 +40,13 @@ namespace AroAro.DataCore.Compute
 
         /// <summary>Seed for randomized operators (reproducibility).</summary>
         public int? Seed { get; set; }
+
+        /// <summary>
+        /// Run a sliced operator (<see cref="ISlicedOperator"/>) on the frame loop, a step at a time
+        /// within <see cref="Reactive.DataCoreFrameLoop.Budget"/>. Default (<c>null</c>): when the
+        /// platform has no threads (WebGL). Operators that are not sliced ignore it.
+        /// </summary>
+        public bool? Cooperative { get; set; }
     }
 
     public enum JobStatus
@@ -79,6 +86,12 @@ namespace AroAro.DataCore.Compute
         public Exception Error { get; private set; }
         public Task<OperatorResult> Task { get; internal set; }
 
+        /// <summary>Set when the job runs in frame-loop slices: runs the remaining steps now (blocking waits).</summary>
+        internal Action RunToEnd { get; set; }
+
+        /// <summary>The frame-loop driver of a sliced job (diagnostics).</summary>
+        internal CooperativeJob Cooperative { get; set; }
+
         /// <summary>How this run is produced: sources and versions, operator, parameters, seed, backend (SPEC §13.3).</summary>
         public AroAro.DataCore.Provenance.LineageRecord Provenance { get; internal set; }
 
@@ -92,6 +105,7 @@ namespace AroAro.DataCore.Compute
 
         public OperatorResult Wait(TimeSpan? timeout = null)
         {
+            if (!Task.IsCompleted) RunToEnd?.Invoke();   // a sliced job on a host without threads: nobody else would finish it
             if (timeout.HasValue ? !Task.Wait(timeout.Value) : !Task.Wait(Timeout.Infinite)) throw new TimeoutException($"Job {Id} did not finish in time.");
             return Task.Result;
         }
@@ -197,9 +211,21 @@ namespace AroAro.DataCore.Compute
             }
             var progress = new Progress(job);
             var ctx = new OperatorContext(_context, values, bound, options, backend, progress);
-            job.Task = executor != null
-                ? RunIsolated(executor, op, values, bound, job, cts.Token)
-                : _context.Platform.Scheduler.Run(() => RunJob(op, ctx, job, cts.Token), CancellationToken.None);
+            if (executor == null && op is ISlicedOperator sliced && (options.Cooperative ?? !_context.Platform.Scheduler.UsesBackgroundThreads))
+            {
+                // No threads (or asked for): a step at a time on the frame loop, within the frame budget (SPEC §18).
+                var budget = AroAro.DataCore.Reactive.DataCoreFrameLoop.Budget;
+                ctx.Slicer = new OperatorSlicer(TimeSpan.FromTicks(Math.Max(TimeSpan.FromMilliseconds(0.05).Ticks, Math.Min(TimeSpan.FromMilliseconds(4).Ticks, budget.Ticks / 4))));
+                var run = new CooperativeJob(sliced, ctx, job, cts.Token, r => Succeed(op, job, r), (e, c) => Fail(op, job, e, c));
+                job.Task = run.Task;
+                job.RunToEnd = run.RunToEnd;
+                job.Cooperative = run;
+                AroAro.DataCore.Reactive.DataCoreFrameLoop.Run(run);
+            }
+            else
+                job.Task = executor != null
+                    ? RunIsolated(executor, op, values, bound, job, cts.Token)
+                    : _context.Platform.Scheduler.Run(() => RunJob(op, ctx, job, cts.Token), CancellationToken.None);
             _context.Diagnostics.Record("job", $"started on {backend}", d.Name);
             return job;
         }
@@ -208,6 +234,7 @@ namespace AroAro.DataCore.Compute
         public OperatorResult RunAndWait(string operatorName, IReadOnlyDictionary<string, OperatorInput> inputs, IReadOnlyDictionary<string, object> parameters = null, ExecutionOptions options = null)
         {
             var job = Run(operatorName, inputs, parameters, options);
+            if (!job.Task.IsCompleted) job.RunToEnd?.Invoke();   // sliced on the frame loop: finish here rather than wait for frames
             try { return job.Task.GetAwaiter().GetResult(); }
             catch (OperationCanceledException) { throw; }
         }
@@ -215,31 +242,34 @@ namespace AroAro.DataCore.Compute
         private OperatorResult RunJob(IDataOperator op, OperatorContext ctx, DataJob job, CancellationToken ct)
         {
             job.Started();
+            OperatorResult result;
             try
             {
-                var result = op.ExecuteAsync(ctx, ct).GetAwaiter().GetResult();
+                result = op.ExecuteAsync(ctx, ct).GetAwaiter().GetResult();
                 ct.ThrowIfCancellationRequested();
-                foreach (var port in op.Descriptor.Outputs.Where(p => !p.Optional))
-                    if (!result.Outputs.ContainsKey(port.Name)) throw new OperatorException($"Operator '{op.Descriptor.Name}' did not produce output '{port.Name}'.");
-                job.Finished(result, null, false);
-                History(job, "succeeded");
-                _context.Diagnostics.Record("job", "succeeded", op.Descriptor.Name);
-                return result;
+                result = Succeed(op, job, result);
             }
-            catch (OperationCanceledException ex)
-            {
-                job.Finished(null, ex, true);
-                History(job, "cancelled");
-                _context.Diagnostics.Record("job", "cancelled", op.Descriptor.Name);
-                throw;
-            }
-            catch (Exception ex)
-            {
-                job.Finished(null, ex, false);
-                History(job, "failed");
-                _context.Diagnostics.Record("job", "failed: " + ex.Message, op.Descriptor.Name);
-                throw;
-            }
+            catch (OperationCanceledException ex) { Fail(op, job, ex, true); throw; }
+            catch (Exception ex) { Fail(op, job, ex, false); throw; }
+            return result;
+        }
+
+        /// <summary>Checks the outputs and records success; throws (before recording anything) if an output is missing.</summary>
+        private OperatorResult Succeed(IDataOperator op, DataJob job, OperatorResult result)
+        {
+            foreach (var port in op.Descriptor.Outputs.Where(p => !p.Optional))
+                if (!result.Outputs.ContainsKey(port.Name)) throw new OperatorException($"Operator '{op.Descriptor.Name}' did not produce output '{port.Name}'.");
+            job.Finished(result, null, false);
+            History(job, "succeeded");
+            _context.Diagnostics.Record("job", "succeeded", op.Descriptor.Name);
+            return result;
+        }
+
+        private void Fail(IDataOperator op, DataJob job, Exception ex, bool cancelled)
+        {
+            job.Finished(null, ex, cancelled);
+            History(job, cancelled ? "cancelled" : "failed");
+            _context.Diagnostics.Record("job", cancelled ? "cancelled" : "failed: " + ex.Message, op.Descriptor.Name);
         }
 
         /// <summary>
