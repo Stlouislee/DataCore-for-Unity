@@ -215,6 +215,44 @@ var report = dc.Validation.Run();                    // issues also land in the 
 `McpServer` serves them over MCP (stdio) and `HttpApiAdapter` over HTTP. Agents act as a principal like
 anyone else, so policies, masking and audit apply to them too.
 
+## Drive ECS entities from a view
+
+Install `com.unity.entities` (1.0 or newer) and the optional `AroAro.DataCore.Entities` assembly compiles
+(namespace `AroAro.DataCore.Ecs`). A sync keeps one entity per view row, identified by a key field:
+
+```csharp
+public struct Machine : IComponentData { public float Temperature; public int Line; }
+
+var map = new EntityFieldMap<Machine>()
+    .Float("temperature", (ref Machine m, float v) => m.Temperature = v)
+    .Int("line", (ref Machine m, int v) => m.Line = v);
+var hot = dc.Views.Define("hot", Query.From("machines").Where("temperature", CompareOp.Greater, 60.0).Plan);
+var sync = new DataViewEntitySync<Machine>(world, dc, hot, "machine_id", map,
+    new EntitySyncOptions { ExtraComponents = new[] { ComponentType.ReadWrite<LocalTransform>() } });
+
+var selection = dc.Selections.Create("picked");
+var picked = new EntitySelectionSync<DataSelected>(sync, selection);
+
+// each frame, on the main thread (or DataCoreEntitySyncSystem.Register(sync) then Register(picked)):
+sync.Update();     // EntitySyncStats: Mode, Created, Updated, Destroyed, Elapsed
+picked.Update();
+```
+
+- **Updates.** New rows create entities, removed rows (deleted, or filtered out) destroy them, and only
+  rows whose component value changed are written. Entities are created and destroyed in batches; values
+  go through one `EntityCommandBuffer` per update.
+- **Change sets or full comparison.** When the view is a row-by-row view of one dataset (a scan with
+  filters, projections and computed fields that use no parameters or selections), the sync follows the
+  dataset's change sets and evaluates only the changed records. Any other view (aggregates, joins,
+  sorts with limits, parameters) is compared with the entities by key on each new result. Replacements
+  and schema changes fall back to a full comparison. `EntitySyncOptions.UseChangeSets = false` forces it.
+- **Selections.** `EntitySelectionSync<TTag>` tags the entities of selected rows; when your systems add or
+  remove the tag, the selection becomes the tagged keys (ids without an entity stay selected). It
+  remembers what it wrote on each side, so its own changes are not read back. If both sides changed
+  between two updates, the selection wins. Predicate, range and composite selections are evaluated over
+  the view.
+- Disposing a sync ends its subscriptions and, by default, destroys its entities.
+
 ## Use the editor
 
 **Window → DataCore → Studio** (or any tool under **Window → DataCore**). Pick a live context while

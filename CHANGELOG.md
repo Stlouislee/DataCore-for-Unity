@@ -1,3 +1,19 @@
+## Unreleased
+
+### New Features
+- **ECS integration** (optional assembly `AroAro.DataCore.Entities`, namespace `AroAro.DataCore.Ecs`;
+  compiles only when `com.unity.entities` 1.0+ is installed — the package gains no dependency):
+  - `DataViewEntitySync<T>`: one entity per view row, keyed by a field; typed field → component mapping
+    (`EntityFieldMap<T>`); creates, writes only changed values, destroys removed rows; follows the
+    dataset's change sets for row-by-row views, compares results by key otherwise.
+  - `EntitySelectionSync<TTag>` (default tag `DataSelected`): selection ↔ tagged entities, both ways,
+    without feedback loops.
+  - `DataCoreEntitySyncSystem` updates registered syncs each frame.
+
+### Tooling
+- `Tools~/unity-test.sh` honours `DATACORE_UNITY_HOST` (host project directory) and
+  `DATACORE_UNITY_PACKAGES` (extra host packages, e.g. `com.unity.entities@1.5.0`).
+
 ## 0.15.0 (P8 — sync, security, editor, platforms)
 
 ### New Features

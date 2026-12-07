@@ -129,4 +129,10 @@ your IDE shows them.
     `DataOperatorComponent`, `DataWorkspaceComponent`, `DataBatchExport`;
   - bindings: `DataPropertyBinding`, `DataEntityBinding`, `DataSelectionBinding`, `DataParameterBinding`;
   - `NativeArrayConnector`, UI Toolkit data sources.
+- ECS (`AroAro.DataCore.Ecs`, assembly `AroAro.DataCore.Entities`, only with `com.unity.entities`):
+  - `EntityFieldMap<T>` (typed field → `IComponentData` setters: `Float`, `Double`, `Int`, `Long`, `Bool`; `Template`);
+  - `DataViewEntitySync<T>` (`Update()` → `EntitySyncStats`, `TryGetEntity`, `TryGetKey`, `Entities`,
+    `FollowsChangeSets`, `Resync`), `EntitySyncOptions` (`ExtraComponents`, `UseChangeSets`,
+    `DestroyEntitiesOnDispose`);
+  - `EntitySelectionSync<TTag>` with the `DataSelected` tag; `DataCoreEntitySyncSystem.Register(sync)`.
 - Editor (`AroAro.DataCore.Editor.Studio`): `DataCoreStudio` (`Open(tool)`, `ToolNames`), `DataInspectorWindow`.
