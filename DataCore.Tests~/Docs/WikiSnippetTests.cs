@@ -157,4 +157,34 @@ public class WikiSnippetTests : IDisposable
         Assert.Equal(1, profile.TotalRows);
         Assert.True(report.IsValid);
     }
+
+    [Fact]
+    public async Task Feeding_A_Stream_From_Mqtt()
+    {
+        var broker = new DataCore.Tests.Connectivity.FakeMqttBroker();
+        broker.Users["hmi"] = "pw";
+        var password = "pw";
+        using var dc = DataContext.Create(new DataContextOptions { Platform = new DataPlatform(credentials: new InMemoryCredentialStore()) });
+        // ── wiki: Feed a stream from MQTT ──
+        dc.UseRuntimeConnectivity();                         // mqtt://, mqtts://, mqtt+ws://, mqtt+wss://
+        dc.Transports.Register(new MqttTransport(dc.Platform, (ep, p, ct) => broker.Dial(ct)));   // (test only: the in-memory broker stands in for broker.example.com)
+        dc.Platform.Credentials.Set("plant-broker", password);   // the secret stays in the credential store
+
+        var temps = dc.Streams.Create("temps", Schema.Builder().Add("machine", DataType.String).Add("temp", DataType.Float64).Add("at", DataType.Timestamp).Build(),
+            new StreamOptions { EventTimeField = "at", KeyField = "machine", Overflow = OverflowPolicy.DropOldest, Capacity = 5000 });
+        var feed = new StreamFeedOptions { Topic = "plant/+/temp", PublishTopic = "plant/setpoints", AllowPublish = true };
+        feed.Connection["endpoint"] = "mqtts://broker.example.com";
+        feed.Connection["client_id"] = "hmi-01";             // a stable id keeps a persistent session
+        feed.Connection["username"] = "hmi";
+        feed.Connection.CredentialKey = "plant-broker";
+        StreamFeed live = await temps.ConnectAsync(feed);
+
+        // Write-back: needs AllowPublish and the WriteBack permission; audited.
+        await live.PublishAsync(new Dictionary<string, object> { ["machine"] = "m1", ["temp"] = 65.0 });
+        // ────
+        Assert.True(SpinWait.SpinUntil(() => live.Status.State == ConnectionState.Connected, 5000));
+        broker.Publish("plant/m1/temp", "{\"machine\":\"m1\",\"temp\":70,\"at\":\"2024-06-01T12:00:00Z\"}");
+        Assert.True(SpinWait.SpinUntil(() => temps.Table.Count == 1, 5000));
+        Assert.Contains(broker.FromClients.OfType<MqttPublishPacket>(), p => p.Topic == "plant/setpoints");
+    }
 }

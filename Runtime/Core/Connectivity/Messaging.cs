@@ -131,7 +131,12 @@ namespace AroAro.DataCore.Connectivity
     /// Live JSON messages over any transport (SPEC §6 Streaming API, IoT): each dataset is a topic
     /// (wildcards allowed); each message is one JSON object or an array of them. Reconnects with
     /// backoff and re-subscribes (SPEC §10 断线重连). Properties: <c>endpoint</c> (e.g.
-    /// <c>wss://host/feed</c>, <c>mqtt://broker</c>, <c>memory://plant</c>), <c>schema</c> (JSON, optional).
+    /// <c>wss://host/feed</c>, <c>mqtt://broker</c>, <c>memory://plant</c>), <c>schema</c> (JSON, optional);
+    /// the transport's own properties pass through (see <see cref="MqttTransport"/>), and
+    /// <see cref="ConnectionOptions.CredentialKey"/> names the secret in the credential store.
+    /// Writing publishes each row as a JSON object to the dataset's topic (no wildcards); a
+    /// <see cref="DataSource"/> does so only with <see cref="SourceOptions.AllowWrite"/> and write-back permission.
+    /// A refused credential stops the subscription with state Failed and an <c>access_denied</c> message.
     /// </summary>
     public sealed class MessageConnector : DataConnectorBase
     {
@@ -141,8 +146,56 @@ namespace AroAro.DataCore.Connectivity
         public override ConnectorDescriptor Describe() => new ConnectorDescriptor
         {
             Name = "messages", Description = "Live JSON messages over WebSocket, SSE, MQTT or other transports",
-            Capabilities = ConnectorCapabilities.Read | ConnectorCapabilities.Subscribe, IsRemote = true
+            Capabilities = ConnectorCapabilities.Read | ConnectorCapabilities.Subscribe | ConnectorCapabilities.Write, IsRemote = true,
+            Consistency = ConsistencyBoundary.PerRecord
         };
+
+        /// <summary>Transport properties: the connection properties plus the credential key.</summary>
+        internal IReadOnlyDictionary<string, string> Headers
+        {
+            get
+            {
+                if (Options.CredentialKey == null) return Options.Properties;
+                return new Dictionary<string, string>(Options.Properties, StringComparer.Ordinal) { [MqttTransport.CredentialKeyHeader] = Options.CredentialKey };
+            }
+        }
+
+        private string Endpoint => Options["endpoint"] ?? throw new ArgumentException("The message connector needs an 'endpoint'.");
+
+        /// <summary>The connection of the newest live subscription (writes reuse it).</summary>
+        private IMessageConnection _live;
+
+        /// <summary>Publishes each row as one JSON object to the dataset's topic, in order.</summary>
+        public override async Task<WriteResult> WriteAsync(WriteRequest request, CancellationToken ct)
+        {
+            if (request.Operation == ChangeOperation.Delete) throw new CapabilityNotSupportedException("connector-delete:messages", "a message topic has no records to delete.");
+            var topic = request.Dataset.Path;
+            if (string.IsNullOrEmpty(topic) || MqttTopic.IsFilter(topic)) throw new ArgumentException($"Cannot publish to '{topic}': a write needs one topic, without wildcards.");
+            var conn = _live;
+            bool own = conn == null;
+            if (own)
+            {
+                // A connection just for this write: never under the subscription's client id (the broker
+                // would hand that session over and cut the live subscription), and without its will.
+                var headers = Headers.Where(h => h.Key != "client_id" && h.Key != "clean_session" && !h.Key.StartsWith("will_", StringComparison.Ordinal))
+                    .ToDictionary(h => h.Key, h => h.Value, StringComparer.Ordinal);
+                conn = await _transports.For(Endpoint).ConnectAsync(Endpoint, headers, ct).ConfigureAwait(false);
+            }
+            try
+            {
+                int written = 0;
+                foreach (var row in request.Rows)
+                {
+                    var o = JsonNode.Object();
+                    for (int i = 0; i < request.Schema.Fields.Count; i++)
+                        o.Set(request.Schema.Fields[i].Name, DataValues.ToJson(row[i], request.Schema.Fields[i].Type));
+                    await conn.SendAsync(topic, Encoding.UTF8.GetBytes(o.ToJson()), ct).ConfigureAwait(false);
+                    written++;
+                }
+                return new WriteResult(written);
+            }
+            finally { if (own) conn.Dispose(); }
+        }
 
         public override Task<IReadOnlyList<DatasetDescriptor>> DiscoverAsync(CancellationToken ct)
             => Task.FromResult((IReadOnlyList<DatasetDescriptor>)Array.Empty<DatasetDescriptor>());
@@ -182,18 +235,34 @@ namespace AroAro.DataCore.Connectivity
                     Set(first && attempt == 1 ? ConnectionState.Connecting : ConnectionState.Reconnecting);
                     try
                     {
-                        var endpoint = _c.Options["endpoint"] ?? throw new ArgumentException("The message connector needs an 'endpoint'.");
-                        var conn = await _c._transports.For(endpoint).ConnectAsync(endpoint, _c.Options.Properties, _stop.Token).ConfigureAwait(false);
+                        var endpoint = _c.Endpoint;
+                        var conn = await _c._transports.For(endpoint).ConnectAsync(endpoint, _c.Headers, _stop.Token).ConfigureAwait(false);
+                        conn.Message += OnMessage;
                         try { await conn.SubscribeAsync(_r.Dataset.Path, _stop.Token).ConfigureAwait(false); }
                         catch { conn.Dispose(); throw; }
                         var old = Interlocked.Exchange(ref _conn, conn);
                         old?.Dispose();   // never two live connections
-                        conn.Message += OnMessage;
-                        conn.Closed += e => { if (!_stop.IsCancellationRequested && Interlocked.CompareExchange(ref _conn, null, conn) == conn) { conn.Dispose(); _ = ConnectLoop(first: false); } };
+                        _c._live = conn;
+                        if (conn is IConnectionStatusSource healing)
+                            healing.StatusChanged += s => { if (!_stop.IsCancellationRequested && _conn == conn && s.State != ConnectionState.Disconnected) Set(s.State, s.Message); };
+                        conn.Closed += e =>
+                        {
+                            if (_stop.IsCancellationRequested || Interlocked.CompareExchange(ref _conn, null, conn) != conn) return;
+                            if (_c._live == conn) _c._live = null;
+                            conn.Dispose();
+                            if (e is Security.AccessDeniedException denied) { Set(ConnectionState.Failed, denied.Code + ": " + denied.Message); return; }
+                            _ = ConnectLoop(first: false);
+                        };
                         Set(ConnectionState.Connected);
                         return;
                     }
                     catch (OperationCanceledException) when (_stop.IsCancellationRequested) { return; }
+                    catch (Security.AccessDeniedException ex)
+                    {
+                        // Refused credentials are not a transient failure: retrying would only repeat the refusal.
+                        Set(ConnectionState.Failed, ex.Code + ": " + ex.Message);
+                        return;
+                    }
                     catch (Exception ex)
                     {
                         Set(ConnectionState.Reconnecting, ex.Message);
@@ -230,7 +299,9 @@ namespace AroAro.DataCore.Connectivity
             public void Dispose()
             {
                 _stop.Cancel();
-                _conn?.Dispose();
+                var conn = Interlocked.Exchange(ref _conn, null);
+                if (conn != null && _c._live == conn) _c._live = null;
+                conn?.Dispose();
                 Set(ConnectionState.Disconnected);
             }
         }
