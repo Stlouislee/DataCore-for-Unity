@@ -42,6 +42,9 @@ namespace AroAro.DataCore.Plan
         bool KeepsValue { get; }
     }
 
+    /// <summary>An accumulator that keeps every value it is given (median), so its memory grows with its input.</summary>
+    internal interface IGrowingAccumulator { }
+
     /// <summary>An aggregate function (SPEC §7.1 聚合, including custom aggregates).</summary>
     public interface IAggregateFunction
     {
@@ -619,7 +622,7 @@ namespace AroAro.DataCore.Plan
             public object Result() => _n < 2 ? null : _sqrt ? (object)Math.Sqrt(_m2 / (_n - 1)) : _m2 / (_n - 1);
         }
 
-        private sealed class MedianAcc : IAccumulator
+        private sealed class MedianAcc : IAccumulator, IGrowingAccumulator
         {
             private readonly List<double> _values = new List<double>();
             public void Add(object v) { if (v != null) _values.Add(TypeRules.ToDouble(v)); }

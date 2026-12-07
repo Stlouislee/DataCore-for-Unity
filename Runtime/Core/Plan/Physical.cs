@@ -467,7 +467,7 @@ namespace AroAro.DataCore.Plan
         private protected override IEnumerable<Chunk> ProduceChunks(QueryEnvironment env)
         {
             var records = _records();
-            var cache = _cacheKey != null ? env.Engine.ColumnCache : null;
+            var cache = _cacheKey != null && env.Context.CurrentTransaction == null ? env.Engine.ColumnCache : null;
             long version = _version?.Invoke() ?? 0;
             var hit = cache?.TryGet(_cacheKey, records, version);
             _cached = hit != null;
@@ -561,27 +561,45 @@ namespace AroAro.DataCore.Plan
             {
                 int n = ch.Active;
                 if (n == 0) continue;
-                int[] sel;
+                int[] sel = null;
                 int m = 0;
-                // The predicate's vectors die here, so they come from the arena (no allocation per chunk once warm).
-                using (arena.Enter())
+                Exception failed = null;
+                try
                 {
-                    arena.Reset();
-                    var v = Plan.Columnar.Eval(_predicate, ch, ch.Sel, n);
-                    var scratch = Arena.Ints(n);
-                    if (v is BoolVec bv)
+                    // The predicate's vectors die here, so they come from the arena (no allocation per chunk once warm).
+                    using (arena.Enter())
                     {
-                        for (int k = 0; k < n; k++) { int i = ch.Row(k); if (!bv.Nulls[i] && bv.Values[i]) scratch[m++] = i; }
+                        arena.Reset();
+                        var v = Plan.Columnar.Eval(_predicate, ch, ch.Sel, n);
+                        var scratch = Arena.Ints(n);
+                        if (v is BoolVec bv)
+                        {
+                            for (int k = 0; k < n; k++) { int i = ch.Row(k); if (!bv.Nulls[i] && bv.Values[i]) scratch[m++] = i; }
+                        }
+                        else
+                        {
+                            for (int k = 0; k < n; k++) { int i = ch.Row(k); if (v.Get(i) is bool b && b) scratch[m++] = i; }
+                        }
+                        if (m > 0) { sel = new int[m]; Array.Copy(scratch, sel, m); } // escapes with the chunk
                     }
-                    else
-                    {
-                        for (int k = 0; k < n; k++) { int i = ch.Row(k); if (v.Get(i) is bool b && b) scratch[m++] = i; }
-                    }
-                    if (m == 0) continue;
-                    sel = new int[m]; // escapes with the chunk
-                    Array.Copy(scratch, sel, m);
                 }
-                yield return new Chunk(ch.Count, ch.Columns, sel, m);
+                catch (Exception ex) when (!(ex is OperationCanceledException)) { failed = ex; }
+                if (failed != null)
+                {
+                    // Replay the chunk row by row: rows before the failing one go on, then the row engine's error.
+                    var kept = new List<int>();
+                    Exception error = null;
+                    for (int k = 0; k < n && error == null; k++)
+                    {
+                        int i = ch.Row(k);
+                        try { if (_predicate.Eval(ch.RowAt(i)) is bool b && b) kept.Add(i); }
+                        catch (Exception ex) when (!(ex is OperationCanceledException)) { error = ex; }
+                    }
+                    if (kept.Count > 0) yield return new Chunk(ch.Count, ch.Columns, kept.ToArray(), kept.Count);
+                    if (error != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error).Throw();
+                    continue;
+                }
+                if (m > 0) yield return new Chunk(ch.Count, ch.Columns, sel, m);
             }
         }
     }
@@ -611,8 +629,25 @@ namespace AroAro.DataCore.Plan
                 int n = ch.Active;
                 if (n == 0) continue;
                 var cols = new ColumnVector[_exprs.Length];
-                // Row order matters for errors: evaluate the expressions per chunk in field order, as rows would per row.
-                using (Arena.None()) for (int i = 0; i < cols.Length; i++) cols[i] = Plan.Columnar.Eval(_exprs[i], ch, ch.Sel, n);
+                Exception failed = null;
+                try { using (Arena.None()) for (int i = 0; i < cols.Length; i++) cols[i] = Plan.Columnar.Eval(_exprs[i], ch, ch.Sel, n); }
+                catch (Exception ex) when (!(ex is OperationCanceledException)) { failed = ex; }
+                if (failed != null)
+                {
+                    // Replay row by row so the first error is the row engine's (row order, then field order).
+                    var rows = new List<object[]>();
+                    Exception error = null;
+                    for (int k = 0; k < n && error == null; k++)
+                    {
+                        var input = ch.RowAt(ch.Row(k));
+                        var o = new object[_exprs.Length];
+                        try { for (int i = 0; i < o.Length; i++) o[i] = _exprs[i].Eval(input); rows.Add(o); }
+                        catch (Exception ex) when (!(ex is OperationCanceledException)) { error = ex; }
+                    }
+                    if (rows.Count > 0) yield return Plan.Columnar.FromRows(Fields, rows);
+                    if (error != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error).Throw();
+                    continue;
+                }
                 yield return new Chunk(ch.Count, cols, ch.Sel, n);
             }
         }
@@ -734,7 +769,13 @@ namespace AroAro.DataCore.Plan
                 int n = ch.Active;
                 if (n == 0) continue;
                 var kv = new ColumnVector[_keys.Length];
-                using (arena.Enter()) { arena.Reset(); for (int j = 0; j < kv.Length; j++) kv[j] = Plan.Columnar.Eval(_keys[j].Key, ch, ch.Sel, n); } // copied below, so scratch
+                try { using (arena.Enter()) { arena.Reset(); for (int j = 0; j < kv.Length; j++) kv[j] = Plan.Columnar.Eval(_keys[j].Key, ch, ch.Sel, n); } } // copied below, so scratch
+                catch (Exception ex) when (!(ex is OperationCanceledException))
+                {
+                    // Raise the row engine's first error (the sort reads everything, so earlier rows don't matter).
+                    for (int k = 0; k < n; k++) { var row = ch.RowAt(ch.Row(k)); foreach (var key in _keys) key.Key.Eval(row); }
+                    throw; // the vectors disagreed with the rows: keep the vectorized error
+                }
                 if (typed && !(kv[0] is Vec<long> || kv[0] is Vec<double>)) typed = false;
                 if (typed)
                 {
@@ -820,6 +861,22 @@ namespace AroAro.DataCore.Plan
             public HashSet<object>[] Seen;
         }
 
+        /// <summary>A number equal to an int64 (ints, longs, integral floats and decimals), as that int64.</summary>
+        private static bool IntegralKey(object v, out long l)
+        {
+            switch (v)
+            {
+                case long x: l = x; return true;
+                case int x: l = x; return true;
+                case uint x: l = x; return true;
+                case ulong x when x <= long.MaxValue: l = (long)x; return true;
+                case double d when d >= -9.2233720368547758E18 && d < 9.2233720368547758E18 && Math.Floor(d) == d: l = (long)d; return true;
+                case float f when f >= -9.223372E18f && f < 9.223372E18f && Math.Floor(f) == f: l = (long)f; return true;
+                case decimal m when m >= long.MinValue && m <= long.MaxValue && decimal.Truncate(m) == m: l = (long)m; return true;
+            }
+            l = 0; return false;
+        }
+
         private Group NewGroup(object[] key)
         {
             var g = new Group { Key = key, Accs = new IAccumulator[_aggs.Length], Typed = new ITypedAccumulator[_aggs.Length], Seen = new HashSet<object>[_aggs.Length] };
@@ -893,6 +950,7 @@ namespace AroAro.DataCore.Plan
                             bytes += Spill.Estimate(new[] { v }) + 16;
                         }
                         e.G.Accs[j].Add(v);
+                        if (v != null && e.G.Accs[j] is IGrowingAccumulator) bytes += 24;
                     }
                 }
                 foreach (var k in order)
@@ -926,48 +984,83 @@ namespace AroAro.DataCore.Plan
             var byString = _groups.Length == 1 ? new Dictionary<string, Group>(StringComparer.Ordinal) : null; // text never equals non-text
             var byKey = _groups.Length > 1 ? new Dictionary<ValuesKey, Group>() : null;
             var arena = new Arena();
+            // One group per key, whichever representation the key arrives in (a long in one chunk, an int or a
+            // boxed value in another): integral numbers share the long dictionary, as they are equal values.
+            Group Lookup(object[] kv)
+            {
+                Group g;
+                if (kv.Length == 0) { if (single == null) order.Add(single = NewGroup(Array.Empty<object>())); return single; }
+                if (kv.Length > 1)
+                {
+                    var key = new ValuesKey(kv);
+                    if (!byKey.TryGetValue(key, out g)) { byKey[key] = g = NewGroup(kv); order.Add(g); }
+                    return g;
+                }
+                var v = kv[0];
+                if (v == null) { if (nullGroup == null) order.Add(nullGroup = NewGroup(new object[1])); return nullGroup; }
+                if (IntegralKey(v, out long l))
+                {
+                    if (!byLong.TryGetValue(l, out g)) { byLong[l] = g = NewGroup(kv); order.Add(g); }
+                    return g;
+                }
+                if (v is string str)
+                {
+                    if (!byString.TryGetValue(str, out g)) { byString[str] = g = NewGroup(kv); order.Add(g); }
+                    return g;
+                }
+                if (!byValue.TryGetValue(v, out g)) { byValue[v] = g = NewGroup(kv); order.Add(g); }
+                return g;
+            }
             foreach (var ch in Children[0].RunChunks(env))
             {
                 int n = ch.Active;
                 if (n == 0) continue;
                 var keys = new ColumnVector[_groups.Length];
                 var args = new ColumnVector[_aggs.Length];
-                using (arena.Enter())
+                bool failed = false;
+                try
                 {
-                    // Keys are kept as boxed values (Get) and arguments are folded into accumulators: the vectors are scratch.
-                    arena.Reset();
-                    for (int j = 0; j < keys.Length; j++) keys[j] = Plan.Columnar.Eval(_groups[j], ch, ch.Sel, n);
-                    for (int j = 0; j < args.Length; j++) args[j] = _aggs[j].Arg != null ? Plan.Columnar.Eval(_aggs[j].Arg, ch, ch.Sel, n) : null;
+                    using (arena.Enter())
+                    {
+                        // Keys are kept as boxed values (Get) and arguments are folded into accumulators: the vectors are scratch.
+                        arena.Reset();
+                        for (int j = 0; j < keys.Length; j++) keys[j] = Plan.Columnar.Eval(_groups[j], ch, ch.Sel, n);
+                        for (int j = 0; j < args.Length; j++) args[j] = _aggs[j].Arg != null ? Plan.Columnar.Eval(_aggs[j].Arg, ch, ch.Sel, n) : null;
+                    }
+                }
+                catch (Exception ex) when (!(ex is OperationCanceledException)) { failed = true; }
+                if (failed)
+                {
+                    // Replay the chunk exactly as the row engine does: per row, keys, then each argument and its add.
+                    for (int k = 0; k < n; k++)
+                    {
+                        var row = ch.RowAt(ch.Row(k));
+                        var kv = new object[_groups.Length];
+                        for (int j = 0; j < kv.Length; j++) kv[j] = _groups[j].Eval(row);
+                        var g = Lookup(kv);
+                        for (int j = 0; j < _aggs.Length; j++)
+                        {
+                            var v = _aggs[j].Arg != null ? _aggs[j].Arg.Eval(row) : CountRows.Marker;
+                            if (g.Seen[j] != null && (v == null || !g.Seen[j].Add(v))) continue;
+                            g.Accs[j].Add(v);
+                        }
+                    }
+                    continue;
                 }
                 var longKey = keys.Length == 1 ? keys[0] as Vec<long> : null;
                 for (int k = 0; k < n; k++)
                 {
                     int i = ch.Row(k);
                     Group g;
-                    if (keys.Length == 0) { if (single == null) order.Add(single = NewGroup(Array.Empty<object>())); g = single; }
-                    else if (keys.Length == 1)
+                    if (keys.Length == 1 && longKey != null && !keys[0].IsNull(i))
                     {
-                        if (keys[0].IsNull(i)) { if (nullGroup == null) order.Add(nullGroup = NewGroup(new object[1])); g = nullGroup; }
-                        else if (longKey != null)
-                        {
-                            if (!byLong.TryGetValue(longKey.Values[i], out g)) { byLong[longKey.Values[i]] = g = NewGroup(new[] { longKey.Get(i) }); order.Add(g); }
-                        }
-                        else
-                        {
-                            var v = keys[0].Get(i);
-                            if (v is string str)
-                            {
-                                if (!byString.TryGetValue(str, out g)) { byString[str] = g = NewGroup(new[] { v }); order.Add(g); }
-                            }
-                            else if (!byValue.TryGetValue(v, out g)) { byValue[v] = g = NewGroup(new[] { v }); order.Add(g); }
-                        }
+                        if (!byLong.TryGetValue(longKey.Values[i], out g)) { byLong[longKey.Values[i]] = g = NewGroup(new[] { longKey.Get(i) }); order.Add(g); }
                     }
                     else
                     {
                         var kv = new object[keys.Length];
                         for (int j = 0; j < kv.Length; j++) kv[j] = keys[j].Get(i);
-                        var key = new ValuesKey(kv);
-                        if (!byKey.TryGetValue(key, out g)) { byKey[key] = g = NewGroup(kv); order.Add(g); }
+                        g = Lookup(kv);
                     }
                     for (int j = 0; j < args.Length; j++)
                     {
@@ -1089,7 +1182,7 @@ namespace AroAro.DataCore.Plan
             {
                 int m = _outputMap[i];
                 if (m >= 0) o[i] = combined[m];
-                else { var (li, ri) = _coalesce[-1 - m]; o[i] = combined[li] ?? combined[_leftWidth + ri]; }
+                else { var (li, ri) = _coalesce[-1 - m]; var v = combined[li] ?? combined[_leftWidth + ri]; o[i] = DataValues.TryNormalize(v, Fields[i].Type, out var nv, out _) ? nv : v; }
             }
             return o;
         }
@@ -1110,7 +1203,24 @@ namespace AroAro.DataCore.Plan
                 int n = ch.Active;
                 if (n == 0) continue;
                 var kv = new ColumnVector[keys.Length];
-                using (arena.Enter()) { arena.Reset(); for (int j = 0; j < kv.Length; j++) kv[j] = Plan.Columnar.Eval(keys[j], ch, ch.Sel, n); } // read (boxed) before the next chunk
+                Exception failed = null;
+                try { using (arena.Enter()) { arena.Reset(); for (int j = 0; j < kv.Length; j++) kv[j] = Plan.Columnar.Eval(keys[j], ch, ch.Sel, n); } } // read (boxed) before the next chunk
+                catch (Exception ex) when (!(ex is OperationCanceledException)) { failed = ex; }
+                if (failed != null)
+                {
+                    // Replay row by row: keys of earlier rows first, then the row engine's error.
+                    var done = new List<(object[], object[])>();
+                    Exception error = null;
+                    for (int k = 0; k < n && error == null; k++)
+                    {
+                        var row = ch.RowAt(ch.Row(k));
+                        try { done.Add((row, keys.Select(x => x.Eval(row)).ToArray())); }
+                        catch (Exception ex) when (!(ex is OperationCanceledException)) { error = ex; }
+                    }
+                    foreach (var d in done) yield return d;
+                    if (error != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error).Throw();
+                    continue;
+                }
                 for (int k = 0; k < n; k++)
                 {
                     int i = ch.Row(k);

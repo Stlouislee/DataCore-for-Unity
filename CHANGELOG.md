@@ -24,9 +24,21 @@
   5,000,000 rows from a columnar source ~4× faster; a 500,000-row sort under a 16 MB budget peaks at ~19 MB
   instead of ~76 MB.
 
+- When a chunk fails, it is replayed row by row with the row engine's own expressions: rows before the
+  failing one are delivered first and the error is the row engine's first error. So result caps, streams
+  stopped early and multiple failing rows behave exactly as before.
+
 ### Behaviour changes
-- `ColumnBatch` accessors return a fresh array per batch and field (one copy); previously they returned the
-  batch's own arrays.
+- `QueryOptions.MemoryBudgetMB`, which until now only bounded compute operators, also bounds sorts,
+  group-bys and hash-join build sides: past it they spill to disk, or fail with `capability_not_supported`
+  where there is no file system (WebGL) or the join has no equality condition.
+- In RIGHT and FULL joins with `USING`, the shared field has the common type of both sides and its values are
+  normalized to it (before: the left type, holding right-side values of another type).
+- `ColumnBatch` typed accessors copy each column once per batch (previously the batch's own arrays).
+- Columnar connectors build results with `DataResult.FromBatches(...)`; setting `FormatResult.Rows` replaces
+  any batches a format read.
+- Streams and cooperative (WebGL) view refreshes read ahead one chunk (4,096 rows) when the pipeline runs in
+  columns, so a slice of work is coarser than before.
 
 ### New Features
 - **Real databases** (`SqlConnector`, P9 9B): tested against PostgreSQL 16, MySQL 8 and SQL Server 2022

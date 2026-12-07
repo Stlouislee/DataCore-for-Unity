@@ -84,6 +84,8 @@ namespace AroAro.DataCore.Plan
                     null => 0,
                     string s => 26 + 2L * s.Length,
                     byte[] a => 24 + a.Length,
+                    IReadOnlyList<object> l => 32 + Estimate(l.ToArray()),
+                    IReadOnlyDictionary<string, object> d => 48 + Estimate(d.Values.ToArray()) + d.Keys.Sum(k => 26L + 2 * k.Length),
                     decimal _ => 32,
                     DateTimeOffset _ => 32,
                     _ => 24
@@ -91,10 +93,50 @@ namespace AroAro.DataCore.Plan
             return b;
         }
 
+        /// <summary>The type a value's CLR representation stands for, or null when only the declared type can tell.</summary>
+        private static DataType RuntimeType(object v) => v switch
+        {
+            int _ => DataType.Int32, long _ => DataType.Int64, uint _ => DataType.UInt32, ulong _ => DataType.UInt64,
+            float _ => DataType.Float32, double _ => DataType.Float64, decimal _ => DataType.Decimal, bool _ => DataType.Bool,
+            string _ => DataType.String, DateTimeOffset _ => DataType.Timestamp, TimeSpan _ => DataType.Duration,
+            DcDate _ => DataType.Date, DcTime _ => DataType.Time, Guid _ => DataType.Uuid, byte[] _ => DataType.Binary,
+            EntityId _ => DataType.EntityId, _ => null
+        };
+
+        private static readonly Dictionary<string, DataType> ByKind = new[]
+        {
+            DataType.Int32, DataType.Int64, DataType.UInt32, DataType.UInt64, DataType.Float32, DataType.Float64, DataType.Decimal, DataType.Bool,
+            DataType.String, DataType.Timestamp, DataType.Duration, DataType.Date, DataType.Time, DataType.Uuid, DataType.Binary, DataType.EntityId
+        }.ToDictionary(t => t.Kind.ToString(), StringComparer.Ordinal);
+
+        private static bool Wraps(DataType declared) => declared.Kind == DataTypeKind.Struct || declared.Kind == DataTypeKind.Map;
+
+        // Values are written by their own type, not cast to the declared one: operators may hold values of
+        // another representation (an int in an int64 field, the right side of a coalesced join field), and
+        // reading back must give exactly the value that was spilled.
+        private static JsonNode EncodeValue(object v, DataType declared, TypeResolver resolver)
+        {
+            var rt = v == null ? null : RuntimeType(v);
+            bool own = rt != null && rt.Kind != declared.Kind && !(declared.IsText && rt.IsText);
+            if (!own && !Wraps(declared)) return DataValues.ToJson(v, declared, resolver);
+            return JsonNode.Object().Set("$k", own ? rt.Kind.ToString() : "").Set("v", DataValues.ToJson(v, own ? rt : declared, resolver));
+        }
+
+        private static object DecodeValue(JsonNode n, DataType declared, TypeResolver resolver)
+        {
+            if (n.Kind == JsonKind.Object && (Wraps(declared) || n.Has("$k")))
+            {
+                string k = n.GetString("$k", "");
+                var t = k.Length == 0 ? declared : ByKind[k];
+                return DataValues.FromJson(n["v"], t, resolver);
+            }
+            return DataValues.FromJson(n, declared, resolver);
+        }
+
         public static JsonNode Encode(object[] values, IReadOnlyList<DataType> types, TypeResolver resolver)
         {
             var a = JsonNode.Array();
-            for (int i = 0; i < values.Length; i++) a.Add(DataValues.ToJson(values[i], types[i], resolver));
+            for (int i = 0; i < values.Length; i++) a.Add(EncodeValue(values[i], types[i], resolver));
             return a;
         }
 
@@ -102,7 +144,7 @@ namespace AroAro.DataCore.Plan
         {
             var items = node.Items;
             var o = new object[items.Count];
-            for (int i = 0; i < o.Length; i++) o[i] = DataValues.FromJson(items[i], types[i], resolver);
+            for (int i = 0; i < o.Length; i++) o[i] = DecodeValue(items[i], types[i], resolver);
             return o;
         }
     }
@@ -128,7 +170,8 @@ namespace AroAro.DataCore.Plan
         }
 
         /// <summary>Runs written to disk so far.</summary>
-        public int Runs => _runs.Count;
+        public int Runs => _written;
+        private int _written;
 
         public void Add(object[] row, object[] keys)
         {
@@ -149,26 +192,35 @@ namespace AroAro.DataCore.Plan
             var fs = Spill.FileSystem(_env, _op);
             _buffer.Sort(Compare);
             var run = new SpillFile(fs);
+            _written++;
             var types = _env.Types;
             foreach (var (row, keys, seq) in _buffer)
                 run.Write(JsonNode.Array(new[] { JsonNode.From(seq), Spill.Encode(row, _rowTypes, types), Spill.Encode(keys, _keyTypes, types) }));
             _runs.Add(run);
             _buffer = new List<(object[], object[], long)>();
             _bytes = 0;
+            if (_runs.Count >= MaxFanIn) Consolidate();
         }
 
-        /// <summary>The items in order. Enumerate once.</summary>
-        public IEnumerable<(object[] Row, object[] Keys, long Seq)> Sorted()
+        /// <summary>Most runs merged at once: past it, runs are merged into one first (bounded open files and merge cost).</summary>
+        private const int MaxFanIn = 32;
+
+        private void Consolidate()
         {
-            if (_runs.Count == 0)
-            {
-                _buffer.Sort(Compare);
-                foreach (var x in _buffer) yield return x;
-                yield break;
-            }
-            Flush();
+            var fs = Spill.FileSystem(_env, _op);
+            var merged = new SpillFile(fs);
             var types = _env.Types;
-            var readers = _runs.Select(r => r.Read().Select(n => (Row: Spill.Decode(n.Items[1], _rowTypes, types), Keys: Spill.Decode(n.Items[2], _keyTypes, types), Seq: n.Items[0].AsInt64())).GetEnumerator()).ToList();
+            foreach (var (row, keys, seq) in Merge(_runs))
+                merged.Write(JsonNode.Array(new[] { JsonNode.From(seq), Spill.Encode(row, _rowTypes, types), Spill.Encode(keys, _keyTypes, types) }));
+            foreach (var r in _runs) r.Dispose();
+            _runs.Clear();
+            _runs.Add(merged);
+        }
+
+        private IEnumerable<(object[] Row, object[] Keys, long Seq)> Merge(List<SpillFile> runs)
+        {
+            var types = _env.Types;
+            var readers = runs.Select(r => r.Read().Select(n => (Row: Spill.Decode(n.Items[1], _rowTypes, types), Keys: Spill.Decode(n.Items[2], _keyTypes, types), Seq: n.Items[0].AsInt64())).GetEnumerator()).ToList();
             try
             {
                 var heads = new List<(int Run, (object[] Row, object[] Keys, long Seq) Item)>();
@@ -185,6 +237,19 @@ namespace AroAro.DataCore.Plan
                 }
             }
             finally { foreach (var r in readers) r.Dispose(); }
+        }
+
+        /// <summary>The items in order. Enumerate once.</summary>
+        public IEnumerable<(object[] Row, object[] Keys, long Seq)> Sorted()
+        {
+            if (_runs.Count == 0)
+            {
+                _buffer.Sort(Compare);
+                foreach (var x in _buffer) yield return x;
+                yield break;
+            }
+            Flush();
+            foreach (var item in Merge(_runs)) yield return item;
         }
 
         public void Dispose() { foreach (var r in _runs) r.Dispose(); _runs.Clear(); }

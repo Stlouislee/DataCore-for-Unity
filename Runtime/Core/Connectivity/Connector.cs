@@ -147,14 +147,17 @@ namespace AroAro.DataCore.Connectivity
             Schema = schema; _rows = rows; NextPageToken = nextPageToken; Cursor = cursor; FilterApplied = filterApplied;
         }
 
-        /// <summary>A result in columns (rows are built only if someone asks for <see cref="Rows"/>).</summary>
-        public DataResult(Schema schema, IReadOnlyList<Plan.ColumnBatch> batches, string nextPageToken = null, string cursor = null, bool filterApplied = false)
+        private DataResult(Schema schema, IReadOnlyList<Plan.ColumnBatch> batches, string nextPageToken, string cursor, bool filterApplied)
         {
-            Schema = schema; Batches = batches ?? throw new ArgumentNullException(nameof(batches)); NextPageToken = nextPageToken; Cursor = cursor; FilterApplied = filterApplied;
+            Schema = schema; Batches = batches; NextPageToken = nextPageToken; Cursor = cursor; FilterApplied = filterApplied;
         }
 
+        /// <summary>A result in columns (rows are built only if someone asks for <see cref="Rows"/>).</summary>
+        public static DataResult FromBatches(Schema schema, IReadOnlyList<Plan.ColumnBatch> batches, string nextPageToken = null, string cursor = null, bool filterApplied = false)
+            => new DataResult(schema, batches ?? throw new ArgumentNullException(nameof(batches)), nextPageToken, cursor, filterApplied);
+
         public Schema Schema { get; }
-        public IReadOnlyList<object[]> Rows => _rows ??= Batches.SelectMany(b => b.ToRows()).ToList();
+        public IReadOnlyList<object[]> Rows => _rows ??= Batches?.SelectMany(b => b.ToRows()).ToList();
 
         /// <summary>The result in columns, when the connector read it that way; otherwise null.</summary>
         public IReadOnlyList<Plan.ColumnBatch> Batches { get; }

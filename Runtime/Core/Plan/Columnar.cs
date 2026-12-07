@@ -197,6 +197,18 @@ namespace AroAro.DataCore.Plan
 
         public void Clear() { lock (_entries) { _entries.Clear(); _bytes = 0; } }
 
+        /// <summary>Evicts least recently used entries until the cache fits its budget.</summary>
+        public void Trim()
+        {
+            lock (_entries)
+                while (_bytes > BudgetBytes && _entries.Count > 0)
+                {
+                    string lru = null; Entry le = null;
+                    foreach (var kv in _entries) if (le == null || kv.Value.Used < le.Used) { lru = kv.Key; le = kv.Value; }
+                    Remove(lru, le);
+                }
+        }
+
         private void Remove(string key, Entry e) { _entries.Remove(key); _bytes -= e.Bytes; }
     }
 

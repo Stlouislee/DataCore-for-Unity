@@ -114,7 +114,7 @@ namespace AroAro.DataCore.Plan
         /// Most memory the columnar engine may keep for column vectors of unchanged datasets (default 256 MB;
         /// 0 turns caching off). Vectors are rebuilt after a write.
         /// </summary>
-        public long ColumnCacheBytes { get => ColumnCache.BudgetBytes; set { ColumnCache.BudgetBytes = Math.Max(0, value); if (value <= 0) ColumnCache.Clear(); } }
+        public long ColumnCacheBytes { get => ColumnCache.BudgetBytes; set { ColumnCache.BudgetBytes = Math.Max(0, value); if (value <= 0) ColumnCache.Clear(); else ColumnCache.Trim(); } }
 
         /// <summary>Memory the column cache holds now.</summary>
         public long ColumnCacheUsedBytes => ColumnCache.Bytes;
@@ -643,8 +643,12 @@ namespace AroAro.DataCore.Plan
             for (int i = 0; i < lf.Count; i++)
             {
                 int k = coalesce.FindIndex(c => c.Item1 == i);
-                outputMap.Add(k >= 0 && (j.Kind == JoinKind.Right || j.Kind == JoinKind.Full) ? -1 - k : i);
-                outFields.Add(k >= 0 ? lf[i].Unqualified(lf[i].BaseName) : lf[i]);
+                bool coalesced = k >= 0 && (j.Kind == JoinKind.Right || j.Kind == JoinKind.Full);
+                outputMap.Add(coalesced ? -1 - k : i);
+                // A coalesced field holds values from either side: give it a type both fit (values are normalized to it).
+                var type = lf[i].Type;
+                if (coalesced && !TypeRules.TryCommon(lf[i].Type, rf[coalesce[k].Item2].Type, out type)) type = lf[i].Type;
+                outFields.Add(k >= 0 ? new QueryField(lf[i].BaseName, type, null, lf[i].Source, lf[i].Dataset) : lf[i]);
             }
             if (j.Kind != JoinKind.Semi && j.Kind != JoinKind.Anti)
                 for (int i = 0; i < rf.Count; i++)
@@ -1110,8 +1114,9 @@ namespace AroAro.DataCore.Plan
 
     /// <summary>
     /// A chunk of rows in columns (SPEC §18 列式批量访问): what <see cref="QueryStream.ColumnBatches"/> delivers,
-    /// and what an <see cref="IColumnarQuerySource"/> hands the engine. Accessors return fresh typed arrays
-    /// (one copy, no boxing per value).
+    /// and what an <see cref="IColumnarQuerySource"/> hands the engine. Typed accessors (<see cref="Longs"/>,
+    /// <see cref="Doubles"/>, <see cref="Bools"/>) copy the column once per batch and return that array on every
+    /// call; the engine's own vectors are never exposed.
     /// </summary>
     public sealed class ColumnBatch
     {

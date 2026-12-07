@@ -45,7 +45,7 @@ namespace AroAro.DataCore.Connectivity
         public List<object[]> Rows
         {
             get => _rows ??= Batches != null ? Batches.SelectMany(b => b.ToRows()).ToList() : new List<object[]>();
-            set => _rows = value;
+            set { _rows = value; Batches = null; } // rows set by hand replace what was read
         }
 
         /// <summary>Columnar formats (Parquet) read into column batches; queries scan them without building rows.</summary>

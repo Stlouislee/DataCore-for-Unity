@@ -86,6 +86,7 @@ public class ColumnarTests : IDisposable
             Assert.True(row.Error != null && col.Error != null, $"{label}: row engine {(row.Error == null ? "succeeded" : row.Error.Message)}, columnar {(col.Error == null ? "succeeded" : col.Error.Message)}");
             Assert.Equal(row.Error.GetType(), col.Error.GetType());
             Assert.Equal((row.Error as DataCoreException)?.Code, (col.Error as DataCoreException)?.Code);
+            Assert.Equal(row.Error.Message, col.Error.Message); // the same first error, not just the same kind
             return;
         }
         AssertSame(row.Result, col.Result);

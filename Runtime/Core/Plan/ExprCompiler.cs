@@ -482,6 +482,9 @@ namespace AroAro.DataCore.Plan
             {
                 var set = new HashSet<object>(constants.Where(c => c != null), ValueEqualityComparer.Instance);
                 bool hasNull = constants.Any(c => c == null);
+                // For int64 columns: the same set as longs, built once (null when a constant is not an integer).
+                var longSet = new Lazy<HashSet<long>>(() => constants.All(c => c == null || c is long || c is int)
+                    ? new HashSet<long>(constants.Where(c => c != null).Select(c => c is long cl ? cl : (int)c)) : null);
                 return new Compiled(DataType.Bool, row =>
                 {
                     var v = operand.Eval(row);
@@ -492,10 +495,8 @@ namespace AroAro.DataCore.Plan
                 {
                     var x = Columnar.Eval(operand, ch, sel, n);
                     var o = new BoolVec(ch.Count);
-                    HashSet<long> longs = null;
                     var lx = Columnar.Longs(x, sel, n);
-                    if (lx != null && constants.All(c => c == null || c is long || c is int))
-                        longs = new HashSet<long>(constants.Where(c => c != null).Select(c => c is long cl ? cl : (int)c));
+                    var longs = lx != null ? longSet.Value : null;
                     for (int k = 0; k < n; k++)
                     {
                         int i = sel == null ? k : sel[k];
