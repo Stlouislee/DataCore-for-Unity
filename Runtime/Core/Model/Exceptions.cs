@@ -72,7 +72,7 @@ namespace AroAro.DataCore.Model
     }
 
     /// <summary>Persisting a commit failed; in-memory state was left unchanged.</summary>
-    public sealed class StorageException : DataCoreException
+    public class StorageException : DataCoreException
     {
         public StorageException(string message, Exception inner = null) : base(message, inner) { }
         public override string Code => "storage_error";

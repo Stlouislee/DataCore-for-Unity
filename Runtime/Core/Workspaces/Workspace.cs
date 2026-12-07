@@ -31,7 +31,7 @@ namespace AroAro.DataCore.Workspaces
             Parent = parent;
             Context = context;
             Created = DateTimeOffset.UtcNow;
-            _changeSub = context.Changes.Subscribe(cs => Record("change", $"{cs.Operation} {cs.Changes.Count} record(s) → v{cs.NewVersion}", cs.DatasetName, cs.Source));
+            _changeSub = context.Changes.SubscribeRaw(cs => Record("change", $"{cs.Operation} {cs.Changes.Count} record(s) → v{cs.NewVersion}", cs.DatasetName, cs.Source));
         }
 
         internal WorkspaceManager Manager { get; }
@@ -245,6 +245,7 @@ namespace AroAro.DataCore.Workspaces
 
         private Workspace Add(string name, Workspace from, bool empty, IReadOnlyList<string> only)
         {
+            _root.Security.Demand(Security.DataAction.ManageWorkspace, "workspace", name, audit: true);
             if (string.IsNullOrEmpty(name)) throw new ArgumentException("A workspace needs a name.", nameof(name));
             lock (_items) if (_items.ContainsKey(name)) throw new InvalidOperationException($"A workspace named '{name}' already exists.");
             var baseCtx = from?.Context ?? _root;
@@ -291,6 +292,7 @@ namespace AroAro.DataCore.Workspaces
             var options = new DataContextOptions { Name = name, Storage = new EphemeralStorageProvider(), Platform = baseCtx.Platform };
             foreach (var p in baseCtx.Extensions.For(ExtensionPoints.DataType).Select(e => e.Instance).OfType<IDataTypeProvider>()) options.TypeProviders.Add(p);
             var ctx = DataContext.Create(options);
+            ctx.Security.InheritFrom(baseCtx.Security);
             foreach (var op in baseCtx.Operators.Custom) ctx.Operators.Register(op);
             return ctx;
         }
@@ -332,6 +334,7 @@ namespace AroAro.DataCore.Workspaces
 
         public bool Remove(string name)
         {
+            if (TryGet(name, out _)) _root.Security.Demand(Security.DataAction.ManageWorkspace, "workspace", name, audit: true);
             Workspace w;
             lock (_items) { if (!_items.TryGetValue(name ?? "", out w)) return false; _items.Remove(name); }
             w.Dispose();
@@ -345,6 +348,7 @@ namespace AroAro.DataCore.Workspaces
 
         internal MergeResult Merge(Workspace source, MergeOptions options)
         {
+            _root.Security.Demand(Security.DataAction.ManageWorkspace, "workspace", source.Name, audit: true);
             // Optimistic: planned against captured versions; if either side is written meanwhile, plan again.
             for (int attempt = 0; ; attempt++)
             {

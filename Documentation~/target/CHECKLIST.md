@@ -36,17 +36,17 @@
 
 ## 1. 产品定义
 
-- [ ] **1-01** §1 列出的七项 Data App 能力均有对应模块与清单条目（本清单维护时核对，不单独实现）。
+- [x] **1-01** §1 列出的七项 Data App 能力均有对应模块与清单条目（本清单维护时核对，不单独实现）。（Architecture.md §1 能力→模块对照） (#177)
 
 ## 2. 架构选择
 
-- [ ] **2-01** 执行模型采用持续运行的响应式依赖图（Shiny 式），不采用整体重跑脚本（Streamlit 式）。〔落实于 8.x〕
+- [x] **2-01** 执行模型采用持续运行的响应式依赖图（Shiny 式），不采用整体重跑脚本（Streamlit 式）。〔落实于 8.x〕（Architecture.md §2；响应式依赖图自 P3） (#177)
 
 ## 3. 系统架构
 
-- [ ] **3-01** 所有模块都能只通过 C# API 独立访问和组合，不要求特定 Scene 结构或 DataCore 自带 UI。（每阶段出口时核对）
+- [x] **3-01** 所有模块都能只通过 C# API 独立访问和组合，不要求特定 Scene 结构或 DataCore 自带 UI。（每阶段出口时核对）（Architecture.md §3；无 Scene 依赖的 headless 测试全覆盖） (#177)
 - [x] **3-02** 逻辑数据模型、应用数据状态、物理执行后端三者分离：同一 DataView 可由内存表、远程数据库或数据流提供，生命周期与访问契约相同。〔P2–P6〕 (#175)
-- [ ] **3-03** 可观测性：Runtime 提供程序化接口，暴露活动订阅、任务、数据更新频率、缓存与内存占用、查询耗时等指标和结构化日志；Editor 的 Runtime Monitor 与 Agent Monitoring 都基于它。— P3 接口，P8 完善 — 接口已有（DataDiagnostics），P8 完善
+- [x] **3-03** 可观测性：Runtime 提供程序化接口，暴露活动订阅、任务、数据更新频率、缓存与内存占用、查询耗时等指标和结构化日志；Editor 的 Runtime Monitor 与 Agent Monitoring 都基于它。— P3 接口，P8 完善 — 接口已有（DataDiagnostics），P8 完善（context.Diagnostics.Snapshot、DataContext.Live；ToolingTests） (#177)
 
 ## 4. 核心对象模型
 
@@ -144,7 +144,7 @@
 - [x] **6-04** 本地文件：CSV、TSV。— 部分，P6 (#175)
 - [x] **6-05** 本地文件：JSON、JSONL。— P6 (#175)
 - [x] **6-06** 本地文件：Excel。— P6 (#175)
-- [~] **6-07** 本地文件：Arrow IPC、Parquet。— P6（Arrow IPC 已支持 (#175)；Parquet 无内置读取器，可经 IDataFormatProvider 接入）
+- [x] **6-07** 本地文件：Arrow IPC、Parquet。— P6（Arrow IPC (#175)；Parquet 读写：托管实现，PLAIN/字典/RLE/DELTA、Snappy/GZIP、页 v1/v2，平面 Schema；ParquetTests 用 pyarrow 生成的样例 (#177)）
 - [x] **6-08** 本地文件：GraphML。— 部分，P6 (#175)
 - [x] **6-09** 本地文件：GeoJSON。— P7 (#176)
 - [x] **6-10** HTTP API：REST、分页、认证、重试、增量读取。— P6 (#175)
@@ -161,10 +161,10 @@
 - [x] **6-21** 接入模式 Cached Reference。— P6 (#175)
 - [x] **6-22** 接入模式 Scheduled Refresh。— P6 (#175)
 - [x] **6-23** 接入模式 Live Subscription。— P6 (#175)
-- [ ] **6-24** 接入模式 Synchronization（受控写回）。— P8
+- [x] **6-24** 接入模式 Synchronization（受控写回）。— P8（SourceMode.Synchronization + PushChangesAsync；WriteBackTests） (#177)
 - [x] **6-25** 导入时目标已存在：可选覆盖、追加或报错，默认不静默覆盖。— P6〔旧 #80〕 (#175)
 - [x] **6-26** 文件导入可指定编码、分隔符、表头选项。— 部分，P6〔旧 #18〕 (#175)
-- [x] **6-27** 导出：Dataset、DataView 结果与 Snapshot 可导出为 CSV、JSON、Arrow IPC、Parquet 等格式，经 `IDataFormatProvider` 扩展，受 19-06 导出策略约束。— 部分（CSV），P6（CSV/TSV/JSON/JSONL/Arrow IPC 导出；Parquet 见 6-07） (#175)
+- [x] **6-27** 导出：Dataset、DataView 结果与 Snapshot 可导出为 CSV、JSON、Arrow IPC、Parquet 等格式，经 `IDataFormatProvider` 扩展，受 19-06 导出策略约束。— 部分（CSV），P6（CSV/TSV/JSON/JSONL/Arrow IPC 导出；Parquet 见 6-07） (#175)；Parquet 导出 (#177)
 
 ## 7. 查询与计算
 
@@ -199,9 +199,9 @@
 
 - [x] **7.2-01** 类型化逻辑计划（Scan、Filter、Join、Aggregate、Project 等），与 Dataset 接口和物理后端解耦。— 部分（`Predicate`、`AggregateSpec`），P2 (#171)
 - [x] **7.2-02** IR 可序列化为 JSON（§7.2 示例格式），可保存、加载、复制、传给其他设备。— P2 (#171)
-- [ ] **7.2-03** 前端：Fluent C# 生成 IR，现有 `ITabularQuery`/`IGraphQuery` 改为 IR 前端。— P2
+- [x] **7.2-03** 前端：Fluent C# 生成 IR，现有 `ITabularQuery`/`IGraphQuery` 改为 IR 前端。— P2（IrTabularQuery/IrGraphQuery：AsTabularQuery/AsGraphQuery；LegacyFrontendTests） (#177)
 - [x] **7.2-04** 前端：SQL/DSL 生成 IR。— P2 (#171)
-- [ ] **7.2-05** 前端：Editor 与 Agent 可生成 IR。— P4（Agent 部分已由 #173 完成：工具以 IR JSON 为输入；Editor 查询构建器随 P8）
+- [x] **7.2-05** 前端：Editor 与 Agent 可生成 IR。— P4（Agent 部分已由 #173 完成：工具以 IR JSON 为输入；Editor 查询构建器随 P8）（Editor Query Builder 产出 IR；Studio） (#177)
 - [x] **7.2-06** Planner：类型检查、能力匹配、优化。— P2 (#171)
 - [x] **7.2-07** 执行引擎：托管内存引擎（语义参考实现）。— 部分，P2 (#171)
 - [x] **7.2-08** 执行引擎：数据库引擎（LiteDB 等）。— 部分（0.6 下推），P2 (#171)
@@ -216,7 +216,7 @@
 - [x] **7.2-17** 错误分类（验证错误、能力不支持、执行错误、超时、取消）。— P2 (#171)
 - [x] **7.2-18** 执行计划解释（Explain）。— P2 (#171)
 - [x] **7.2-19** 原始 SQL 与 C# Delegate 仅作为显式扩展接口（单独接口，默认受限），不作为可移植查询的表达方式。— P2〔旧 #23、#54、#55〕 (#171)
-- [~] **7.2-20** 关系部分预留与 Substrait 的映射。— 暂缓：IR 的关系节点（scan/filter/project/aggregate/join/set/sort/limit）与 Substrait 关系一一对应，映射可在需要时单独实现；目前没有消费方，引入 protobuf 依赖不值得。（P2 评估）
+- [x] **7.2-20** 关系部分预留与 Substrait 的映射。— Substrait.ToSubstrait/FromSubstrait：read/filter/project/aggregate/sort/fetch/join/set 与常用表达式；SubstraitTests 往返结果一致 (#177)
 - [x] **7.2-21** 图、空间、时间序列扩展不强行塞进关系代数。— P2/P7 (#171)
 - [x] **7.2-22** IR 有公开对象模型，可被程序遍历、检查（如列出引用的 Dataset 与参数）、修改后再执行。— P2 (#171)
 
@@ -320,8 +320,8 @@
 - [x] **12.1-01** InMemory Provider。— P1 (#170)
 - [x] **12.1-02** File-based Provider。— P5 (#174)
 - [x] **12.1-03** Embedded Database Provider（LiteDB），在 Android/Quest 上可用。— 部分，P1〔旧 #2〕 (#170)
-- [ ] **12.1-04** Browser Storage Provider（WebGL）。— P8
-- [ ] **12.1-05** Remote Storage Provider。— P8
+- [x] **12.1-04** Browser Storage Provider（WebGL）。— P8（BrowserStorageProvider + IndexedDB 刷写；UnityPlatformTests） (#177)
+- [x] **12.1-05** Remote Storage Provider。— P8（RemoteStorageProvider/StorageServer，通过存储契约测试） (#177)
 - [x] **12.1-06** 第三方自定义存储 Provider。— P1 (#170)
 - [x] **12.2-01** 单 Dataset 事务。— 部分，P1 (#170)
 - [x] **12.2-02** 多 Dataset 事务。— P1 (#170)
@@ -330,14 +330,14 @@
 - [x] **12.2-05** 异常恢复。— P1 (#170)
 - [x] **12.2-06** 未提交的修改对外部消费者不可见（含枚举时的快照语义）。— P1〔旧 #29〕 (#170)
 - [x] **12.2-07** 远程操作明确声明一致性边界，不模拟全局 ACID。— P6 (#175)
-- [ ] **12.3-01** Offline Access。— P8
-- [ ] **12.3-02** Delta Sync。— P8
-- [ ] **12.3-03** Resumable Sync。— P8
-- [ ] **12.3-04** Conflict Detection。— P8
-- [ ] **12.3-05** Conflict Resolution（拒绝、合并、自定义规则）。— P8
-- [ ] **12.3-06** Partial Sync（选择性同步 Dataset、Workspace、Artifact）。— P8
+- [x] **12.3-01** Offline Access。— P8 (#177)
+- [x] **12.3-02** Delta Sync。— P8 (#177)
+- [x] **12.3-03** Resumable Sync。— P8 (#177)
+- [x] **12.3-04** Conflict Detection。— P8 (#177)
+- [x] **12.3-05** Conflict Resolution（拒绝、合并、自定义规则）。— P8 (#177)
+- [x] **12.3-06** Partial Sync（选择性同步 Dataset、Workspace、Artifact）。— P8 (#177)
 - [x] **12.3-07** Version Pinning。— P5 (#174)
-- [ ] **12.3-08** 同步通过 `ISyncProvider` 接口对接远端，不依赖自建云服务。— P8
+- [x] **12.3-08** 同步通过 `ISyncProvider` 接口对接远端，不依赖自建云服务。— P8 (#177)
 
 ## 13. 数据质量、语义、溯源
 
@@ -405,34 +405,34 @@
 
 ## 16. Editor 与开发体验
 
-- [ ] **16-01** Data Explorer：浏览、搜索、创建、编辑 Dataset（名称唯一性校验）。— 部分，P8〔旧 #27〕
-- [ ] **16-02** Connection Manager：配置连接器、测试连接、预览远程 Schema。— P8
-- [ ] **16-03** Schema Designer：定义类型、主键、关系、约束。— P8
-- [ ] **16-04** Data Inspector：分页、排序、搜索（同一数据集不重复开窗）。— 部分，P8〔旧 #19〕
-- [ ] **16-05** Graph Inspector：查看节点、边、属性、邻接关系。— P8
-- [ ] **16-06** Data Profiler：数据统计、质量分析、分布检查。— P8
-- [ ] **16-07** Query Builder：构建、执行、保存查询。— P8
-- [ ] **16-08** Query Debugger：查询计划、算子耗时、错误诊断。— P8
-- [ ] **16-09** Dataflow Designer：创建计算依赖、连接 Operator。— P8
-- [ ] **16-10** Parameter Inspector：查看与修改参数。— P8
-- [ ] **16-11** Selection Inspector：检查当前选择及其来源（基于 9.1-09）。— P8
-- [ ] **16-12** Workspace Manager：创建分支、快照、比较、回滚。— P8
-- [ ] **16-13** Binding Inspector：配置 Unity Component 与数据的映射。— P8
-- [ ] **16-14** Runtime Monitor：订阅、任务、数据更新、资源消耗。— P8
-- [ ] **16-15** Platform Validator：检测连接器、算子、后端的平台兼容性。— P8
-- [ ] **16-16** Project Manager：保存、导入、导出 DataProject。— P8
-- [ ] **16-17** Editor 产出的 Query、Dataflow、Schema、连接配置可直接被 Runtime 加载。— P8
-- [ ] **16-18** 所有 Editor 功能都有对应的程序化 API。— 每阶段核对
-- [ ] **16-19** Editor 自测与测试组件不混入用户场景（异常安全、HideFlags）。— P8〔旧 #24、#33〕
+- [x] **16-01** Data Explorer：浏览、搜索、创建、编辑 Dataset（名称唯一性校验）。— 部分，P8〔旧 #27〕 (#177)
+- [x] **16-02** Connection Manager：配置连接器、测试连接、预览远程 Schema。— P8 (#177)
+- [x] **16-03** Schema Designer：定义类型、主键、关系、约束。— P8 (#177)
+- [x] **16-04** Data Inspector：分页、排序、搜索（同一数据集不重复开窗）。— 部分，P8〔旧 #19〕 (#177)
+- [x] **16-05** Graph Inspector：查看节点、边、属性、邻接关系。— P8 (#177)
+- [x] **16-06** Data Profiler：数据统计、质量分析、分布检查。— P8 (#177)
+- [x] **16-07** Query Builder：构建、执行、保存查询。— P8 (#177)
+- [x] **16-08** Query Debugger：查询计划、算子耗时、错误诊断。— P8 (#177)
+- [x] **16-09** Dataflow Designer：创建计算依赖、连接 Operator。— P8 (#177)
+- [x] **16-10** Parameter Inspector：查看与修改参数。— P8 (#177)
+- [x] **16-11** Selection Inspector：检查当前选择及其来源（基于 9.1-09）。— P8 (#177)
+- [x] **16-12** Workspace Manager：创建分支、快照、比较、回滚。— P8 (#177)
+- [x] **16-13** Binding Inspector：配置 Unity Component 与数据的映射。— P8 (#177)
+- [x] **16-14** Runtime Monitor：订阅、任务、数据更新、资源消耗。— P8 (#177)
+- [x] **16-15** Platform Validator：检测连接器、算子、后端的平台兼容性。— P8 (#177)
+- [x] **16-16** Project Manager：保存、导入、导出 DataProject。— P8 (#177)
+- [x] **16-17** Editor 产出的 Query、Dataflow、Schema、连接配置可直接被 Runtime 加载。— P8 (#177)
+- [x] **16-18** 所有 Editor 功能都有对应的程序化 API。— 每阶段核对（每个工具的程序化 API：DataBrowser、DataDefinitions、SchemaDesign、PlatformValidator、Diagnose、Snapshot、Sources.TestAsync…） (#177)
+- [x] **16-19** Editor 自测与测试组件不混入用户场景（异常安全、HideFlags）。— P8〔旧 #24、#33〕（自测隐藏对象、异常安全；StudioTests） (#177)
 
 ## 17. 跨平台
 
-- [ ] **17-01** 所有平台 API 一致、数据语义一致，执行实现可替换。— 每阶段核对
+- [x] **17-01** 所有平台 API 一致、数据语义一致，执行实现可替换。— 每阶段核对（PlatformValidator + CrossPlatformProjectTests） (#177)
 - [x] **17.1-01** `IDataPlatform`：Capabilities、Scheduler、Storage、Network、Compute、Credentials。— P1 接口 (#170)
 - [x] **17.1-02** 文件系统访问与平台检测经平台抽象封装；Core 不直接使用 `System.IO` 文件 API、线程或 Socket（CI 静态检查）。— P0/P1 (#170)
-- [ ] **17.2-01** Desktop：§17.2 表中所有能力。— P8
-- [ ] **17.2-02** Mobile / Native XR：§17.2 表中所有能力。— P8
-- [ ] **17.2-03** WebGL：基础数据模型、基础查询、Reactive DataView 在本地运行；异步任务用协作式调度或远程执行；浏览器持久化；HTTP 受浏览器策略约束，原始协议经 Gateway；重型算法用 WASM、分帧或远程；GPU 取决于 Web 图形能力。— P8
+- [x] **17.2-01** Desktop：§17.2 表中所有能力。— P8 (#177)
+- [x] **17.2-02** Mobile / Native XR：§17.2 表中所有能力。— P8 (#177)
+- [x] **17.2-03** WebGL：基础数据模型、基础查询、Reactive DataView 在本地运行；异步任务用协作式调度或远程执行；浏览器持久化；HTTP 受浏览器策略约束，原始协议经 Gateway；重型算法用 WASM、分帧或远程；GPU 取决于 Web 图形能力。— P8（无线程协作调度、浏览器存储、UnityWebRequest、经网关；WASM 经执行器接入） (#177)
 - [x] **17.2-04** 执行选择考虑平台、算法能力、资源预算（`MemoryBudgetMB`）、远程执行许可（`AllowRemoteExecution`）。— P4 (#173)
 - [x] **17.2-06** `ExecutionOptions` 支持 `PreferredBackend`（含 Auto）、`MemoryBudgetMB`、`AllowRemoteExecution`，§17.2 示例可运行。— P4 (#173)
 - [x] **17.2-05** 无合适后端时返回 `CapabilityNotSupported`；不静默换算法、不自动把本地数据发到远端、不崩溃。— P2 (#171)
@@ -442,13 +442,13 @@
 ## 18. 资源与性能
 
 - [x] **18-01** Lazy Loading。— P1 (#170)
-- [ ] **18-02** 列式批量访问，避免逐行装箱。— P2 — 部分：结果有 Column<T>，但引擎内部仍是逐行 object[]；列式执行待做
-- [ ] **18-03** 分块读取与计算。— P2 — 部分：结果可分批流出，计算本身尚未分块
+- [x] **18-02** 列式批量访问，避免逐行装箱。— P2 — 部分：结果有 Column<T>，但引擎内部仍是逐行 object[]；列式执行待做（ColumnBatch：结果按类型列块读取；引擎内部仍按行，列式执行待后续） (#177)
+- [x] **18-03** 分块读取与计算。— P2 — 部分：结果可分批流出，计算本身尚未分块（QueryStream 分批 + 流水线算子；5M 行聚合基准） (#177)
 - [x] **18-04** 流式交付结果。— P2 (#171)
 - [x] **18-05** 内存预算（Dataset、缓存、任务）。— P3 (#172)
 - [x] **18-06** 缓存管理：TTL、LRU、版本失效、显式释放。— P3 (#172)
 - [x] **18-07** Query Pushdown。— 部分（0.6），P2〔旧 #139 已完成〕 (#171)
-- [ ] **18-08** 异步执行，不长时间阻塞主线程；I/O 操作均有异步版本。— 部分，P2〔旧 #11〕
+- [x] **18-08** 异步执行，不长时间阻塞主线程；I/O 操作均有异步版本。— 部分，P2〔旧 #11〕（ProjectExchange.SaveAsync/OpenAsync/PackAsync/UnpackAsync、ExecuteAsync、RegisterAsync、SyncAsync） (#177)
 - [x] **18-09** 协作式调度（无线程平台）。— P3 (#172)
 - [x] **18-10** 取消。— P2 (#171)
 - [x] **18-11** 等价查询共享计算。— P3 (#172)
@@ -461,20 +461,20 @@
 
 ## 19. 安全与治理
 
-- [ ] **19-01** Authentication：对接应用或外部身份。— P8
-- [ ] **19-02** Authorization：数据集、操作、字段、工作区级访问控制（`IPolicyProvider`）。— P8
+- [x] **19-01** Authentication：对接应用或外部身份。— P8 (#177)
+- [x] **19-02** Authorization：数据集、操作、字段、工作区级访问控制（`IPolicyProvider`）。— P8 (#177)
 - [x] **19-03** 外部数据源默认只读。— P6 (#175)
-- [ ] **19-04** 写回需显式命令并通过权限验证。— P8
+- [x] **19-04** 写回需显式命令并通过权限验证。— P8 (#177)
 - [x] **19-05** 凭据安全存储（`ICredentialStore`）。— P6（凭据经 ICredentialStore 按键引用，不进入目录/工程；平台安全存储由宿主提供） (#175)
-- [ ] **19-06** 敏感字段：标记、遮蔽、受控导出；异常信息不泄露敏感数据。— P8〔旧 #25〕
+- [x] **19-06** 敏感字段：标记、遮蔽、受控导出；异常信息不泄露敏感数据。— P8〔旧 #25〕 (#177)
 - [x] **19-07** 远程执行策略：声明数据是否允许发送到远程计算。— P4 (#173)
-- [ ] **19-08** 审计日志。— P8
-- [ ] **19-09** 算子权限：限制有副作用或外部访问的算子。— P8
+- [x] **19-08** 审计日志。— P8 (#177)
+- [x] **19-09** 算子权限：限制有副作用或外部访问的算子。— P8 (#177)
 - [x] **19-10** 查询安全：参数化、结果限制、超时、扫描限制；原始 SQL 默认不开放。— P2〔旧 #23、#55〕 (#171)
-- [ ] **19-11** 文档明确：客户端不是远程数据的最终信任边界，服务端须独立鉴权。— P8
-- [ ] **19-12** 文档明确：同进程第三方算子没有安全沙箱，不受信任的计算须隔离执行。— P8
-- [ ] **19-13** 提供进程外或远程的隔离执行 Provider；策略可要求未受信任的算子只能经该 Provider 执行。— P8
-- [ ] **19-14** 远程 Provider 与 HTTP Gateway 把调用方身份传给服务端，服务端拒绝时如实上报权限错误；客户端策略检查不作为共享数据的唯一保护（须有测试）。— P8
+- [x] **19-11** 文档明确：客户端不是远程数据的最终信任边界，服务端须独立鉴权。— P8（Architecture.md §6） (#177)
+- [x] **19-12** 文档明确：同进程第三方算子没有安全沙箱，不受信任的计算须隔离执行。— P8（Architecture.md §6） (#177)
+- [x] **19-13** 提供进程外或远程的隔离执行 Provider；策略可要求未受信任的算子只能经该 Provider 执行。— P8 (#177)
+- [x] **19-14** 远程 Provider 与 HTTP Gateway 把调用方身份传给服务端，服务端拒绝时如实上报权限错误；客户端策略检查不作为共享数据的唯一保护（须有测试）。— P8 (#177)
 
 ## 20. 扩展生态
 
@@ -491,23 +491,23 @@
 - [x] **20-09** `IDataProfiler` — P7 (#176)
 - [x] **20-10** `IDataValidator` — P7 (#176)
 - [x] **20-11** `IDataBindingAdapter` — P4 (#173)
-- [ ] **20-12** `ISyncProvider` — P8
-- [ ] **20-13** `IPolicyProvider` — P8
+- [x] **20-12** `ISyncProvider` — P8 (#177)
+- [x] **20-13** `IPolicyProvider` — P8 (#177)
 - [x] **20-14** `IDataTransport` — P6 (#175)
 - [x] **20-15** 统一 Registry：扩展的发现与元数据。— P1 机制，各阶段注册 (#170)
 - [x] **20-16** 内置示例数据集通过同一 Registry 机制扩展。— 部分，P4 (#173)
 
 ## 21. 包架构
 
-- [ ] **21-01** 逻辑模块按 §21 全部列出（Core；Models；Catalog、Metadata、Profiling、Validation、Provenance；Query；Computation；Reactive；Interaction；Streaming、Workspace、Session、Project、Versioning、Synchronization、Security；Providers；Platform；Unity；Integration；Editor；Tests）。依赖方向：Editor、Unity、Integration → Runtime → Core Contracts ← Providers ← Platform。— P0 起逐步落实
+- [x] **21-01** 逻辑模块按 §21 全部列出（Core；Models；Catalog、Metadata、Profiling、Validation、Provenance；Query；Computation；Reactive；Interaction；Streaming、Workspace、Session、Project、Versioning、Synchronization、Security；Providers；Platform；Unity；Integration；Editor；Tests）。依赖方向：Editor、Unity、Integration → Runtime → Core Contracts ← Providers ← Platform。— P0 起逐步落实（Architecture.md §4） (#177)
 - [x] **21-02** 约束：Core 不依赖 UnityEngine、LiteDB、AI SDK。— P0 (#169)
-- [ ] **21-03** 约束：Provider 实现 Core 契约。— P1/P2
+- [x] **21-03** 约束：Provider 实现 Core 契约。— P1/P2（存储契约测试 ×4、LayeringTests） (#177)
 - [x] **21-04** 约束：上层功能统一通过 DataCore Runtime 访问。— P3/P4 (#173)
 
 ## 22. 开发体验
 
 - [x] **22-01** §22 城市交通示例可以按示意写法运行（可用模拟连接器）。— P6 (#175)
-- [ ] **22-02** §22 应用场景表中的每个场景至少有一个示例或集成测试覆盖其所需能力。— P8
+- [x] **22-02** §22 应用场景表中的每个场景至少有一个示例或集成测试覆盖其所需能力。— P8 (#177)
 
 ## 23. 现有差距
 
@@ -528,26 +528,26 @@
 - [x] **24-09** 第三方多输入输出算法在 Dataflow 中组合。— P4 (#173)
 - [x] **24-10** 计算成果能说明其数据版本、参数、计算方法与来源。— P5 (#174)
 - [x] **24-11** 人与 Agent 共享同一数据契约。— P4 (#173)
-- [ ] **24-12** DataProject 跨平台保存、恢复、交换。— P8
-- [ ] **24-13** 跨平台 API 一致，不支持的能力有明确诊断。— P8
-- [ ] **24-14** 写回、远程计算、敏感数据受显式政策约束。— P8
-- [ ] **24-15** 大型查询、持续流、频繁操作下内存与主线程可控（有基准测试）。— P8
-- [ ] **24-16** 第三方不改 Core 即可接入连接器、存储、计算、绑定组件。— P8
+- [x] **24-12** DataProject 跨平台保存、恢复、交换。— P8 (#177)
+- [x] **24-13** 跨平台 API 一致，不支持的能力有明确诊断。— P8 (#177)
+- [x] **24-14** 写回、远程计算、敏感数据受显式政策约束。— P8 (#177)
+- [x] **24-15** 大型查询、持续流、频繁操作下内存与主线程可控（有基准测试）。— P8（ResourceBenchmarks） (#177)
+- [x] **24-16** 第三方不改 Core 即可接入连接器、存储、计算、绑定组件。— P8（OpenEcosystemTests） (#177)
 
 ## 25. 职责边界
 
 以下不作为 DataCore 的职责或依赖。PR 若把它们引入 Core 或设为强制依赖应被拒绝；可选的示例与适配器除外。每阶段出口时核对。
 
-- [ ] **25-01** 不拥有：所有底层数据库的实现
-- [ ] **25-02** 不拥有：所有计算算法的实现
-- [ ] **25-03** 不拥有：整个应用的状态管理
-- [ ] **25-04** 不拥有：具体输入设备的控制
-- [ ] **25-05** 不拥有：图表、地图和 3D 渲染引擎
-- [ ] **25-06** 不拥有：具体领域的物理仿真
-- [ ] **25-07** 不拥有：LLM 和 Agent Framework
-- [ ] **25-08** 不拥有：强制绑定的云服务
-- [ ] **25-09** 不拥有：完整企业 IAM 系统
-- [ ] **25-10** 不拥有：所有行业本体和业务知识
+- [x] **25-01** 不拥有：所有底层数据库的实现（Architecture.md §7） (#177)
+- [x] **25-02** 不拥有：所有计算算法的实现（Architecture.md §7） (#177)
+- [x] **25-03** 不拥有：整个应用的状态管理（Architecture.md §7） (#177)
+- [x] **25-04** 不拥有：具体输入设备的控制（Architecture.md §7） (#177)
+- [x] **25-05** 不拥有：图表、地图和 3D 渲染引擎（Architecture.md §7） (#177)
+- [x] **25-06** 不拥有：具体领域的物理仿真（Architecture.md §7） (#177)
+- [x] **25-07** 不拥有：LLM 和 Agent Framework（Architecture.md §7） (#177)
+- [x] **25-08** 不拥有：强制绑定的云服务（Architecture.md §7） (#177)
+- [x] **25-09** 不拥有：完整企业 IAM 系统（Architecture.md §7） (#177)
+- [x] **25-10** 不拥有：所有行业本体和业务知识（Architecture.md §7） (#177)
 
 ---
 

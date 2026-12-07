@@ -9,7 +9,7 @@ namespace AroAro.DataCore.Provenance
     /// <summary>Package version, recorded in lineage and project manifests.</summary>
     public static class DataCoreInfo
     {
-        public const string Version = "0.14.0";
+        public const string Version = "0.15.0";
     }
 
     /// <summary>A dataset (or view) and the version that was read.</summary>

@@ -382,6 +382,8 @@ namespace AroAro.DataCore.Compute
             foreach (var op in BuiltInOperators.All()) { Register(op); _builtIn.Add(op.Descriptor.Name); }
         }
 
+        public bool IsBuiltIn(string name) { lock (_ops) return _builtIn.Contains(name); }
+
         /// <summary>Operators registered by applications (not built in).</summary>
         public IReadOnlyList<IDataOperator> Custom { get { lock (_ops) return _ops.Values.Where(o => !_builtIn.Contains(o.Descriptor.Name)).ToList(); } }
 

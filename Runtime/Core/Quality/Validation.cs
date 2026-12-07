@@ -134,6 +134,18 @@ namespace AroAro.DataCore.Quality
 
         public IReadOnlyList<IDataValidator> Rules { get { lock (_rules) return _rules.ToList(); } }
 
+        /// <summary>
+        /// Issues about sensitive fields keep their rule, row and field but not the value, and get a generic
+        /// message: the report is an ordinary table, and sensitive data never goes into messages (SPEC §19).
+        /// </summary>
+        private ValidationIssue Withhold(ValidationIssue i)
+        {
+            if (i.Field == null || i.Dataset == null || !_context.Datasets.TryGet(i.Dataset, out var d)) return i;
+            var schema = d is DataTable t ? t.Schema : ((DataGraph)d).NodeSchema;
+            bool sensitive = i.Field.Split(',').Any(f => schema.IndexOf(f) >= 0 && schema[f].HasRole(FieldRoles.Sensitive));
+            return sensitive ? new ValidationIssue(i.Rule, i.Dataset, i.Key, i.Field, null, $"{i.Rule} failed (sensitive value withheld)", i.Severity) : i;
+        }
+
         /// <summary>Validates one dataset (or all) and writes the issues to <paramref name="reportDataset"/> (replaced each run).</summary>
         public ValidationReport Run(string dataset = null, string reportDataset = DefaultReport)
         {
@@ -145,6 +157,7 @@ namespace AroAro.DataCore.Quality
                 foreach (var r in Rules.Where(r => r.Applies(d))) issues.AddRange(r.Validate(_context, d));
             }
             issues.AddRange(Consistency(targets));
+            issues = issues.Select(Withhold).ToList();
             var at = DateTimeOffset.UtcNow;
             if (reportDataset != null) Write(reportDataset, issues, at);
             return new ValidationReport(issues, reportDataset, at);

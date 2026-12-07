@@ -15,6 +15,9 @@ namespace AroAro.DataCore.Model
         public const string Measure = "measure";
         public const string Dimension = "dimension";
         public const string Geometry = "geometry";
+
+        /// <summary>Personal or confidential data: masked unless the caller may read it, never put in error messages (SPEC §19 敏感字段).</summary>
+        public const string Sensitive = "sensitive";
     }
 
     /// <summary>One field of a <see cref="Schema"/>. Immutable; use the <c>With…</c> methods.</summary>
@@ -315,7 +318,12 @@ namespace AroAro.DataCore.Model
         public SchemaBuilder Add(string name, DataType type, bool nullable = true) => Add(new Field(name, type, nullable));
 
         /// <summary>Adds a non-null field and makes it the (single) primary key.</summary>
-        public SchemaBuilder Key(string name, DataType type) { Add(new Field(name, type, nullable: false).WithRole(FieldRoles.PrimaryKey)); return PrimaryKey(name); }
+        /// <summary>Adds a key field; calling it again adds another part (a composite key, in call order).</summary>
+        public SchemaBuilder Key(string name, DataType type)
+        {
+            Add(new Field(name, type, nullable: false).WithRole(FieldRoles.PrimaryKey));
+            return PrimaryKey((_primaryKey ?? Array.Empty<string>()).Concat(new[] { name }).ToArray());
+        }
 
         public SchemaBuilder Replace(Field field)
         {

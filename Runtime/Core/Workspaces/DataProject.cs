@@ -35,6 +35,13 @@ namespace AroAro.DataCore.Workspaces
         public static void Save(DataContext context, string path, string name = null, IFileSystem fileSystem = null)
         {
             var fs = fileSystem ?? DataPlatform.RequireFileSystem(context.Platform);
+            // Controlled export (SPEC §19): saving copies data out, so every dataset — and every sensitive field — must be exportable.
+            foreach (var d in context.Datasets.All)
+            {
+                context.Security.Demand(Security.DataAction.Export, "dataset", d.Name, audit: true);
+                var schemas = d is DataTable tt ? new[] { tt.Schema } : new[] { ((DataGraph)d).NodeSchema, ((DataGraph)d).EdgeSchema };
+                foreach (var f in schemas.SelectMany(x => x.Fields).Where(f => f.HasRole(FieldRoles.Sensitive))) context.Security.Demand(Security.DataAction.ReadSensitive, "dataset", d.Name, f.Name);
+            }
             // Everything is found through index files, so files an earlier save left behind are ignored on open.
             var datasets = WriteContext(fs, path, context, includeShared: true);
             var workspaces = JsonNode.Array();

@@ -87,6 +87,51 @@ namespace AroAro.DataCore.Platform
         bool IsRemote { get; }
     }
 
+    /// <summary>
+    /// A compute provider that runs operators itself (another process, a remote service). Jobs whose
+    /// backend is such a provider are sent to it; isolated ones are where untrusted operators must run (SPEC §19).
+    /// </summary>
+    public interface IOperatorExecutor : IComputeProvider
+    {
+        /// <summary>True when the operator cannot reach this process's memory (out of process or remote).</summary>
+        bool IsIsolated { get; }
+        System.Threading.Tasks.Task<AroAro.DataCore.Compute.OperatorResult> ExecuteAsync(string operatorName, IReadOnlyDictionary<string, AroAro.DataCore.Compute.OperatorValue> inputs,
+            IReadOnlyDictionary<string, object> parameters, CancellationToken ct);
+    }
+
+    /// <summary>Names of platform capabilities a component can require (see <see cref="IPlatformRequirements"/>).</summary>
+    public static class PlatformRequirement
+    {
+        public const string Threads = "threads";
+        public const string FileSystem = "file-system";
+        public const string RawSockets = "raw-sockets";
+        public const string Http = "http";
+        public const string Gpu = "gpu";
+
+        public static bool Met(PlatformCapabilities c, string requirement)
+        {
+            switch (requirement)
+            {
+                case Threads: return c.Threads;
+                case FileSystem: return c.FileSystem;
+                case RawSockets: return c.RawSockets;
+                case Http: return c.Http;
+                case Gpu: return c.GpuCompute;
+                default: return true;
+            }
+        }
+    }
+
+    /// <summary>
+    /// What a connector, transport, storage or compute provider needs from the platform (SPEC §17:
+    /// 不支持的能力有明确诊断). Third-party components implement it to be checked like built-ins.
+    /// </summary>
+    public interface IPlatformRequirements
+    {
+        /// <summary><see cref="PlatformRequirement"/> names.</summary>
+        IReadOnlyList<string> Requires { get; }
+    }
+
     /// <summary>Stores connection secrets (SPEC §17.1 Credentials, §19).</summary>
     public interface ICredentialStore
     {

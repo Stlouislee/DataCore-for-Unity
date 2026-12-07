@@ -1,0 +1,177 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using AroAro.DataCore.Model;
+using AroAro.DataCore.Tooling;
+using AroAro.DataCore.UnityIntegration;
+using AroAro.DataCore.Workspaces;
+using UnityEditor;
+using UnityEngine;
+
+namespace AroAro.DataCore.Editor.Studio
+{
+    /// <summary>Binding Inspector (SPEC §16): every DataCore component in the open scenes, with its mapping editable in place.</summary>
+    internal sealed class BindingsTool : IStudioTool
+    {
+        public string Title => "Bindings";
+        private readonly Dictionary<int, bool> _open = new Dictionary<int, bool>();
+        private readonly Dictionary<int, UnityEditor.Editor> _editors = new Dictionary<int, UnityEditor.Editor>();
+
+        /// <summary>The DataCore components of the loaded scenes (contexts and everything bound to one).</summary>
+        public static IReadOnlyList<MonoBehaviour> Find()
+            => Resources.FindObjectsOfTypeAll<MonoBehaviour>()
+                .Where(b => (b is DataCoreBehaviour || b is DataContextBehaviour) && b.gameObject.scene.IsValid() && (b.hideFlags & HideFlags.HideInHierarchy) == 0)
+                .OrderBy(b => b.gameObject.name).ToList();
+
+        public void Draw(StudioState s)
+        {
+            var all = Find();
+            if (all.Count == 0) { EditorGUILayout.HelpBox("No DataCore components in the open scenes.", MessageType.Info); return; }
+            foreach (var b in all)
+            {
+                int id = b.GetInstanceID();
+                _open.TryGetValue(id, out bool open);
+                EditorGUILayout.BeginHorizontal();
+                _open[id] = EditorGUILayout.Foldout(open, $"{b.gameObject.name} · {b.GetType().Name}", true);
+                if (GUILayout.Button("Select", GUILayout.Width(60))) Selection.activeObject = b;
+                EditorGUILayout.EndHorizontal();
+                if (!_open[id]) continue;
+                _editors.TryGetValue(id, out var ed);
+                UnityEditor.Editor.CreateCachedEditor(b, null, ref ed);
+                _editors[id] = ed;
+                EditorGUI.indentLevel++;
+                ed.OnInspectorGUI();
+                EditorGUI.indentLevel--;
+            }
+        }
+    }
+
+    /// <summary>Runtime Monitor (SPEC §16, §3 可观测性): subscriptions, jobs, updates, resources, query timings, events.</summary>
+    internal sealed class MonitorTool : IStudioTool
+    {
+        public string Title => "Monitor";
+        public void Draw(StudioState s)
+        {
+            var r = s.Context.Diagnostics.Snapshot();
+            EditorGUILayout.LabelField("Datasets", r.Datasets.ToString());
+            EditorGUILayout.LabelField("Change subscribers", r.ChangeSubscribers.ToString());
+            EditorGUILayout.LabelField("Memory (estimate)", $"data ~{r.EstimatedDataBytes / 1024} KB · cached results {r.CachedResultBytes / 1024} KB");
+            EditorGUILayout.LabelField("Queries", $"{r.QueriesExecuted} · p50 {r.Timings.P50Ms:0.##} ms · p95 {r.Timings.P95Ms:0.##} ms · max {r.Timings.MaxMs:0.##} ms");
+            EditorGUILayout.LabelField("Frame", $"{r.PendingFrameWork} pending · last {r.LastFrameMs:0.##} ms");
+            Gui.Header($"Views ({r.Views.Count})");
+            foreach (var v in r.Views) EditorGUILayout.LabelField(v.Name, $"{v.State} · {v.Rows} rows · {v.Subscribers} subs · {v.ComputeCount} computes · {v.LastDuration.TotalMilliseconds:0.#} ms{(v.IsStale ? " · stale" : "")}");
+            Gui.Header($"Jobs ({r.ActiveJobs} active)");
+            foreach (var j in r.Jobs) EditorGUILayout.LabelField(j);
+            Gui.Header("Updates per minute");
+            foreach (var kv in r.UpdatesPerMinute.OrderByDescending(x => x.Value)) EditorGUILayout.LabelField(kv.Key, kv.Value.ToString());
+            Gui.Header("Sources & streams");
+            foreach (var x in r.Sources.Concat(r.Streams)) EditorGUILayout.LabelField(x);
+            Gui.Header("Slowest queries");
+            foreach (var q in r.Timings.Slowest) EditorGUILayout.LabelField(q, EditorStyles.miniLabel);
+            Gui.Header("Events");
+            foreach (var e in r.RecentEvents.AsEnumerable().Reverse().Take(30)) EditorGUILayout.LabelField(e.ToString(), EditorStyles.miniLabel);
+            if (GUILayout.Button("Copy snapshot as JSON")) EditorGUIUtility.systemCopyBuffer = r.ToJson().ToJson(true);
+        }
+    }
+
+    /// <summary>Platform Validator (SPEC §16): what the context uses that a target platform cannot run, and what to do instead.</summary>
+    internal sealed class PlatformTool : IStudioTool
+    {
+        public string Title => "Platform";
+        private int _target;
+        private IReadOnlyList<PlatformIssue> _issues;
+        private static readonly string[] Targets = { "WebGL", "Desktop", "Android", "iOS" };
+
+        public void Draw(StudioState s)
+        {
+            int t = EditorGUILayout.Popup("Target", _target, Targets);
+            if (t != _target || _issues == null || GUILayout.Button("Check again"))
+            {
+                _target = t;
+                var caps = new[] { PlatformValidator.WebGL, PlatformValidator.Desktop, PlatformValidator.Mobile, PlatformValidator.Ios }[_target];
+                _issues = PlatformValidator.Validate(s.Context, caps);
+            }
+            if (!_issues.Any(i => i.Severity == PlatformIssueSeverity.Error)) EditorGUILayout.HelpBox($"Nothing in this context is unavailable on {Targets[_target]}.", MessageType.Info);
+            foreach (var i in _issues.OrderByDescending(x => x.Severity))
+                EditorGUILayout.HelpBox($"{i.Kind} '{i.Name}': {i.Message}{(i.Remedy != null ? "\n→ " + i.Remedy : "")}",
+                    i.Severity == PlatformIssueSeverity.Error ? MessageType.Error : i.Severity == PlatformIssueSeverity.Warning ? MessageType.Warning : MessageType.Info);
+        }
+    }
+
+    /// <summary>Project Manager (SPEC §16): save, open (import) and export DataProjects and definition files.</summary>
+    public sealed class ProjectTool : IStudioTool
+    {
+        public string Title => "Project";
+        void IStudioTool.Draw(StudioState s) => Draw(s);
+        private string _path = "";
+
+        internal void Draw(StudioState s)
+        {
+            EditorGUILayout.BeginHorizontal();
+            _path = EditorGUILayout.TextField("Project folder", _path);
+            if (GUILayout.Button("…", GUILayout.Width(30)))
+            {
+                var p = EditorUtility.SaveFolderPanel("DataProject folder", Application.dataPath, "MyData.dcproject");
+                if (!string.IsNullOrEmpty(p)) _path = p;
+            }
+            EditorGUILayout.EndHorizontal();
+            bool exists = !string.IsNullOrWhiteSpace(_path) && File.Exists(Path.Combine(_path, "manifest.json"));
+            EditorGUILayout.BeginHorizontal();
+            using (new EditorGUI.DisabledScope(s.Context == null || string.IsNullOrWhiteSpace(_path)))
+                if (GUILayout.Button(exists ? "Save (overwrite)" : "Save"))
+                    s.Try(() => Save(s.Context, _path), $"Saved to {_path}. Runtime: DataProject.Open(path).");
+            using (new EditorGUI.DisabledScope(!exists))
+                if (GUILayout.Button("Open (import)"))
+                    s.Try(() =>
+                    {
+                        var ctx = Open(_path);
+                        s.Owned.Add(ctx);
+                        s.Context = ctx;
+                        s.Dataset = null;
+                    }, "Opened in a new editor context.");
+            using (new EditorGUI.DisabledScope(s.Context == null))
+                if (GUILayout.Button("Export copy…"))
+                {
+                    var p = EditorUtility.SaveFolderPanel("Export DataProject", Application.dataPath, "Export.dcproject");
+                    if (!string.IsNullOrEmpty(p)) s.Try(() => Save(s.Context, p), $"Exported to {p}.");
+                }
+            EditorGUILayout.EndHorizontal();
+
+            Gui.Header("Definitions (schemas, queries, dataflows, connections — no data, no secrets)");
+            EditorGUILayout.BeginHorizontal();
+            using (new EditorGUI.DisabledScope(s.Context == null))
+                if (GUILayout.Button("Export definitions…"))
+                {
+                    var p = EditorUtility.SaveFilePanel("Definitions", Application.dataPath, "datacore.definitions", "json");
+                    if (!string.IsNullOrEmpty(p)) s.Try(() => File.WriteAllText(p, DataDefinitions.Capture(s.Context).ToJson(s.Context.Types).ToJson(true)),
+                        "Saved; at runtime: DataDefinitions.Parse(text).Apply(context).");
+                }
+            using (new EditorGUI.DisabledScope(s.Context == null))
+                if (GUILayout.Button("Apply definitions…"))
+                {
+                    var p = EditorUtility.OpenFilePanel("Definitions", Application.dataPath, "json");
+                    if (!string.IsNullOrEmpty(p)) s.Try(() =>
+                    {
+                        var problems = DataDefinitions.Parse(File.ReadAllText(p), s.Context.Types).Apply(s.Context);
+                        s.Info(problems.Count == 0 ? "Applied." : string.Join("\n", problems));
+                    });
+                }
+            EditorGUILayout.EndHorizontal();
+        }
+
+        /// <summary>Saves a context as a DataProject in a folder (the same call the runtime uses).</summary>
+        public static void Save(DataContext context, string folder)
+        {
+            var parent = Path.GetDirectoryName(Path.GetFullPath(folder));
+            DataProject.Save(context, Path.GetFileName(folder), fileSystem: new ManagedFileSystem(parent));
+            if (folder.Replace('\\', '/').StartsWith(Application.dataPath, StringComparison.Ordinal)) AssetDatabase.Refresh();
+        }
+
+        public static DataContext Open(string folder)
+        {
+            var parent = Path.GetDirectoryName(Path.GetFullPath(folder));
+            return DataProject.Open(Path.GetFileName(folder), new ManagedFileSystem(parent), new DataContextOptions { Name = "editor:" + Path.GetFileName(folder) });
+        }
+    }
+}

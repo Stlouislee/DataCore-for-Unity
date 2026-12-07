@@ -254,8 +254,11 @@ public class ConnectorTests : IDisposable
         Assert.DoesNotContain("s3cret", string.Join("|", conn.Properties.Values));
 
         _net.Handler = _ => FakeNetwork.Json("{\"error\":\"forbidden\"}", 403);
-        var ex = Assert.Throws<ConnectorException>(() => _ctx.Sources.Register("denied", new HttpConnector(), new SourceOptions { Mode = SourceMode.Import, Dataset = "x", Connection = conn }));
-        Assert.Equal(403, ex.Status);                                              // not retried
+        calls = 0;
+        _net.Handler = _ => { calls++; return FakeNetwork.Json("{\"error\":\"forbidden\"}", 403); };
+        var ex = Assert.Throws<AroAro.DataCore.Security.AccessDeniedException>(() => _ctx.Sources.Register("denied", new HttpConnector(), new SourceOptions { Mode = SourceMode.Import, Dataset = "x", Connection = conn }));
+        Assert.Contains("403", ex.Message);                                        // reported as a permission error (SPEC §19-14) …
+        Assert.Equal(1, calls);                                                    // … and not retried
     }
 
     // ── Gateway: the same query locally and remotely ─────────────

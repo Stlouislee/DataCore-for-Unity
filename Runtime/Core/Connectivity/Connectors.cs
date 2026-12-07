@@ -39,9 +39,11 @@ namespace AroAro.DataCore.Connectivity
     /// (directory), <c>format</c> (override), <c>encoding</c>, <c>delimiter</c>, <c>header</c>, <c>sheet</c>.
     /// Discover lists files under <c>root</c>; a dataset's path is its file name.
     /// </summary>
-    public sealed class FileConnector : DataConnectorBase
+    public sealed class FileConnector : DataConnectorBase, Platform.IPlatformRequirements
     {
         internal FormatRegistry Formats { get; set; }
+
+        public IReadOnlyList<string> Requires { get; } = new[] { AroAro.DataCore.Platform.PlatformRequirement.FileSystem };
 
         public override ConnectorDescriptor Describe() => new ConnectorDescriptor
         {
@@ -107,8 +109,10 @@ namespace AroAro.DataCore.Connectivity
     /// <c>auth_header</c>, <c>since_param</c> and <c>cursor_field</c> (incremental reads).
     /// Responses are JSON arrays or objects with <c>rows</c>/<c>data</c>/<c>items</c>/<c>results</c>.
     /// </summary>
-    public sealed class HttpConnector : DataConnectorBase
+    public sealed class HttpConnector : DataConnectorBase, Platform.IPlatformRequirements
     {
+        public IReadOnlyList<string> Requires { get; } = new[] { AroAro.DataCore.Platform.PlatformRequirement.Http };
+
         public override ConnectorDescriptor Describe() => new ConnectorDescriptor
         {
             Name = "http", Description = "REST/JSON APIs with paging, authentication, retry and incremental reads",
@@ -204,6 +208,11 @@ namespace AroAro.DataCore.Connectivity
                 try { resp = await Net.SendAsync(req, ct).ConfigureAwait(false); }
                 catch (Exception ex) when (!(ex is OperationCanceledException) && !(ex is DataCoreException)) { error = ex; }
                 if (resp != null && resp.IsSuccess) return JsonNode.Parse(Encoding.UTF8.GetString(resp.Body ?? Array.Empty<byte>()));
+                if (resp != null && (resp.StatusCode == 401 || resp.StatusCode == 403))
+                {
+                    // The server's own authorization decides (SPEC §19: the client is not the trust boundary); report it as such.
+                    throw new Security.AccessDeniedException($"{url}: the server refused access ({resp.StatusCode}): {Encoding.UTF8.GetString(resp.Body ?? Array.Empty<byte>())}");
+                }
                 bool transient = error != null || resp.StatusCode == 429 || resp.StatusCode >= 500 || resp.StatusCode == 408;
                 if (!transient || attempt >= retry.MaxAttempts)
                     throw new ConnectorException(url, resp?.StatusCode, error?.Message ?? Encoding.UTF8.GetString(resp?.Body ?? Array.Empty<byte>()), error);
@@ -306,13 +315,15 @@ namespace AroAro.DataCore.Connectivity
     /// reads, and whole query plans run remotely (a remote execution engine, SPEC §7.2).
     /// Property: <c>url</c>.
     /// </summary>
-    public sealed class GatewayConnector : DataConnectorBase, IPushdownConnector
+    public sealed class GatewayConnector : DataConnectorBase, IPushdownConnector, Platform.IPlatformRequirements
     {
         /// <summary>The gateway evaluates filters with DataCore semantics; only expressions tied to local state (parameters, selections, subqueries) stay local.</summary>
         public bool CanFilter(ScalarExpr e)
             => !(e is ParameterExpr || e is SelectionExpr || e is InSubqueryExpr || e is ExistsExpr || (e is InExpr i && i.ListParameter != null)) && e.Children.All(CanFilter);
 
         private readonly HttpConnector _http = new HttpConnector();
+
+        public IReadOnlyList<string> Requires { get; } = new[] { AroAro.DataCore.Platform.PlatformRequirement.Http };
 
         public override ConnectorDescriptor Describe() => new ConnectorDescriptor
         {
@@ -368,7 +379,24 @@ namespace AroAro.DataCore.Connectivity
         public GatewayServer(DataContext context, int pageSize = 5000) { _context = context; PageSize = pageSize; }
         public int PageSize { get; }
 
-        public (int Status, string Body) Handle(string method, string path, string body)
+        /// <summary>When set, every request must carry a credential it accepts; the request then runs as that principal under the server's policies.</summary>
+        public Security.IIdentityProvider IdentityProvider { get; set; }
+
+        public (int Status, string Body) Handle(string method, string path, string body) => Handle(method, path, body, null);
+
+        public (int Status, string Body) Handle(string method, string path, string body, string authorization)
+        {
+            IDisposable who = null;
+            if (IdentityProvider != null)
+            {
+                var principal = IdentityProvider.Authenticate(authorization);
+                if (principal == null) return (401, Error("unauthorized", "A valid credential is required."));
+                who = _context.Security.As(principal);
+            }
+            using (who) return HandleAs(method, path, body);
+        }
+
+        private (int Status, string Body) HandleAs(string method, string path, string body)
         {
             try
             {
@@ -397,6 +425,27 @@ namespace AroAro.DataCore.Connectivity
                     if (more) reply.Set("next_page_token", (offset + take).ToString(CultureInfo.InvariantCulture));
                     return (200, reply.ToJson());
                 }
+                if (method == "POST" && parts.Length == 3 && parts[0] == "operators" && parts[2] == "run")
+                {
+                    // Isolated execution: the operator runs here, on data sent with the request (SPEC §19 隔离执行).
+                    var a = JsonNode.Parse(string.IsNullOrWhiteSpace(body) ? "{}" : body);
+                    var op = _context.Operators[parts[1]];
+                    var inputs = new Dictionary<string, Compute.OperatorInput>(StringComparer.Ordinal);
+                    foreach (var m in a["inputs"]?.Members ?? Array.Empty<KeyValuePair<string, JsonNode>>())
+                    {
+                        var schema = Schema.FromJson(m.Value.Required("schema"), _context.Types);
+                        var rows = m.Value.Required("rows").Items.Select(row => schema.Fields.Select((f, i) => DataValues.FromJson(row.Items[i], f.Type, _context.Types)).ToArray()).ToList();
+                        inputs[m.Key] = Compute.OperatorInput.FromValue(Compute.OperatorValue.Of(new Compute.RowSet(schema, rows)));
+                    }
+                    var parameters = (a["parameters"]?.Members ?? Array.Empty<KeyValuePair<string, JsonNode>>()).ToDictionary(m => m.Key,
+                        m => op.Descriptor.Parameters.FirstOrDefault(p => p.Name == m.Key) is Compute.OperatorParameter decl && !m.Value.IsNull ? DataValues.FromJson(m.Value, decl.Type, _context.Types) : Infer.Untyped(m.Value));
+                    var result = _context.Jobs.RunAndWait(op.Descriptor.Name, inputs, parameters);
+                    var outs = JsonNode.Object();
+                    foreach (var o in result.Outputs.Where(o => o.Value.Kind == Compute.PortKind.Table)) outs.Set(o.Key, Result(o.Value.Table.Schema, o.Value.Table.Rows));
+                    var metrics = JsonNode.Object();
+                    foreach (var kv in result.Metrics ?? new Dictionary<string, object>()) metrics.Set(kv.Key, Provenance.LineageStore.ValueJson(kv.Value));
+                    return (200, JsonNode.Object().Set("outputs", outs).Set("metrics", metrics).ToJson());
+                }
                 if (method == "POST" && parts.Length == 1 && parts[0] == "query")
                 {
                     if (string.IsNullOrWhiteSpace(body)) throw new FormatException("A 'plan' is required.");
@@ -405,6 +454,7 @@ namespace AroAro.DataCore.Connectivity
                 }
                 return (404, Error("not_found", $"No route {method} /{string.Join("/", parts)}."));
             }
+            catch (Security.AccessDeniedException ex) { return (403, Error("access_denied", ex.Message)); }
             catch (ResourceNotFoundException ex) { return (404, Error("not_found", ex.Message)); }
             catch (QueryValidationException ex) { return (400, Error("invalid_query", ex.Message)); }
             catch (FormatException ex) { return (400, Error("invalid_request", ex.Message)); }
@@ -450,7 +500,7 @@ namespace AroAro.DataCore.Connectivity
     /// dialect. Filters that keep DataCore's semantics and limits run in the database; writes
     /// (only when allowed) run in one database transaction per request.
     /// </summary>
-    public sealed class SqlConnector : DataConnectorBase, IPushdownConnector
+    public sealed class SqlConnector : DataConnectorBase, IPushdownConnector, Platform.IPlatformRequirements
     {
         private readonly Func<DbConnection> _factory;
         private readonly SqlDialect _dialect;
@@ -460,6 +510,9 @@ namespace AroAro.DataCore.Connectivity
             _factory = connectionFactory ?? throw new ArgumentNullException(nameof(connectionFactory));
             _dialect = dialect ?? SqlDialect.Sqlite;
         }
+
+        /// <summary>Database drivers open sockets: not in WebGL (reach the database through a gateway there).</summary>
+        public IReadOnlyList<string> Requires { get; } = new[] { AroAro.DataCore.Platform.PlatformRequirement.RawSockets };
 
         public override ConnectorDescriptor Describe() => new ConnectorDescriptor
         {
@@ -667,5 +720,51 @@ namespace AroAro.DataCore.Connectivity
     public interface IPushdownConnector
     {
         bool CanFilter(ScalarExpr predicate);
+    }
+
+    /// <summary>
+    /// Runs operators on a DataCore gateway (SPEC §19: isolated execution — the operator never runs in
+    /// this process). Register it as a compute provider; jobs on its backend, and untrusted operators
+    /// when isolation is required, go there. The caller's credential travels with each call.
+    /// </summary>
+    public sealed class GatewayOperatorExecutor : Platform.IOperatorExecutor
+    {
+        private readonly HttpConnector _http = new HttpConnector();
+        private readonly ConnectionOptions _options;
+
+        public GatewayOperatorExecutor(string name, ConnectionOptions options, INetworkTransport network, ICredentialStore credentials = null)
+        {
+            Name = name ?? "remote:gateway";
+            _options = options ?? throw new ArgumentNullException(nameof(options));
+            _http.Attach(new DataPlatform(network: network, credentials: credentials));
+            _http.ConnectAsync(options, CancellationToken.None).GetAwaiter().GetResult();
+        }
+
+        public string Name { get; }
+        public bool IsRemote => true;
+        public bool IsIsolated => true;
+
+        public async Task<Compute.OperatorResult> ExecuteAsync(string operatorName, IReadOnlyDictionary<string, Compute.OperatorValue> inputs, IReadOnlyDictionary<string, object> parameters, CancellationToken ct)
+        {
+            var ins = JsonNode.Object();
+            foreach (var kv in inputs)
+            {
+                if (kv.Value.Kind != Compute.PortKind.Table) throw new CapabilityNotSupportedException("isolated-input:" + kv.Value.Kind, "only table inputs can be sent to an isolated executor.");
+                var t = kv.Value.Table;
+                ins.Set(kv.Key, JsonNode.Object().Set("schema", t.Schema.ToJson()).Set("rows", JsonNode.Array(t.Rows.Select(r => JsonNode.Array(t.Schema.Fields.Select((f, i) => DataValues.ToJson(r[i], f.Type)))))));
+            }
+            var ps = JsonNode.Object();
+            foreach (var kv in parameters ?? new Dictionary<string, object>()) ps.Set(kv.Key, Provenance.LineageStore.ValueJson(kv.Value));
+            var url = (_options["url"] ?? throw new ArgumentException("The executor needs a 'url'.")).TrimEnd('/') + "/operators/" + Uri.EscapeDataString(operatorName) + "/run";
+            var reply = await _http.GetJson(url, ct, "POST", JsonNode.Object().Set("inputs", ins).Set("parameters", ps)).ConfigureAwait(false);
+            var outputs = new Dictionary<string, Compute.OperatorValue>(StringComparer.Ordinal);
+            foreach (var o in reply.Required("outputs").Members)
+            {
+                var schema = Schema.FromJson(o.Value.Required("schema"));
+                outputs[o.Key] = Compute.OperatorValue.Of(new Compute.RowSet(schema, o.Value.Required("rows").Items.Select(row => schema.Fields.Select((f, i) => DataValues.FromJson(row.Items[i], f.Type)).ToArray()).ToList()));
+            }
+            var metrics = (reply["metrics"]?.Members ?? Array.Empty<KeyValuePair<string, JsonNode>>()).ToDictionary(m => m.Key, m => Infer.Untyped(m.Value));
+            return new Compute.OperatorResult(outputs, metrics);
+        }
     }
 }

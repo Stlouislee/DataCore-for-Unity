@@ -130,8 +130,12 @@ namespace AroAro.DataCore.Reactive
         private long _invalidationsAtRequest; // value when the newest request started
         private long _sequence;               // orders snapshots for subscribers
 
+        /// <summary>Who defined the view: its computations run with this principal's rights.</summary>
+        public AroAro.DataCore.Security.DataPrincipal Principal { get; set; }
+
         public Computation(ViewCollection owner, string key, PlanNode plan, RefreshPolicy policy, string displayName)
         {
+            Principal = owner.Context.Security.Current;
             _owner = owner;
             Key = key;
             DisplayName = displayName;
@@ -393,7 +397,8 @@ namespace AroAro.DataCore.Reactive
             {
                 ct.ThrowIfCancellationRequested();
                 ViewGuard.Enter(DisplayName);
-                try { result = _owner.Context.Queries.Execute(Plan, null, WithCancellation(ct)); }
+                // A view computes as the principal that defined it, whoever's change triggered it (SPEC §19).
+                try { using (_owner.Context.Security.As(Principal)) result = _owner.Context.Queries.Execute(Plan, null, WithCancellation(ct)); }
                 finally { ViewGuard.Exit(DisplayName); }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { Complete(id, null, null, cancelled: true, sw.Elapsed); return; }

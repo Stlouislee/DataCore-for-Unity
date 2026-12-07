@@ -138,6 +138,23 @@ namespace AroAro.DataCore.Plan
             return result;
         }
 
+        /// <summary>
+        /// Runs a plan for a debugger (SPEC §16 Query Debugger): the plan, per-operator rows and timings,
+        /// or — when it fails — the error with its code and the plan path where it happened. Never throws
+        /// for query errors.
+        /// </summary>
+        public QueryDiagnosis Diagnose(PlanNode plan, ParameterValues parameters = null, QueryOptions options = null)
+        {
+            string explain = null;
+            try { explain = Explain(plan, parameters, options); } catch (DataCoreException) { }
+            try
+            {
+                var r = Execute(plan, parameters, options);
+                return new QueryDiagnosis(explain, r, null);
+            }
+            catch (DataCoreException ex) { return new QueryDiagnosis(explain, null, ex); }
+        }
+
         /// <summary>Parses SQL (see <see cref="SqlParser"/>) into a plan using this context's functions.</summary>
         public PlanNode ParseSql(string sql) => SqlParser.Parse(sql, Functions);
 
@@ -155,6 +172,8 @@ namespace AroAro.DataCore.Plan
         /// </summary>
         public QueryStream Stream(PlanNode plan, ParameterValues parameters = null, QueryOptions options = null, int batchSize = 1024)
         {
+            // Streaming exists so results need not fit in memory: no result-row cap unless the caller sets one.
+            options ??= new QueryOptions { MaxResultRows = long.MaxValue };
             var env = new QueryEnvironment(_context, parameters, options, Functions, this);
             var physical = Compile(plan, env, "");
             return new QueryStream(ResultSchema(physical.Fields), physical, env, batchSize);
@@ -344,6 +363,23 @@ namespace AroAro.DataCore.Plan
             }
         }
 
+        /// <summary>Demands Read on every dataset a view result read (through nested views too); returns sensitive field names the caller may not see.</summary>
+        private HashSet<string> ViewReadRights(QueryResult result, int depth)
+        {
+            var hidden = new HashSet<string>(StringComparer.Ordinal);
+            if (result == null || depth > 16) return hidden;
+            foreach (var name in result.DatasetVersions.Keys)
+            {
+                if (_context.Datasets.TryGet(name, out var ds))
+                {
+                    _context.Security.Demand(Security.DataAction.Read, "dataset", ds.Name);
+                    hidden.UnionWith(_context.Security.MaskedFields(ds.Name, ds is DataTable t ? t.Schema : ((DataGraph)ds).NodeSchema));
+                }
+                else if (_context.Views.TryGet(name, out var v)) hidden.UnionWith(ViewReadRights(v.Computation.Result, depth + 1));
+            }
+            return hidden;
+        }
+
         // ── Scans, with index lookup and pushdown ──────────────────
 
         private PhysicalNode Scan(ScanNode s, QueryEnvironment env, string path, ScalarExpr predicate, long? limit = null)
@@ -351,7 +387,18 @@ namespace AroAro.DataCore.Plan
             var exprs = new ExprCompiler(env);
             if (_context.Datasets.TryGet(s.Dataset, out var dataset))
             {
-                var (fields, records, detail) = DatasetRecords(dataset, s, env, predicate, out var residual);
+                _context.Security.Demand(Security.DataAction.Read, "dataset", dataset.Name);
+                var schemaNow = dataset is DataTable st ? st.Schema : ((DataGraph)dataset).NodeSchema;
+                var masked = _context.Security.MaskedFields(dataset.Name, dataset is DataGraph dg && s.Collection == DataGraph.EdgesCollection ? dg.EdgeSchema : schemaNow);
+                // Masked (sensitive) fields: no pushdown — filters run on masked values, so they cannot probe the hidden data.
+                var (fields, records, detail) = DatasetRecords(dataset, s, env, masked.Count > 0 ? null : predicate, out var residual);
+                if (masked.Count > 0)
+                {
+                    residual = predicate;
+                    var inner = records;
+                    records = () => inner().Select(r => Security.Masking.Mask(r, masked));
+                    detail += $" (masked: {string.Join(", ", masked)})";
+                }
                 PhysicalNode node = new DatasetScan(fields, records, detail);
                 if (residual != null) node = new FilterOp(node, exprs.CompilePredicate(residual, new Scope(fields), path), Describe(residual));
                 if (limit.HasValue) node = new LimitOp(node, limit, 0);
@@ -380,7 +427,15 @@ namespace AroAro.DataCore.Plan
                     env.DatasetsRead.Add(source.Name);
                     env.Stamps["view:" + source.Name] = stamp;
                     var vfields = snapshot.Schema.Fields.Select(f => new QueryField(f.Name, f.Type, q, f, source.Name)).ToList();
-                    PhysicalNode vnode = new ValuesScan(vfields, snapshot.Rows);
+                    // A view computes with its definer's rights; whoever reads it needs the rights to what it read (SPEC §19).
+                    var hidden = ViewReadRights(snapshot, 0);
+                    var vrows = snapshot.Rows;
+                    if (hidden.Count > 0)
+                    {
+                        var cols = snapshot.Schema.Fields.Select((f, i) => (f.Name, i)).Where(x => hidden.Contains(x.Name) || hidden.Any(h => x.Name.EndsWith("." + h, StringComparison.Ordinal))).Select(x => x.i).ToArray();
+                        if (cols.Length > 0) vrows = snapshot.Rows.Select(r => { var c = (object[])r.Clone(); foreach (var i in cols) c[i] = null; return c; }).ToList();
+                    }
+                    PhysicalNode vnode = new ValuesScan(vfields, vrows);
                     if (predicate != null) vnode = new FilterOp(vnode, exprs.CompilePredicate(predicate, new Scope(vfields), path), Describe(predicate));
                     if (limit.HasValue) vnode = new LimitOp(vnode, limit, 0);
                     return vnode;
@@ -696,6 +751,9 @@ namespace AroAro.DataCore.Plan
         {
             if (!_context.Operators.TryGet(n.Name, out var op)) throw new QueryValidationException($"Unknown operator '{n.Name}'.", path);
             var d = op.Descriptor;
+            _context.Security.Demand(Security.DataAction.Execute, "operator", d.Name);
+            if (_context.Security.RequireIsolationForUntrusted && !_context.Security.IsTrusted(d.Name, _context.Operators.IsBuiltIn(d.Name)))
+                throw new CapabilityNotSupportedException("isolated-execution", $"operator '{d.Name}' is not trusted and cannot run inside a query; run it as a job on an isolated executor.");
             var parameters = Compute.OperatorRegistry.BindParameters(d, n.ParametersJson.Members.ToDictionary(m => m.Key, m => (object)ParamValue(m.Value)));
             string port = n.Output ?? d.Outputs.FirstOrDefault(o => o.Kind == Compute.PortKind.Table)?.Name
                 ?? throw new QueryValidationException($"Operator '{n.Name}' has no table output.", path);
@@ -926,6 +984,9 @@ namespace AroAro.DataCore.Plan
         public IEnumerable<Dictionary<string, object>> ToDictionaries()
             => _rows.Select(r => Schema.Fields.Select((f, i) => (f.Name, r[i])).ToDictionary(x => x.Name, x => x.Item2, StringComparer.Ordinal));
 
+        /// <summary>Operators of the executed plan with rows and timings.</summary>
+        public QueryProfile Profile() => _plan.Profile();
+
         /// <summary>The executed plan with actual row counts per operator.</summary>
         public string Explain()
         {
@@ -967,6 +1028,16 @@ namespace AroAro.DataCore.Plan
 
         internal QueryResult ToResult(List<object[]> rows, TimeSpan elapsed) => new QueryResult(Schema, rows, _plan, _env, elapsed);
 
+        /// <summary>
+        /// The result as typed column chunks (SPEC §18 列式批量访问): numbers as <c>double[]</c>/<c>long[]</c>,
+        /// booleans as <c>bool[]</c>, with a null mask — ready to copy into native buffers or GPU without
+        /// boxing per value on the consumer side.
+        /// </summary>
+        public IEnumerable<ColumnBatch> ColumnBatches()
+        {
+            foreach (var rows in Batches()) yield return ColumnBatch.From(Schema, rows);
+        }
+
         public IEnumerable<IReadOnlyList<object[]>> Batches()
         {
             var batch = new List<object[]>(_batchSize);
@@ -979,6 +1050,93 @@ namespace AroAro.DataCore.Plan
                 if (batch.Count == _batchSize) { yield return batch; batch = new List<object[]>(_batchSize); }
             }
             if (batch.Count > 0) yield return batch;
+        }
+    }
+
+    /// <summary>A query's outcome for debugging: plan text, result and profile, or the error.</summary>
+    public sealed class QueryDiagnosis
+    {
+        internal QueryDiagnosis(string plan, QueryResult result, DataCoreException error) { Plan = plan; Result = result; Error = error; }
+        public bool Succeeded => Error == null;
+        public string Plan { get; }
+        public QueryResult Result { get; }
+        public QueryProfile Profile => Result?.Profile();
+        public DataCoreException Error { get; }
+        public string ErrorCode => Error?.Code;
+        /// <summary>Where in the plan the error was found (validation errors), e.g. <c>project/filter</c>.</summary>
+        public string ErrorPath => (Error as QueryValidationException)?.Path;
+        /// <summary>The slowest operators (self time), slowest first.</summary>
+        public IReadOnlyList<QueryProfile> Hotspots(int n = 3) => Profile == null ? new List<QueryProfile>() : Profile.All().OrderByDescending(p => p.SelfTime).Take(n).ToList();
+    }
+
+    /// <summary>A chunk of a result in columns (see <see cref="QueryStream.ColumnBatches"/>).</summary>
+    public sealed class ColumnBatch
+    {
+        private readonly Array[] _columns;
+        private readonly bool[][] _nulls;
+        private readonly IReadOnlyList<object[]> _rows;
+        private ColumnBatch(Schema schema, int count, Array[] columns, bool[][] nulls, IReadOnlyList<object[]> rows) { Schema = schema; Count = count; _columns = columns; _nulls = nulls; _rows = rows; }
+
+        public Schema Schema { get; }
+        public int Count { get; }
+
+        /// <summary>Float64/Float32/Decimal columns as doubles.</summary>
+        public double[] Doubles(string field) => _columns[Index(field)] as double[] ?? throw new InvalidOperationException($"'{field}' is not a floating-point column.");
+        /// <summary>Integer columns as longs.</summary>
+        public long[] Longs(string field) => _columns[Index(field)] as long[] ?? throw new InvalidOperationException($"'{field}' is not an integer column.");
+        public bool[] Bools(string field) => _columns[Index(field)] as bool[] ?? throw new InvalidOperationException($"'{field}' is not a bool column.");
+        /// <summary>Decimal columns exactly (no rounding through double).</summary>
+        public decimal[] Decimals(string field)
+        {
+            int c = Index(field);
+            if (Schema.Fields[c].Type.Kind != DataTypeKind.Decimal) throw new InvalidOperationException($"'{field}' is not a decimal column.");
+            return _rows.Select(r => r[c] is decimal d ? d : 0m).ToArray();
+        }
+
+        /// <summary>Any column, values exactly as the result holds them (type and precision kept).</summary>
+        public object[] Values(string field) { int c = Index(field); return _rows.Select(r => r[c]).ToArray(); }
+        public bool IsNull(string field, int row) => _nulls[Index(field)][row];
+
+        private int Index(string field) { int i = Schema.IndexOf(field); return i >= 0 ? i : throw new KeyNotFoundException($"No field '{field}'."); }
+
+        internal static ColumnBatch From(Schema schema, IReadOnlyList<object[]> rows)
+        {
+            int n = rows.Count, w = schema.Fields.Count;
+            var cols = new Array[w];
+            var nulls = new bool[w][];
+            for (int c = 0; c < w; c++)
+            {
+                var k = schema.Fields[c].Type.Kind;
+                var mask = nulls[c] = new bool[n];
+                switch (k)
+                {
+                    case DataTypeKind.Float64: case DataTypeKind.Float32: case DataTypeKind.Decimal:
+                    {
+                        var a = new double[n];
+                        for (int i = 0; i < n; i++) { var v = rows[i][c]; if (v == null) { mask[i] = true; a[i] = double.NaN; } else a[i] = TypeRules.ToDouble(v); }
+                        cols[c] = a; break;
+                    }
+                    case DataTypeKind.Int32: case DataTypeKind.Int64: case DataTypeKind.UInt32:
+                    {
+                        var a = new long[n];
+                        for (int i = 0; i < n; i++) { var v = rows[i][c]; if (v == null) mask[i] = true; else a[i] = Convert.ToInt64(v, System.Globalization.CultureInfo.InvariantCulture); }
+                        cols[c] = a; break;
+                    }
+                    case DataTypeKind.Bool:
+                    {
+                        var a = new bool[n];
+                        for (int i = 0; i < n; i++) { var v = rows[i][c]; if (v == null) mask[i] = true; else a[i] = (bool)v; }
+                        cols[c] = a; break;
+                    }
+                    default:
+                    {
+                        var a = new object[n];
+                        for (int i = 0; i < n; i++) { a[i] = rows[i][c]; mask[i] = a[i] == null; }
+                        cols[c] = a; break;
+                    }
+                }
+            }
+            return new ColumnBatch(schema, n, cols, nulls, rows);
         }
     }
 }

@@ -65,7 +65,7 @@ namespace AroAro.DataCore.Connectivity
         internal FormatRegistry(DataContext context)
         {
             _context = context;
-            foreach (var f in new IDataFormatProvider[] { new CsvFormat("csv", ','), new CsvFormat("tsv", '\t'), new JsonFormat(), new JsonLinesFormat(), new GeoJsonFormat(), new GraphMLFormat(), new XlsxFormat() })
+            foreach (var f in new IDataFormatProvider[] { new CsvFormat("csv", ','), new CsvFormat("tsv", '\t'), new JsonFormat(), new JsonLinesFormat(), new GeoJsonFormat(), new GraphMLFormat(), new XlsxFormat(), new ParquetFormat() })
                 Register(f);
         }
 

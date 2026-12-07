@@ -62,6 +62,11 @@ namespace AroAro.DataCore.Model
         }
 
         /// <summary>Creates and opens a context, loading the catalog from its storage.</summary>
+        private static readonly List<DataContext> _live = new List<DataContext>();
+
+        /// <summary>Contexts created and not yet disposed — what monitors and editor tools can attach to (SPEC §3 可观测性, §16 Runtime Monitor).</summary>
+        public static IReadOnlyList<DataContext> Live { get { lock (_live) return _live.ToList(); } }
+
         public static DataContext Create(DataContextOptions options = null)
         {
             var ctx = new DataContext(options ?? new DataContextOptions());
@@ -70,6 +75,7 @@ namespace AroAro.DataCore.Model
                 ctx.Open();
                 _ = ctx.Operators; // built-in operators and samples are discoverable from the start
                 _ = ctx.Samples;
+                lock (_live) _live.Add(ctx);
                 return ctx;
             }
             catch
@@ -229,6 +235,22 @@ namespace AroAro.DataCore.Model
             get { ThrowIfDisposed(); if (_validation == null) lock (_lazy) _validation ??= new AroAro.DataCore.Quality.ValidationService(this); return _validation; }
         }
 
+        private AroAro.DataCore.Sync.DataSync _sync;
+
+        /// <summary>Cross-device synchronization through <see cref="AroAro.DataCore.Sync.ISyncProvider"/>s (SPEC §12.3).</summary>
+        public AroAro.DataCore.Sync.DataSync Sync
+        {
+            get { ThrowIfDisposed(); if (_sync == null) lock (_lazy) _sync ??= new AroAro.DataCore.Sync.DataSync(this); return _sync; }
+        }
+
+        private AroAro.DataCore.Security.DataSecurity _security;
+
+        /// <summary>Principals, policies, sensitive-field masking and the audit log (SPEC §19).</summary>
+        public AroAro.DataCore.Security.DataSecurity Security
+        {
+            get { if (_security == null) lock (_lazy) _security ??= new AroAro.DataCore.Security.DataSecurity(this); return _security; }
+        }
+
         private SampleDatasetCatalog _samples;
 
         /// <summary>Sample datasets, built-in and registered (SPEC §20 extension through the same registry).</summary>
@@ -245,6 +267,9 @@ namespace AroAro.DataCore.Model
 
         /// <summary>Counters, view states and structured events (SPEC §3 Observability).</summary>
         public AroAro.DataCore.Reactive.DataDiagnostics Diagnostics { get; private set; }
+
+        /// <summary>What stores this context's data (SPEC §12.1): name, capabilities, platforms.</summary>
+        public StorageProviderInfo StorageInfo => _storage.Info;
 
         /// <summary>Continuously updated query results and their dataflow (SPEC §8).</summary>
         public AroAro.DataCore.Reactive.ViewCollection Views
@@ -316,6 +341,7 @@ namespace AroAro.DataCore.Model
         internal void Write(Dataset dataset, ChangeOperation operation, WriteOptions options, Action<WriteScope> stage)
         {
             dataset.ThrowIfDropped();
+            Security.Demand(AroAro.DataCore.Security.DataAction.Write, "dataset", dataset.Name, audit: true);
             var tx = CurrentTransaction;
             if (tx != null)
             {
@@ -495,6 +521,7 @@ namespace AroAro.DataCore.Model
                         s.EventTime ?? now, now, s.Source, newSchema, tx.Id));
                 }
                 Changes.Enqueue(changeSets);
+                Diagnostics.Committed(changeSets);
             }
             foreach (var d in schemaChanged) Catalog.OnDatasetChanged(d);
         }
@@ -624,6 +651,8 @@ namespace AroAro.DataCore.Model
         public void Dispose()
         {
             if (_disposed) return;
+            lock (_live) _live.Remove(this);
+            _sync?.Dispose();
             _sources?.Dispose();
             _streams?.Dispose();
             _sessions?.EndAll();
@@ -711,6 +740,7 @@ namespace AroAro.DataCore.Model
             if (_context.CurrentTransaction != null)
                 throw new InvalidOperationException("Datasets cannot be created inside a transaction; create them first.");
             if (_context.TryGetDataset(name, out _)) throw new InvalidOperationException($"A dataset named '{name}' already exists.");
+            _context.Security.Demand(AroAro.DataCore.Security.DataAction.Create, "dataset", name, audit: true);
         }
 
         public Dataset this[string name] => TryGet(name, out var d) ? d : throw new ResourceNotFoundException("dataset", name);
@@ -737,6 +767,7 @@ namespace AroAro.DataCore.Model
         public bool Drop(string name)
         {
             _context.ThrowIfDisposed();
+            if (_context.TryGetDataset(name, out _)) _context.Security.Demand(AroAro.DataCore.Security.DataAction.Drop, "dataset", name, audit: true);
             if (_context.CurrentTransaction != null)
                 throw new InvalidOperationException("Datasets cannot be dropped inside a transaction.");
             return _context.Drop(name);

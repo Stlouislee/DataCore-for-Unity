@@ -27,6 +27,7 @@ namespace AroAro.DataCore.Editor
                 {
                     var go = new GameObject("DataCore");
                     go.AddComponent<DataCoreEditorComponent>();
+                    Undo.RegisterCreatedObjectUndo(go, "Create DataCore");                         // the user asked for it: undoable
                 }
                 return;
             }
