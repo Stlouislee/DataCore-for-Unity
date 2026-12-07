@@ -381,7 +381,7 @@
 - [x] **14.3-10** `DataOperatorComponent` — P4 (#173)
 - [x] **14.3-11** UI Toolkit 适配（基于 Unity 6 原生数据绑定与数据源版本机制，不自建绑定引擎）。— P4 (#173)
 - [x] **14.3-12** uGUI、UnityEvent 适配。— P4 (#173)
-- [x] **14.3-13** 批量输出：NativeArray、ComputeBuffer、GPU Instancing、ECS，不要求一行对应一个 GameObject。— P4（ECS 通过 NativeArray 对接，不依赖 Entities 包） (#173)
+- [x] **14.3-13** 批量输出：NativeArray、ComputeBuffer、GPU Instancing、ECS，不要求一行对应一个 GameObject。— P4（ECS 通过 NativeArray 对接，不依赖 Entities 包） (#173)；可选的 Entities 程序集同步视图与选择 (#182)
 
 ## 15. AI 原生
 
@@ -608,17 +608,17 @@ OPC UA 协议栈过大（安全策略、证书、二进制编码），不自写�
 
 ### E. ECS（14.3-13）
 
-- [ ] **9E-01** 可选程序集 `AroAro.DataCore.Entities`：`defineConstraints` + `versionDefines` 依赖
+- [x] **9E-01** 可选程序集 `AroAro.DataCore.Entities`：`defineConstraints` + `versionDefines` 依赖 (#182)
   `com.unity.entities`，未安装时不编译，主包不加依赖。
-- [ ] **9E-02** DataView → 实体：字段映射到 `IComponentData` 字段；稳定 ID 对应 Entity；
+- [x] **9E-02** DataView → 实体：字段映射到 `IComponentData` 字段；稳定 ID 对应 Entity； (#182)
   变更只更新受影响的实体（依据 ChangeSet 差异），批量写入经 `EntityCommandBuffer` 或从列块直接拷贝（依赖 A 组）。
-- [ ] **9E-03** 反向：带选择标记组件的实体 ↔ `DataSelection`。
-- [ ] **9E-04** 测试：`unity-test.sh` 增加带 Entities 包的宿主工程变体；10 万行初次同步与 1% 增量更新的耗时，
+- [x] **9E-03** 反向：带选择标记组件的实体 ↔ `DataSelection`。 (#182)
+- [x] **9E-04** 测试：`unity-test.sh` 增加带 Entities 包的宿主工程变体；10 万行初次同步与 1% 增量更新的耗时， (#182)
   以及未安装 Entities 包时主包仍能编译。
 
 ### F. 清单整理
 
-- [x] **9F-01** 清理已过时的"部分"标注：逐条核对，已补全的删去，仍不完整的改回 `- [ ]` 并归入 P9。 (this PR)
+- [x] **9F-01** 清理已过时的"部分"标注：逐条核对，已补全的删去，仍不完整的改回 `- [ ]` 并归入 P9。 (#185)
 
 
 ## 24. 最终验收（§24）
