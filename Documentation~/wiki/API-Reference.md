@@ -1,278 +1,132 @@
-# API Reference
-
-This document provides a comprehensive overview of the public API for AroAro DataCore. This is the primary reference for developers looking to integrate with or extend the DataCore system.
-
-## Table of Contents
-
-- [AroAro.DataCore](#aroarodatacore)
-  - [DataCoreStore](#datacorestore)
-  - [IDataSet](#idataset)
-  - [ITabularDataset](#itabulardataset)
-  - [IGraphDataset](#igraphdataset)
-  - [QueryOp (Enum)](#queryop-enum)
-  - [ITabularQuery](#itabulardatery)
-  - [IGraphQuery](#igraphquery)
-- [AroAro.DataCore (Unity Integration)](#unity-integration)
-  - [DataCoreEditorComponent](#datacoreeditorcomponent)
-- [AroAro.DataCore.Events](#aroarodatacoreevents)
-  - [DataCoreEventManager](#datacoreeventmanager)
-- [AroAro.DataCore.Session](#aroarodatacoresession)
-  - [SessionManager](#sessionmanager)
-  - [ISession](#isession)
-
----
-
-## AroAro.DataCore
-
-### DataCoreStore
-The main entry point for the DataCore system. It manages the lifecycle of datasets, persistence via LiteDB, and transaction handling.
-
-#### Constructors
-- `DataCoreStore()`: Initializes the store using the default database path.
-- `DataCoreStore(string dbPath)`: Initializes the store at the specified database file path.
-
-#### Properties
-- `Names`: A collection of all dataset names in the store.
-- `TabularNames`: Names of all tabular datasets.
-- `GraphNames`: Names of all graph datasets.
-- `SessionManager`: Accesses the `SessionManager` instance for this store.
-- `DatabasePath`: The absolute path to the active database file.
-- `UnderlyingStore`: Accesses the internal `IDataStore` (advanced use).
-
-#### Methods (Management)
-- `ITabularDataset CreateTabular(string name)`: Creates a new tabular dataset.
-- `IGraphDataset CreateGraph(string name)`: Creates a new graph dataset.
-- `T Get<T>(string name) where T : class, IDataSet`: Retrieves a dataset by name and casts it to the requested type.
-- `bool TryGet(string name, out IDataSet dataSet)`: Attempts to find a dataset without throwing an exception.
-- `bool HasDataset(string name)`: Checks if a dataset exists by name.
-- `bool Delete(string name)`: Deletes a dataset from the store.
-- `void ClearAll()`: Wipes all data from the database.
-- `void Checkpoint()`: Forces a write of all pending changes to the disk.
-
-#### Methods (Transactions)
-- `bool BeginTransaction()`: Starts a manual transaction.
-- `bool Commit()`: Commits current transaction.
-- `bool Rollback()`: Rolls back current transaction.
-- `void ExecuteInTransaction(Action action)`: Executes an action within a transaction block.
-
----
-
-### IDataSet
-The base interface for all datasets in the system.
-
-#### Properties
-- `Name`: The unique name of the dataset.
-- `Kind`: The type of dataset (`DataSetKind.Tabular` or `DataSetKind.Graph`).
-- `Id`: Internal unique identifier.
-
----
-
-### ITabularDataset
-Interface for table-like datasets providing row and column operations.
-
-#### Properties
-- `RowCount`: Total number of rows.
-- `ColumnCount`: Total number of columns.
-- `ColumnNames`: Collection of all column names.
-
-#### Column Operations
-- `void AddNumericColumn(string name, double[] data)`: Adds a column of numeric values.
-- `void AddStringColumn(string name, string[] data)`: Adds a column of string values.
-- `bool HasColumn(string name)`: Checks if a column exists.
-- `double[] GetNumericColumnRaw(string name)`: Returns a **snapshot** of the column. The caller owns the array — mutating it does not affect the dataset (true for both backends). Missing cells are `double.NaN`.
-- `double[] TabularData.GetNumericColumnBuffer(string name)`: In-memory backend only. Zero-copy access to the **live** backing array — writes go straight into the dataset. Use only for read-heavy hot paths.
-- `string[] GetStringColumn(string name)`: Returns column data as a string array (missing cells are `null`).
-- `int CountMissing(string column)`: Number of cells excluded from the aggregates (`NaN`/`±Infinity` for numeric columns, `null` for string columns).
-
-#### Row Operations
-- `void AddRow(IDictionary<string, object> values)`: Adds a single row. Keys not yet in the schema are registered as new columns (earlier rows are back-filled with missing values).
-- `int AddRows(IEnumerable<IDictionary<string, object>> rows)`: Batch adds multiple rows (significantly faster). Registers columns the same way.
-- `bool UpdateRow(int rowIndex, IDictionary<string, object> values)`: Updates data at a specific index.
-- `bool DeleteRow(int rowIndex)`: Removes a row by index.
-
-#### Querying
-- `ITabularQuery Query()`: Returns a fluent query builder.
-- `RawResult ExecuteRaw(string sql, params object[] args)`: Executes native LiteDB SQL-like queries. Returns either tabular data (for SELECT) or scalar values (for COUNT/UPDATE/DELETE). Only supported on LiteDB-backed datasets.
-
----
-
-### IGraphDataset
-Interface for graph-based datasets (Nodes and Edges).
-
-#### Properties
-- `NodeCount`: Total number of nodes.
-- `EdgeCount`: Total number of edges.
-
-#### Node Operations
-- `void AddNode(string id, IDictionary<string, object> properties = null)`: Adds a node.
-- `bool RemoveNode(string id)`: Removes a node and its associated edges.
-- `bool HasNode(string id)`: Checks node existence.
-- `IDictionary<string, object> GetNodeProperties(string id)`: Retrieves node attributes.
-- `void UpdateNodeProperties(string id, IDictionary<string, object> properties)`: Updates node attributes.
-
-#### Edge Operations
-- `void AddEdge(string source, string target, IDictionary<string, object> properties = null)`: Adds a directed edge.
-- `bool RemoveEdge(string source, string target)`: Removes an edge.
-- `IDictionary<string, object> GetEdgeProperties(string source, string target)`: Retrieves edge attributes.
-
-#### Querying
-- `IGraphQuery Query()`: Returns a graph query builder.
-
----
-
-### QueryOp (Enum)
-Used for defining comparison operations in both Tabular and Graph queries.
-
-- `Eq`: Equals (==)
-- `Ne`: Not Equals (!=)
-- `Gt`: Greater Than (>)
-- `Ge`: Greater Than or Equal To (>=)
-- `Lt`: Less Than (<)
-- `Le`: Less Than or Equal To (<=)
-- `Contains`: String contains substring.
-- `StartsWith`: String starts with prefix.
-- `EndsWith`: String ends with suffix.
-- `IsNull`: Cell is missing — `null` or a non-finite number. Ignores the `value` argument.
-- `IsNotNull`: Cell is present. Ignores the `value` argument.
-
-Every implementation handles every member, or throws `NotSupportedException`. No operator silently degrades to "no filter" or "no match".
-
----
-
-### ITabularQuery
-Fluent API for filtering and sorting tabular data.
-
-#### Filtering
-- `Where(string column, QueryOp op, object value)`: General filter.
-- `WhereEquals(column, value)` / `WhereNotEquals(column, value)`: Comparison shortcuts. Numeric comparison coerces both sides to `double` and compares **exactly** — a stored `30.0` matches the queried `30`, and `1000` does not match `1000.00005`.
-- `WhereApproxEquals(column, value, epsilon)` (extension): Opt-in tolerant numeric equality.
-- `WhereBetween(string column, object min, object max)`: Range filter.
-- `WhereIn(string column, IEnumerable<object> values)`: Set membership (same cross-type numeric rules as `WhereEquals`).
-- `WhereEndsWith(column, value)` (extension): Suffix filter.
-- `WhereIsNull(column)` / `WhereIsNotNull(column)`: Missing-value filters.
-
-#### Sorting & Projection
-- `OrderBy(string column)` / `OrderByDescending(string column)`: Sorting.
-- `Page(int pageNumber, int pageSize)`: Paging. **`pageNumber` is 1-based**; values below 1 throw `ArgumentOutOfRangeException`.
-- `Select(params string[] columns)`: Limit the columns in the result.
-
-#### Execution
-- `IEnumerable<IDictionary<string, object>> Execute()`: Returns matching rows as dictionaries.
-- `int[] ToRowIndices()`: Returns the **dataset** row indices of matching rows, aligned item-for-item with `ToDictionaries()` and subject to the same ordering and paging.
-- `int Count()`: Returns number of matches.
-- `bool Any()`: Checks if any row matches.
-
-#### Aggregates
-- `Sum` / `Average` / `Min` / `Max`: Skip missing values (`NaN`, `±Infinity`) instead of propagating them; return `0` when no finite value exists.
-
----
-
-### Missing values
-
-`MissingValue` documents the package-wide policy: a missing numeric cell is `double.NaN`, a missing string cell is `null`, every aggregate skips non-finite values, and `ITabularDataset.CountMissing(column)` reports how many were excluded.
-
----
-
-### Events and threading
-
-Events are raised on the thread that mutated the data — which for the `*Async` APIs is a thread-pool thread. Calling a Unity API from there crashes on Android/IL2CPP. Pass `onMainThread: true` to any `DataCoreEventManager.Subscribe*` to have the callback marshalled through `DataCoreMainThread`; `Unsubscribe*` needs no extra argument. With no Unity player loop (edit mode, tests, headless) callbacks run synchronously in place, so nothing is dropped.
-
----
-
-### IGraphQuery
-Fluent API for traversing and filtering graph data.
-
-#### Filtering
-- `WhereNodeProperty(string property, QueryOp op, object value)`: Filter nodes by property.
-- `WhereEdgeProperty(property, QueryOp op, object value)`: Filter edges by property.
-
-#### Traversal
-- `From(string nodeId)`: Set the starting node for traversal.
-- `TraverseOut(string edgeType = null)`: Follow outgoing edges.
-- `TraverseIn(string edgeType = null)`: Follow incoming edges.
-
-#### Execution
-- `IEnumerable<string> ToNodeIds()`: Returns IDs of matching nodes.
-- `IEnumerable<(string, string)> ToEdges()`: Returns (SourceID, TargetID) pairs.
-
----
-
-## Unity Integration
-
-### DataCoreEditorComponent
-A `MonoBehaviour` singleton for managing DataCore within the Unity lifecycle.
-
-#### Primary Methods
-- `static DataCoreEditorComponent Instance`: Access the singleton instance.
-- `DataCoreStore GetStore()`: Retrieves the managed `DataCoreStore`.
-- `string GetDatabasePath()`: Returns the current DB path.
-
----
-
-## AroAro.DataCore.Events
-
-### DataCoreEventManager
-Static class used to subscribe to system-wide events.
-
-#### Core Events
-- `DatasetCreated`: Triggered when a new dataset is initialized.
-- `DatasetDeleted`: Triggered when a dataset is removed.
-- `DatasetModified`: Triggered on changes to data within a dataset.
-- `DatasetSaved` / `DatasetLoaded`: Triggered during I/O operations.
-- `DatasetQueried`: Triggered when a query is executed.
-
----
-
-## AroAro.DataCore.Session
-
-### SessionManager
-Manages logical sessions for multi-user or multi-task scenarios.
-
-#### Methods
-- `ISession CreateSession(string name)`: Starts a new session.
-- `ISession GetSession(string name)`: Retrieves an existing session.
-- `bool CloseSession(string name)`: Closes and disposes a session.
-
-### ISession
-A temporary workspace that can hold data copies, results of analyses, and transaction-like states.
-
-#### Key Methods
-- `IDataSet OpenDataset(string name, string copyName = null)`: Loads a copy of a dataset into the session.
-- `IDataSet CreateDataset(string name, DataSetKind kind)`: Creates a new dataset within the session.
-- `bool PersistDataset(string name, string targetName = null)`: Saves a dataset from the session back to the permanent global store.
-- `IDataSet SaveQueryResult(string sourceName, Func<IDataSet, IDataSet> query, string newName)`: Executes a query function and saves the result as a new session dataset.
-- `void Clear()`: Wipes all temporary datasets in the session.
-
----
-
-### RawResult
-Result wrapper for native LiteDB queries.
-
-#### Properties
-- `Data`: Tabular data result (for SELECT queries).
-- `ScalarValue`: Scalar result (for COUNT/UPDATE/DELETE queries).
-- `HasData`: Whether the result contains tabular data.
-- `AsInt32`, `AsInt64`, `AsDouble`, `AsString`, `AsBoolean`: Convenience properties for scalar results.
-
-#### Usage Example
-```csharp
-// SELECT query
-var result = dataset.ExecuteRaw("SELECT * FROM employees WHERE Age > @0", 30);
-if (result.HasData)
-{
-    var data = result.Data; // ITabularDataset
-    var rows = data.Query().OrderBy("Salary").ToDictionaries();
-}
-
-// COUNT query
-var countResult = dataset.ExecuteRaw("SELECT COUNT(*) FROM employees");
-int count = countResult.AsInt32;
-
-// UPDATE query
-var updateResult = dataset.ExecuteRaw("UPDATE employees SET Salary = Salary * 1.1 WHERE Department = @0", "Engineering");
-Console.WriteLine($"Updated {updateResult.AsInt32} rows");
-```
-
----
-
-*Note: For detailed parameter information and XML documentation, please refer directly to the source code interfaces in the `Runtime/Abstractions` folder.*
+# API Reference (map)
+
+Where things live and what to reach for. XML doc comments on every public member have the details, and
+your IDE shows them.
+
+## Entry points on `DataContext` (`AroAro.DataCore.Model`)
+
+| Member | Type | What it is |
+| --- | --- | --- |
+| `DataContext.Create(options)` | `DataContext` | A new isolated environment. Options: `Name`, `Storage`, `Platform`, `TypeProviders` |
+| `DataContext.Live` | list | Open contexts |
+| `Datasets` | `DatasetCollection` | `CreateTable`, `CreateGraph`, `GetTable`, `GetGraph`, `TryGet`, `Drop`, `All` |
+| `BeginTransaction()` | `DataTransaction` | Atomic writes across datasets |
+| `Changes` | `ChangeFeed` | `Subscribe(handler, dataset, onMainThread)` returns a disposable |
+| `Catalog`, `Identity`, `Types` | | Discovery and metadata, entity mappings, the type resolver |
+| `Queries` | `QueryEngine` | Queries: see below |
+| `Views` | `ViewCollection` | `Define(name, plan, policy)`, `TryGet`, `All`, `Batch()` |
+| `Parameters` / `Selections` | | `Create`, `TryGet`, `All` |
+| `Operators` / `Jobs` | `OperatorRegistry` / `JobService` | `Register`, `List`, `Alias` / `Run`, `RunAndWait`, `All` |
+| `Sources` / `Streams` / `Formats` / `Transports` | | Connectors and formats; `TestAsync`, `DiscoverAsync` and `PreviewSchemaAsync` for checking a connection |
+| `Workspaces` / `Sessions` | | `Fork`, `Create`, `Remove`, `Compare` |
+| `Lineage`, `Versions`, `Artifacts` | | Provenance, version pins, saved outputs |
+| `Profiles` / `Validation` | | `Get(dataset, options)` / `Add(rule)`, `Run(dataset)` |
+| `Models`, `Assets`, `Entity(type, id)` | | Data-model readings, asset access, the cross-model entity view |
+| `Security` | `DataSecurity` | `AddPolicy`, `As`, `SignIn`, `AuditLog`, `ExportAudit`, `RequireIsolationForUntrusted`, `Trust` |
+| `Sync` | `DataSync` | `Track`, `SyncAsync`, `SyncAllAsync`, `Pending`, `Conflicts`, `Resolve`, `SyncArtifactsAsync` |
+| `Diagnostics` | `DataDiagnostics` | `Snapshot()` (views, jobs, update rates, memory, query p50/p95, events), `Views()`, `Events` |
+| `Extensions` | `ExtensionRegistry` | Every registered provider, by extension point |
+| `StorageInfo`, `Platform` | | What stores the data; the platform services in use |
+
+## Data (`AroAro.DataCore.Model`)
+
+- `Schema`, `Schema.Builder()` (`Key`, `Add`, `PrimaryKey`, `ForeignKey`), `Field` (`WithRole`,
+  `WithUnit`, `WithCrs`, `AsUnique`, `AsIndexed`), `FieldRoles`, `DataType`.
+- `DataTable`: `Insert`, `InsertMany`, `Upsert`, `Patch`, `Delete`, `DeleteWhere`, `Replace`, `Find`,
+  `FindBy`, `Records`, `Count`, `Version`, `Migrate`.
+- `DataGraph`: `AddNode`, `AddEdge`, `GetNode`, `EdgesOf`, `Neighbors`, `Nodes`, `NodeCount`, `EdgeCount`.
+- Storage providers:
+  - `InMemoryStorageProvider`, `FileStorageProvider`, `RemoteStorageProvider` with `StorageServer`;
+  - `LiteDbStorageProvider` (LiteDb assembly);
+  - `BrowserStorageProvider` (Unity assembly);
+  - your own `IStorageProvider`.
+
+## Queries (`AroAro.DataCore.Plan`)
+
+- `Query`: `From`, `Of`, `Values`, `Neighbors`, `ShortestPath`; then `Where`, `WhereIn` (values,
+  subquery, selection), `Select`, `Extend`, `GroupBy(…).Aggregate(…)`, `OrderBy`, `Limit`, `Skip`,
+  `Join`, `Union`, `Sample`, `Explode`, `.Plan`.
+- `Agg`: `Count`, `Sum`, `Mean`, `Min`, `Max`, `Median`, `StdDev`, `Variance`, `CountDistinct`.
+- Expressions: `ColumnExpr`, `LiteralExpr`, `ParameterExpr`, `BinaryExpr`, `UnaryExpr`, `CallExpr`,
+  `CaseExpr`, `CastExpr`, `InExpr`.
+- `QueryEngine`:
+  - running: `Execute`, `ExecuteAsync`, `ExecuteSql`, `ParseSql`, `Stream` (`Batches`, `ColumnBatches`);
+  - checking: `Validate`, `Explain`, `Diagnose` (returns a `QueryDiagnosis` with `Profile` and `Hotspots`);
+  - saving and extending: `Materialize`, `SaveNamed`, `NamedQueries`, `RegisterSource`, `RegisterProvider`, `Functions`.
+- `QueryResult`: `Schema`, `Rows`, `Count`, `[row, field]`, `Column<T>`, `ToDictionaries`, `Explain()`,
+  `Profile()`, `DatasetVersions`.
+- `QueryOptions`: `MaxResultRows`, `MaxScannedRows`, `AllowPushdown`, `AllowRemoteExecution`, `Cancellation`.
+- `Substrait.ToSubstrait` / `FromSubstrait`.
+- Legacy front-ends: `table.AsTabularQuery()` and `graph.AsGraphQuery()` build IR plans.
+
+## Computation (`AroAro.DataCore.Compute`)
+
+- `IDataOperator`, `OperatorBase`, `OperatorDescriptor`, `PortDescriptor`, `OperatorParameter`,
+  `OperatorResult`, `OperatorValue`, `RowSet`.
+- `OperatorInput`: a dataset name, a query, or a value.
+- `DataJob`: `Status`, `Progress`, `Task`, `Wait()`, `Cancel()`, `Changed`, `Provenance`.
+- `ExecutionOptions`: `Backend`, `MemoryBudgetMB`, `AllowRemoteExecution`, `Seed`.
+- Extension interfaces: `IInferenceModel`, `IEmbeddingProvider`, `ILinearSolver` (register with `InferenceModels`).
+
+## Reactive (`AroAro.DataCore.Reactive`)
+
+- `DataView`: `Result`, `Subscribe`, `SubscribeUpdates`, `State`, `Dependencies`, `Refresh`.
+- `RefreshPolicy`: `Auto`, `Manual`, `OnDemand`, `Every`.
+- `DataParameter`: `Value`, `AllowedValues`, `Minimum`, `Maximum`.
+- `DataSelection`: `SetIds`, `Add`, `Remove`, `Clear`, ranges and predicates, `SetSpatial`, `History`.
+- `DataCoreFrameLoop`: `Budget`, `Pump`, `Post`, `Run`.
+- `IDataBindingAdapter`, `BindingAdapters`, `ValueMapping`.
+
+## Connectivity, streaming, workspaces
+
+- Connectivity (`AroAro.DataCore.Connectivity`):
+  - connectors: `FileConnector`, `HttpConnector`, `SqlConnector` with `SqlDialect`, `GatewayConnector`
+    with `GatewayServer`, `GatewayOperatorExecutor`;
+  - `SourceOptions`, `SourceMode`, `DataSource.RefreshAsync`, `DataSource.PushChangesAsync`;
+  - formats: `IDataFormatProvider`, `ParquetFormat`;
+  - messaging: `IDataTransport`, `InMemoryBroker`.
+- Streaming (`AroAro.DataCore.Streaming`): `DataStream`, `StreamOptions`, `StreamReplay`, `TimeRange`.
+- Workspaces (`AroAro.DataCore.Workspaces`):
+  - `Workspace` and `MergeOptions`: `Checkpoint`, `Rollback`, `CompareToBase`, `Publish`, `ComputeAsync`, `SaveAsync`;
+  - `DataProject`: `Save`, `Open`;
+  - `ProjectExchange`: `Pack`, `Unpack` and their async forms;
+  - `InMemoryFileSystem`.
+
+## Models, quality, provenance
+
+- Models (`AroAro.DataCore.Models`): `Geometry`, `CrsTransforms`, `SpatialOps`, `Tensor`, `TimeSeries`,
+  `IDataModelProvider`, `EntityView`.
+- Quality (`AroAro.DataCore.Quality`): `DataProfile`, `ProfileOptions`, `IDataProfiler`, `ValidationRule`,
+  `IDataValidator`, `ValidationReport`.
+- Provenance (`AroAro.DataCore.Provenance`): `LineageRecord`, version pins, `DataArtifact`.
+
+## Security and sync
+
+- Security (`AroAro.DataCore.Security`): `DataPrincipal`, `IIdentityProvider`, `TokenIdentityProvider`,
+  `IPolicyProvider`, `RolePolicy`, `DataAction`, `AccessDeniedException`, `AuditEntry`.
+- Sync (`AroAro.DataCore.Sync`): `ISyncProvider`, `IArtifactSyncProvider`, `SyncServer`, `HttpSyncProvider`,
+  `SyncOptions`, `ConflictPolicy`, `SyncResolution`, `SyncResult`.
+
+## Platform and tooling
+
+- Platform (`AroAro.DataCore.Platform`):
+  - `IDataPlatform` and `DataPlatform`, `PlatformCapabilities`;
+  - `IDataScheduler`, `IFileSystem`, `INetworkTransport`, `ICredentialStore`;
+  - compute: `IComputeProvider`, `IOperatorExecutor`;
+  - `IPlatformRequirements`.
+- Platform implementations:
+  - `ManagedFileSystem` and `HttpClientTransport` (Runtime assembly);
+  - `UnityWebRequestTransport` and `UnityHostBootstrap` (Unity assembly).
+- Tooling (`AroAro.DataCore.Tooling`): `PlatformValidator`, `DataBrowser` (pages, search, graph node
+  views, `ParseValue`), `DataDefinitions`, `SchemaDesign`.
+
+## Agents and Unity
+
+- Agents (`AroAro.DataCore.Agent`): `AgentToolbox`, `AgentToolOptions`, `AgentTool`. The
+  `AroAro.DataCore.AgentAdapters` assembly adds `McpServer` and `HttpApiAdapter`.
+- Unity (`AroAro.DataCore.UnityIntegration`):
+  - `DataContextBehaviour`, `DataViewComponent`, `DataSourceComponent`, `DataStreamComponent`,
+    `DataOperatorComponent`, `DataWorkspaceComponent`, `DataBatchExport`;
+  - bindings: `DataPropertyBinding`, `DataEntityBinding`, `DataSelectionBinding`, `DataParameterBinding`;
+  - `NativeArrayConnector`, UI Toolkit data sources.
+- Editor (`AroAro.DataCore.Editor.Studio`): `DataCoreStudio` (`Open(tool)`, `ToolNames`), `DataInspectorWindow`.

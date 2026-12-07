@@ -1,268 +1,223 @@
-# Usage Guide
+# Usage Guides
 
-## Table of Contents
+Every recipe here runs in `DataCore.Tests~/Docs/WikiSnippetTests.cs`. The namespaces used are:
 
-1. [Basic Usage](#basic-usage)
-2. [Editor Integration](#editor-integration)
-3. [Advanced Features](#advanced-features)
-4. [Performance Optimization](#performance-optimization)
+- `AroAro.DataCore.Model`, `.Plan`, `.Compute`, `.Connectivity`, `.Workspaces`
+- `.Streaming`, `.Sync`, `.Security`, `.Quality`, `.Serialization`
 
-## Basic Usage
+## Import a file, or keep a reference
 
-### 1. Initializing DataCore
-
-#### Option 1: Using DataCoreStore directly
 ```csharp
-using AroAro.DataCore;
+using var dc = DataContext.Create(new DataContextOptions { Platform = new DataPlatform(fileSystem: new ManagedFileSystem(folder)) });
 
-// Create a data store with default path
-var store = new DataCoreStore();
+// Copy into a local table (keyed, so later refreshes can upsert)
+dc.Sources.Register("sales", new FileConnector(), new SourceOptions { Mode = SourceMode.Import, Dataset = "sales.csv", Key = new[] { "id" } });
 
-// Or specify a custom path
-var store = new DataCoreStore("Custom/Data/my_database.db");
+// Or query the file in place
+dc.Sources.Register("sales_live", new FileConnector(), new SourceOptions { Mode = SourceMode.Reference, Dataset = "sales.csv" });
 ```
 
-#### Option 2: Using the Editor Component (Recommended for Unity)
+- **Formats**: CSV, TSV, JSON, JSONL, GeoJSON (geometries), GraphML (graphs), Excel, Parquet, and Arrow IPC
+  (call `dc.UseRuntimeConnectivity()` first).
+- **Other connectors**: `HttpConnector` (paging, auth, retry, incremental reads), `SqlConnector` (any
+  ADO.NET provider, with pushdown) and `GatewayConnector` (another DataCore over HTTP, with remote
+  execution).
+- **Secrets** go in the platform's `ICredentialStore`. The source settings hold only the key.
+
+In a scene, a **DataSourceComponent** does the same.
+
+## Query: builder, SQL or JSON
+
 ```csharp
-using AroAro.DataCore;
-
-// Access via Singleton
-var store = DataCoreEditorComponent.Instance.GetStore();
-
-// Or via a GameObject reference
-var component = GetComponent<DataCoreEditorComponent>();
-var store = component.GetStore();
+var byRegion = Query.From("sales").GroupBy("region").Aggregate(Agg.Sum("amount", "total")).OrderBy("region");
+var a = dc.Queries.Execute(byRegion.Plan);
+var b = dc.Queries.ExecuteSql("SELECT region, SUM(amount) AS total FROM sales GROUP BY region ORDER BY region");
+var c = dc.Queries.Execute(PlanNode.FromJson(JsonNode.Parse(byRegion.Plan.ToJsonText())));
+Console.WriteLine(dc.Queries.Explain(byRegion.Plan));
+var diagnosis = dc.Queries.Diagnose(byRegion.Plan);       // plan, per-operator timings, or the error and where
 ```
 
-### 2. Managing Tabular Data
+Large results:
 
-#### Creating a Tabular Dataset
+- `dc.Queries.Stream(plan).Batches()` or `.ColumnBatches()` stream the result in chunks.
+- `QueryOptions` sets limits such as `MaxResultRows` and `MaxScannedRows`.
+
+Other entry points:
+
+- **Graphs**: `Query.Neighbors(graph, start, direction, …)` and `Query.ShortestPath(…)`.
+- **Spatial functions** (`st_within`, `st_distance`, …), **JSON paths**, **text search** and **vector
+  similarity** are ordinary functions inside expressions.
+- **Substrait**: `Substrait.ToSubstrait(dc, plan)`.
+
+## React to changes
+
 ```csharp
-// Create a new tabular dataset
-var playerData = store.CreateTabular("player-stats");
+var minKm = dc.Parameters.Create("min-km", 5.0);
+var byCity = dc.Views.Define("by-city", Query.From("trips")
+    .Where(new BinaryExpr(BinaryOperator.Greater, new ColumnExpr("km"), new ParameterExpr("min-km")))
+    .GroupBy("city").Aggregate(Agg.Sum("km", "total")).Plan);
+using var sub = byCity.Subscribe(result => Console.WriteLine($"{result.Count} cities"));
+minKm.Value = 1.0;
 
-// Add numeric columns (supports double, float, int, etc.)
-playerData.AddNumericColumn("score", new double[] { 100, 200, 300, 400, 500 });
-playerData.AddNumericColumn("level", new float[] { 1, 2, 3, 4, 5 });
-
-// Add string columns
-playerData.AddStringColumn("name", new[] { "Alice", "Bob", "Charlie", "David", "Eve" });
-playerData.AddStringColumn("class", new[] { "Warrior", "Mage", "Rogue", "Warrior", "Mage" });
+var picked = dc.Selections.Create("picked");
+var pickedTrips = dc.Views.Define("picked-trips", Query.From("trips").WhereIn("id", picked).Plan);
+picked.SetIds(2);
 ```
 
-#### Querying Data
+- Subscribers are called after each recompute. Pass `onMainThread: true` (`view.Subscribe(handler, onMainThread: true)`), or use
+  **DataViewComponent**, which delivers on the main thread within the frame budget.
+- Use `dc.Views.Batch()` to apply many changes and recompute once.
+- `context.Changes.Subscribe` delivers raw change sets. Values are masked if the subscriber may not read them.
+
+## Run operators, build dataflows
+
 ```csharp
-using AroAro.DataCore;
+dc.Operators.Register(new Doubler());                // your IDataOperator (see below)
+var job = dc.Jobs.Run("double_values", new Dictionary<string, OperatorInput> { ["input"] = "m" },
+    new Dictionary<string, object> { ["field"] = "v" });
+job.Changed += j => Console.WriteLine($"{j.Status} {j.Progress:P0}");
+var output = (await job.Task).Table("output");
 
-// Simple filter
-var highScores = playerData.Query()
-    .Where("score", QueryOp.Gt, 300)
-    .ToRowIndices();
-
-// Multiple conditions (chained)
-var warriors = playerData.Query()
-    .Where("score", QueryOp.Gt, 200)
-    .Where("class", QueryOp.Eq, "Warrior")
-    .ToRowIndices();
-
-// Sorting
-var sortedPlayers = playerData.Query()
-    .OrderByDescending("score")
-    .ToRowIndices();
+// The same operator as a reactive dataflow step
+var doubled = dc.Views.Define("doubled", new ComputeNode("double_values",
+    new Dictionary<string, PlanNode> { ["input"] = new ScanNode("m") }, JsonNode.Parse("{\"field\":\"v\"}")));
 ```
 
-#### Updating Data
-```csharp
-// Retrieve existing dataset
-var data = store.Get<ITabularDataset>("player-stats");
+Writing an operator:
 
-// Update a specific row
-data.UpdateRow(0, new Dictionary<string, object>
+```csharp
+sealed class Doubler : OperatorBase
 {
-    { "score", 150 },
-    { "name", "Alice Updated" }
-});
+    public override OperatorDescriptor Descriptor { get; } = new OperatorDescriptor
+    {
+        Name = "double_values", Domain = "example", Description = "Doubles a numeric field.",
+        Inputs = new[] { new PortDescriptor("input", PortKind.Table) },
+        Outputs = new[] { new PortDescriptor("output", PortKind.Table) },
+        Parameters = new[] { new OperatorParameter("field", DataType.String, "Numeric field", true) }
+    };
 
-// Add a new row
-data.AddRow(new Dictionary<string, object>
-{
-    { "score", 600 },
-    { "level", 6 },
-    { "name", "Frank" },
-    { "class", "Rogue" }
-});
+    // Needed to be used inside queries and views: the output schema before running.
+    public override Schema OutputSchema(string port, IReadOnlyDictionary<string, Schema> inputs, IReadOnlyDictionary<string, object> p) => inputs["input"];
 
-// Delete a row
-data.DeleteRow(2);
-```
-
-### 3. Managing Graph Data
-
-#### Creating a Graph Dataset
-```csharp
-// Create a new graph
-var socialGraph = store.CreateGraph("social-network");
-
-// Add nodes with properties
-socialGraph.AddNode("user1", new Dictionary<string, object>
-{
-    { "name", "Alice" },
-    { "age", 25 }
-});
-
-socialGraph.AddNode("user2", new Dictionary<string, object>
-{
-    { "name", "Bob" },
-    { "age", 30 }
-});
-
-// Add a directed edge
-socialGraph.AddEdge("user1", "user2", new Dictionary<string, object>
-{
-    { "relationship", "friends" },
-    { "since", "2023-01-01" }
-});
-```
-
-#### Graph Queries
-```csharp
-// Filter nodes
-var youngUsers = socialGraph.Query()
-    .WhereNodeProperty("age", QueryOp.Lt, 30)
-    .ToNodeIds();
-
-// Traverse the graph
-var outgoingFromAlice = socialGraph.Query()
-    .From("user1")
-    .TraverseOut()
-    .ToNodeIds();
-```
-
-### 4. Persistence
-
-DataCore uses **LiteDB** for automatic persistence. All changes made to datasets are stored in the database file.
-
-- **Automatic Sync**: Managed by `DataCoreEditorComponent` during the Unity lifecycle (e.g., when exiting Play Mode).
-- **Manual Checkpoint**: Force write all pending changes to disk.
-```csharp
-store.Checkpoint();
-```
-
----
-
-## Editor Integration
-
-### 1. DataCoreEditorComponent
-
-#### Setup
-1. Create an empty GameObject in your scene.
-2. Add the `DataCoreEditorComponent`.
-3. Configure the **Database Path** in the Inspector.
-
-#### Inspector Features
-- **Datasets**: List all tabular and graph datasets in the current database.
-- **Preview**: Inline view of the first few rows/nodes of any dataset.
-- **Import/Export**: Tools for CSV and GraphML files.
-
-### 2. CSV Import
-
-#### Via Inspector
-1. Select the DataCore GameObject.
-2. Locate the **Import CSV** section.
-3. Click **Browse** to select your file.
-4. Set the dataset name and delimiter.
-5. Click **Import CSV**.
-
-#### Via Code
-```csharp
-var component = DataCoreEditorComponent.Instance;
-component.ImportCsvToTabular("Assets/Data/players.csv", "imported-players");
-```
-
-### 3. Preview Window
-You can open a dedicated preview window for large datasets:
-- **Button**: Click "Open Full Preview" in the Inspector dataset list.
-- **Code**: `DataCorePreviewWindow.ShowWindow(component, "dataset-name");`
-
----
-
-## Advanced Features
-
-### 1. Session Management
-Sessions provide isolated workspaces for temporary data or complex analysis without affecting the main database.
-
-```csharp
-var sessionManager = store.SessionManager;
-
-// Create an isolated session
-var session = sessionManager.CreateSession("analysis-01");
-
-// Load a copy of a global dataset into the session
-var sessionCopy = session.OpenDataset("player-stats");
-
-// Perform calculations...
-// ...
-
-// Persist session results back to the global store if needed
-session.PersistDataset("temp-results", "permanent-results");
-```
-
-### 2. Microsoft.Data.Analysis (DataFrame) Support
-DataCore integrates with the `Microsoft.Data.Analysis` library for advanced data science operations.
-
-#### Working with DataFrames
-```csharp
-using AroAro.DataCore.Session;
-using Microsoft.Data.Analysis;
-
-var session = store.SessionManager.CreateSession("df-session");
-
-// Create or convert to DataFrame
-var df = session.ConvertToDataFrame("player-stats");
-
-// Use standard DataFrame API
-var filteredDf = df.Filter(df["score"].Description().Count > 0);
-
-// Use DataCore's Fluent Query for DataFrames
-var result = session.QueryDataFrame("player-stats")
-    .Where("score", ComparisonOp.Gt, 100)
-    .Execute("high-score-results");
-```
-
-### 3. Events
-Subscribe to system events for decoupled architecture.
-
-```csharp
-using AroAro.DataCore.Events;
-
-void Start() {
-    DataCoreEventManager.DatasetCreated += OnDatasetCreated;
-}
-
-void OnDatasetCreated(object sender, DatasetCreatedEventArgs e) {
-    Debug.Log($"New dataset created: {e.DatasetName}");
-}
-```
-
----
-
-## Performance Optimization
-
-1. **Batch Updates**: Use `AddRows` instead of calling `AddRow` multiple times.
-2. **Columnar Access**: Use `GetNumericColumn` to get a `NDArray` for high-speed numeric processing (NumSharp).
-3. **Transactions**: Wrap multiple operations in a transaction for both speed and safety.
-```csharp
-store.ExecuteInTransaction(() => {
-    for(int i=0; i<1000; i++) {
-        data.AddRow(...);
+    protected override OperatorResult Execute(OperatorContext c, CancellationToken ct)
+    {
+        var t = c.Table("input");
+        int i = t.Index(c.Param<string>("field"));
+        var rows = t.Rows.Select(r => { var x = (object[])r.Clone(); if (x[i] != null) x[i] = TypeRules.ToDouble(x[i]) * 2; return x; }).ToList();
+        return OperatorResult.Single("output", new RowSet(t.Schema, rows));
     }
-});
+}
 ```
-4. **Sessions**: Use sessions for large-scale "what-if" analysis to avoid excessive disk I/O on the main database.
 
-## Next Steps
+Running options:
 
-After mastering basic usage, you can:
-1. Check the [API Reference](API-Reference) for detailed interfaces.
-2. Try the [Examples & Tutorials](Examples-Tutorials) for practical scenarios.
-3. Learn about [Performance Optimization](Performance-Optimization) to boost your application's speed.
+- `ExecutionOptions` sets the backend, memory budget, whether remote execution is allowed, and the seed.
+- Operators on other processes or services plug in as `IOperatorExecutor` compute providers.
+
+## What-if analysis in a workspace
+
+```csharp
+var ws = dc.Workspaces.Fork("raise");
+ws.Checkpoint("before");
+ws.Context.Datasets.GetTable("people").Patch(1, new Dictionary<string, object> { ["salary"] = 110m });
+Console.WriteLine(ws.CompareToBase().Summary);
+ws.Rollback("before");
+```
+
+- `ws.Publish(approve, options)` merges the workspace back. Conflicts are handled field by field, with
+  policies.
+- `ws.ComputeAsync(op, parameters)` runs an operator on the workspace's own data.
+- `ws.SaveAsync()` saves the workspace.
+
+## Save and move projects
+
+```csharp
+DataProject.Save(dc, "City.dcproject");              // a readable folder; DataProject.Open to load
+byte[] archive = ProjectExchange.Pack(dc);           // one zip, e.g. to send to another device
+using var elsewhere = ProjectExchange.Unpack(archive);
+```
+
+## Live data with streams
+
+```csharp
+var ticks = dc.Streams.Create("ticks", Schema.Builder().Add("sensor", DataType.String).Add("at", DataType.Timestamp).Add("v", DataType.Float64).Build(),
+    new StreamOptions { EventTimeField = "at", Retention = TimeSpan.FromHours(1) });
+ticks.TryAppend(new Dictionary<string, object> { ["sensor"] = "s1", ["at"] = DateTimeOffset.UtcNow, ["v"] = 1.5 });
+ticks.Process();                                     // also runs by itself on the scheduler
+```
+
+Stream options:
+
+- `KeyField`: keep only the latest state per key.
+- `EventIdField`: de-duplicate events.
+- `AllowedLateness`: how late an event may arrive.
+- `MaxRows`: row limit.
+- `Overflow`: backpressure, drop-oldest or coalesce.
+- `PublishInterval`: how often results are published.
+
+`StreamReplay.ReplayAsync` replays recorded history into a stream.
+
+## Sync across devices
+
+```csharp
+var service = new SyncServer();                      // or new HttpSyncProvider(options, network)
+dc.Sync.Track("people", service, new SyncOptions { Conflicts = ConflictPolicy.Merge });
+SyncResult r = await dc.Sync.SyncAsync("people");    // Status "offline" when the service is unreachable
+```
+
+- Edits made offline are kept and sent later.
+- An interrupted pull resumes where it stopped.
+- Conflicts held under `ConflictPolicy.Reject` are listed by `dc.Sync.Conflicts(...)` and ended with
+  `dc.Sync.Resolve(...)`.
+- `dc.Sync.SyncArtifactsAsync` syncs artifacts.
+- A workspace syncs through `ws.Context.Sync` under its own remote name.
+
+## Secure data
+
+```csharp
+dc.Security.AddPolicy(new RolePolicy()
+    .Grant("analyst", DataAction.Read)
+    .Grant("hr", DataAction.Read).Grant("hr", DataAction.ReadSensitive)
+    .GrantAll("application"));
+using (dc.Security.As(new DataPrincipal("ana", new[] { "analyst" })))
+{
+    var rows = dc.Queries.Execute(Query.From("people").Plan);   // salary (a Sensitive field) is null for analysts
+}
+Console.WriteLine(dc.Security.AuditLog.Count);
+```
+
+- Mark fields with `FieldRoles.Sensitive`.
+- Sign callers in with an `IIdentityProvider`: `dc.Security.SignIn(token)`.
+- Require isolated execution for operators you don't trust: `dc.Security.RequireIsolationForUntrusted = true`.
+- Give servers such as `GatewayServer`, `SyncServer` and `StorageServer` their own identity provider and
+  policies.
+
+## Profile and validate
+
+```csharp
+var profile = dc.Profiles.Get("people");             // ProfileOptions { SampleSize = n } for large data
+dc.Validation.Add(ValidationRule.Range("people", "salary", min: 0m));
+var report = dc.Validation.Run();                    // issues also land in the "_validation" table
+```
+
+## Give agents the same tools
+
+`new AgentToolbox(dc, new AgentToolOptions { AllowMutation = true })` exposes 40 tools. Groups include:
+
+- discovery and schema;
+- query, validate and explain;
+- operators and jobs;
+- parameters and selections;
+- data changes;
+- workspaces;
+- lineage, versions and artifacts.
+
+`McpServer` serves them over MCP (stdio) and `HttpApiAdapter` over HTTP. Agents act as a principal like
+anyone else, so policies, masking and audit apply to them too.
+
+## Use the editor
+
+**Window → DataCore → Studio** (or any tool under **Window → DataCore**). Pick a live context while
+playing, open a project, or start a scratch context. Saved queries, dataflows, schemas and connections
+end up in the project. **Project → Export definitions** writes a JSON file that the runtime loads with
+`DataDefinitions.Parse(json).Apply(context)`.

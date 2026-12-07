@@ -1,41 +1,61 @@
-# Performance Optimization Guide
+# Performance
 
-When using DataCore to handle large datasets, following these best practices can significantly improve application responsiveness and reduce memory overhead.
+## Measured
 
-## 1. Enable Lazy Loading
+From `DataCore.Tests~/Benchmarks/ResourceBenchmarks.cs`. Numbers vary by machine; the tests assert the
+shape (bounded, flat), not exact times.
 
-This is the most effective way to handle massive amounts of data. When enabled, DataCore only loads the dataset structure (metadata) at startup, keeping the actual data payload on disk until you explicitly need to access it.
+| Workload | Result |
+| --- | --- |
+| Stream a filtered 5,000,000-row query in batches of 4,096 | ~1 s; peak managed memory about +7 MB |
+| Aggregate 5,000,000 rows into 7 groups | ~1 s; about +0.2 MB retained |
+| 100,000 stream events in 40 batches, 20,000-row retention | Cost per batch flat (does not grow with history); state stays at 20,000 rows |
+| 2,000 main-thread callbacks with a 4 ms frame budget | Spread over ~350 frames; p95 frame ~4.8 ms |
+| 300 rapid selection changes on a 50,000-row view | ~11 ms in total; 1 recompute (lazy, coalesced) |
 
-- **Benefit**: Dramatically reduces Game/Editor startup and loading times.
-- **How to Enable**: In the `DataCoreEditorComponent` Inspector, check the `Lazy Loading` box.
-- **Code Access**: When using `store.GetTabular(name)`, if the data is not yet loaded, DataCore will automatically perform the necessary I/O to bring it into memory.
+## Make queries cheap
 
-## 2. Optimized CSV Import
+- **Filter early.** Filters and limits are pushed into sources, such as SQL and the gateway, when they mean
+  the same thing there. `Explain` shows what was pushed down.
+- **Index fields** you filter on often (`Field.AsIndexed()`, `AsUnique()`). Equality lookups on keys and
+  indexes don't scan the table.
+- **Read what you need.** Use `Select(...)` and `Limit(...)`. `QueryOptions.MaxResultRows` (default
+  1,000,000) and `MaxScannedRows` protect the app from runaway queries.
+- **Stream instead of materializing** large results. `Queries.Stream(plan).Batches()` and
+  `ColumnBatches()` give typed arrays you can copy into `NativeArray`s or GPU buffers without per-value
+  boxing.
+- **Find the slow operator** with `context.Queries.Diagnose(plan).Hotspots()`, or the Query Debugger.
 
-For CSV files containing thousands of rows or more, follow these strategies:
+## Keep views fast
 
-- **Batch Ingestion**: The editor's import tool uses optimized batching to minimize database fragmentation.
-- **Resources Loading**: Use the auto-load feature (`Resources/AroAro/DataCore/AutoLoad`) to pre-package data into the efficient LiteDB format, rather than parsing raw CSVs at runtime.
-- **Pathing**: Ensure `databasePath` is correctly set (preferably using `Application.persistentDataPath`) to ensure fast local NVMe/SSD access.
+- Views recompute **lazily** when read, and **once** per change wave. Appends to aggregates update
+  **incrementally**.
+- Use `context.Views.Batch()` around many writes or parameter changes.
+- Use `RefreshPolicy.Every(interval)` or `Manual` for expensive views that don't need to follow every change.
+- Watch `context.Diagnostics.Snapshot()` or the Runtime Monitor for views that recompute too often or
+  hold large results. `ViewCollection.MemoryBudgetBytes` caps the result cache.
 
-## 3. Use Batch Operations (AddRows)
+## Stay off the main thread
 
-Adding rows one-by-one in a loop causes frequent array reallocations and transaction overhead. This is a common performance killer.
+- `ExecuteAsync`, jobs and source refreshes run on the platform scheduler: background threads on desktop
+  and mobile, cooperative slices on WebGL.
+- Results go to Unity through the main-thread dispatcher. Per-frame work runs within
+  `DataCoreFrameLoop.Budget`.
+- Heavy operators can run on a remote or isolated executor (`IOperatorExecutor`). `ExecutionOptions`
+  sets memory budgets, so a job that would not fit fails up front instead of exhausting memory.
 
-- **Bad Practice**: Calling `AddRow` 10,000 times in a `foreach` loop.
-- **Best Practice**: Collect your data into a `List<IDictionary<string, object>>` and call `AddRows()` once.
-- **Result**: This can improve insertion performance by several orders of magnitude.
+## Streams
 
-## 4. Memory Management
+- Bound streams with `Retention` and `MaxRows`.
+- Choose the `Overflow` policy that fits the data:
+  - `CoalesceByKey` keeps only the latest state per key;
+  - `Backpressure` makes producers wait;
+  - `DropOldest` drops the oldest events.
+- `PublishInterval` limits how often views see new events.
 
-- **Strategic Access**: Use `Select` projections in queries to retrieve only the columns you need, reducing memory pressure. 
-- **Preview Optimization**: The `DataCorePreviewWindow` is designed for debugging. By default, it only displays a slice of large datasets to prevent UI lag. Avoid having many preview windows open simultaneously with very large datasets.
-- **NumSharp Buffers**: DataCore uses NumSharp for numeric columns, which utilizes contiguous memory buffers. This is much more memory-efficient than storing `double[]` as object lists.
+## Storage
 
-## 5. Persistence & Transactions
-
-DataCore handles transactions automatically via `Checkpoint()`.
-- **Checkpoint Frequency**: Call `Checkpoint()` after logical "blocks" of work rather than after every write. This minimizes disk I/O.
-- **LiteDB Under-the-hood**: While transparent to users, you can access the underlying LiteDB engine via the `DataStore` abstraction if you need to perform advanced tasks like database rebuilding or index creation.
-
----
+- In-memory is fastest.
+- File storage writes readable JSON/TSV generations on every commit, so batch your writes.
+- LiteDB suits large local data.
+- Remote storage makes a network round trip per commit.

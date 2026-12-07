@@ -1,3 +1,5 @@
+> **Historical.** This was the initial design of the 0.x package. The current design is [target/SPEC.md](target/SPEC.md); the implementation is described in [Architecture.md](Architecture.md) and the [wiki](wiki/Home.md).
+
 > **已被取代**：本文是早期设计草稿，目标规格以 [target/SPEC.md](target/SPEC.md) 为准。
 
 # DataCore — Unity Package 设计文档

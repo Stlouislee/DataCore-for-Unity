@@ -53,11 +53,31 @@
 - **Substrait** (`Substrait.ToSubstrait` / `FromSubstrait`): the relational IR to and from Substrait plans
   (JSON form): read, filter, project, aggregate, sort, fetch, join and set relations, with standard function
   extensions.
+- **Documentation:**
+  - README and wiki rewritten for the `DataContext` API.
+  - New `Documentation~/Architecture.md`: modules, platform matrix, security boundaries, non-goals.
+  - The README's code and the wiki recipes run as tests (`DataCore.Tests~/Docs`).
 - Integration tests for every §22 application scenario.
 - Resource benchmarks: 5M-row streaming in about 7 MB; flat per-batch stream cost with retention; frame
   budget; coalesced interaction.
 
 ### Changes
+- **Access rules follow the data:**
+  - Workspaces share their base's principal, policies, isolation rules and audit log, so editing inside a
+    workspace needs Write as it does on the base.
+  - Reading a view needs Read on what the view read; sensitive columns are masked for that reader.
+  - `context.Changes` subscribers get masked values when they may not read them.
+  - Profiles show only counts for hidden fields, and validation reports withhold sensitive values.
+  - Sync pushes and source write-back require ReadSensitive on the sensitive fields they send.
+- **Services are not fail-open:**
+  - `SyncServer` and `StorageServer` with policies but no identity provider treat callers as `anonymous`.
+  - `StorageServer` checks each touched dataset itself: version, Write/Create/Drop rights (creating a
+    dataset now needs `Create`), and unique names.
+- **Sync:**
+  - Edits made while a push is in flight are no longer lost; the same applies to `DataSource.PushChangesAsync`.
+  - Only network failures report `offline`; other errors are thrown.
+- `ColumnBatch.Values` keeps exact values; `ColumnBatch.Decimals()` is new.
+- `ProjectExchange.Unpack` limits the unpacked size (`MaxUnpackedBytes`).
 - `Schema.Builder().Key(...)` called twice builds a composite key (previously the second call replaced the first).
 - An HTTP 401/403 from a service is an `AccessDeniedException` (was a `ConnectorException`).
 - Faster value hashing and comparison (same-type fast paths): inserts are about 5× faster.
