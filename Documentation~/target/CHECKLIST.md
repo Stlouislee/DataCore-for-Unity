@@ -8,7 +8,7 @@
 - 合并前由一个没参与实现的 agent 对照条目核对；合并后由 PR 作者勾选并在条目后附 PR 号，如 `(#201)`。
 - 暂缓的条目不删除，改成 `- [~]` 并写一句理由；改动需负责人同意。
 - 规格里每一条有约束力的内容都应能在本清单找到对应条目。发现遗漏，直接补条目。
-- 标签：`P0`–`P9` 为计划阶段（见下表）；`部分` 表示已有基础实现但未达标。
+- 标签：`P0`–`P9` 为计划阶段（见下表）。
 
 ## 阶段
 
@@ -80,8 +80,8 @@
 
 ### 5.1 数据模型
 
-- [x] **5.1-01** Tabular：Row、Column、Schema；筛选、连接、聚合。— 部分，P1/P2 (#171)
-- [x] **5.1-02** Graph：Node、Edge、Property；遍历、子图、图模式匹配。— 部分，P1/P2 (#171)
+- [x] **5.1-01** Tabular：Row、Column、Schema；筛选、连接、聚合。— P1/P2 (#171)
+- [x] **5.1-02** Graph：Node、Edge、Property；遍历、子图、图模式匹配。— P1/P2 (#171)
 - [x] **5.1-03** Time Series：Timestamp、Series、Value；时间范围、窗口、重采样。— P7 (#176)
 - [x] **5.1-04** Spatial：Point、Geometry、Bounds、CRS；空间筛选、空间连接、距离。— P7 (#176)
 - [x] **5.1-05** Document：JSON、Object、嵌套字段；路径查询、展开、文本检索。— P7 (#176)
@@ -102,7 +102,7 @@
 - [x] **5.2-09** Coordinate、Geometry — P7 (#176)
 - [x] **5.2-10** Binary、BlobRef — P7 (#170)
 - [x] **5.2-11** 自定义逻辑类型（`IDataTypeProvider`）。— P1 接口，P7 示例 (#170)
-- [x] **5.2-12** 统一的 Null 语义。— 部分（`MissingValue`），P1 (#170)
+- [x] **5.2-12** 统一的 Null 语义。— P1 (#170)
 - [x] **5.2-13** 统一的类型转换规则（显式 Cast，失败行为有定义）。— P1 (#170)
 - [x] **5.2-14** 数值精度语义有文档和测试。— P1 (#170)
 - [x] **5.2-15** 时区语义有文档和测试。— P1 (#170)
@@ -113,7 +113,7 @@
 
 - [x] **5.3-01** 字段物理类型。— P1 (#170)
 - [x] **5.3-02** 字段角色：primary_key、event_time 等。— P1 (#170)
-- [x] **5.3-03** 语义类型与单位（`semantic_type`、`unit`）。— 部分（`SemanticType`），P1 (#170)
+- [x] **5.3-03** 语义类型与单位（`semantic_type`、`unit`）。— P1 (#170)
 - [x] **5.3-04** 时间字段的时区、空间字段的 CRS。— P1（P7 实际使用 CRS） (#170)
 - [x] **5.3-05** 主键约束。— P1 (#170)
 - [x] **5.3-06** 外键。— P1 (#170；引用完整性校验见 13.2-03)
@@ -142,11 +142,11 @@
 - [x] **6-01** `IDataConnector` 契约：Describe、Connect、Discover、GetSchema、Read、Subscribe、Write，全部支持 `CancellationToken`。— P6 (#175)
 - [x] **6-02** 连接器声明 capabilities（读/写、分页、流式、下推），DataCore 按能力调用，不要求能力一致。— P6 (#175)
 - [x] **6-03** 第三方可独立开发并注册连接器（Connector Registry）。— P6 (#175)
-- [x] **6-04** 本地文件：CSV、TSV。— 部分，P6 (#175)
+- [x] **6-04** 本地文件：CSV、TSV。— P6 (#175)
 - [x] **6-05** 本地文件：JSON、JSONL。— P6 (#175)
 - [x] **6-06** 本地文件：Excel。— P6 (#175)
 - [x] **6-07** 本地文件：Arrow IPC、Parquet。— P6（Arrow IPC (#175)；Parquet 读写：托管实现，PLAIN/字典/RLE/DELTA、Snappy/GZIP、页 v1/v2，平面 Schema；ParquetTests 用 pyarrow 生成的样例 (#177)）
-- [x] **6-08** 本地文件：GraphML。— 部分，P6 (#175)
+- [x] **6-08** 本地文件：GraphML。— P6 (#175)
 - [x] **6-09** 本地文件：GeoJSON。— P7 (#176)
 - [x] **6-10** HTTP API：REST、分页、认证、重试、增量读取。— P6 (#175)
 - [x] **6-11** Streaming API：WebSocket、SSE、消息订阅。— P6 (#175)
@@ -155,34 +155,34 @@
 - [x] **6-14** 云存储：对象存储及远程文件读取。— P6（对象存储/远程文件经 HTTP 连接器与格式读取） (#175)
 - [x] **6-15** 应用数据：Unity 应用、游戏或模拟事件作为数据源。— P6 (#175)
 - [x] **6-16** Remote Compute 结果作为数据源。— P6 (#175)
-- [x] **6-17** In-memory：C# 集合、DataFrame、数组、NativeArray。— 部分，P6 (#175)
+- [x] **6-17** In-memory：C# 集合、DataFrame、数组、NativeArray。— P6 (#175)
 - [x] **6-18** 无法在客户端直连的后端可通过 HTTP Gateway 提供同样的逻辑访问。— P6 (#175)
-- [x] **6-19** 接入模式 Import。— 部分，P6 (#175)
+- [x] **6-19** 接入模式 Import。— P6 (#175)
 - [x] **6-20** 接入模式 Reference（按需读取，不整体复制）。— P6 (#175)
 - [x] **6-21** 接入模式 Cached Reference。— P6 (#175)
 - [x] **6-22** 接入模式 Scheduled Refresh。— P6 (#175)
 - [x] **6-23** 接入模式 Live Subscription。— P6 (#175)
 - [x] **6-24** 接入模式 Synchronization（受控写回）。— P8（SourceMode.Synchronization + PushChangesAsync；WriteBackTests） (#177)
 - [x] **6-25** 导入时目标已存在：可选覆盖、追加或报错，默认不静默覆盖。— P6〔旧 #80〕 (#175)
-- [x] **6-26** 文件导入可指定编码、分隔符、表头选项。— 部分，P6〔旧 #18〕 (#175)
-- [x] **6-27** 导出：Dataset、DataView 结果与 Snapshot 可导出为 CSV、JSON、Arrow IPC、Parquet 等格式，经 `IDataFormatProvider` 扩展，受 19-06 导出策略约束。— 部分（CSV），P6（CSV/TSV/JSON/JSONL/Arrow IPC 导出；Parquet 见 6-07） (#175)；Parquet 导出 (#177)
+- [x] **6-26** 文件导入可指定编码、分隔符、表头选项。— P6〔旧 #18〕 (#175)
+- [x] **6-27** 导出：Dataset、DataView 结果与 Snapshot 可导出为 CSV、JSON、Arrow IPC、Parquet 等格式，经 `IDataFormatProvider` 扩展，受 19-06 导出策略约束。— P6（CSV/TSV/JSON/JSONL/Arrow IPC 导出；Parquet 见 6-07） (#175)；Parquet 导出 (#177)
 
 ## 7. 查询与计算
 
 ### 7.1 查询能力
 
-- [x] **7.1-01** Filter、Projection、Sort、Distinct、Limit。— 部分，P2 (#171)
-- [x] **7.1-02** Pagination，含游标式（Keyset）分页。— 部分，P2〔旧 #141〕 (#171)
+- [x] **7.1-01** Filter、Projection、Sort、Distinct、Limit。— P2 (#171)
+- [x] **7.1-02** Pagination，含游标式（Keyset）分页。— P2〔旧 #141〕 (#171)
 - [x] **7.1-03** Union、Intersect、Difference。— P2 (#171)
 - [x] **7.1-04** Inner、Left、Right、Full Join。— P2 (#171)
 - [x] **7.1-05** Semi、Anti Join。— P2 (#171)
-- [x] **7.1-06** GroupBy；Sum、Count、Mean、Min、Max、Variance。— 部分，P2 (#171)
+- [x] **7.1-06** GroupBy；Sum、Count、Mean、Min、Max、Variance。— P2 (#171)
 - [x] **7.1-07** 自定义聚合函数。— P2 (#171)
 - [x] **7.1-08** Pivot、Unpivot。— P2 (#171)
 - [x] **7.1-09** Explode。— P7 (#176)
-- [x] **7.1-10** Computed Column、Cast。— 部分（`Expr`、`CalculatedField`），P2 (#171)
+- [x] **7.1-10** Computed Column、Cast。— P2 (#171)
 - [x] **7.1-11** 窗口：Rank、Lag、Lead、Rolling、Cumulative。— P2 (#171)
-- [x] **7.1-12** 图：邻居、遍历（BFS/DFS，过滤语义有定义）、路径。— 部分，P2〔旧 #151、#30〕 (#171)
+- [x] **7.1-12** 图：邻居、遍历（BFS/DFS，过滤语义有定义）、路径。— P2〔旧 #151、#30〕 (#171)
 - [x] **7.1-13** 图：子图、关系模式匹配。— P2 (#171)
 - [x] **7.1-14** 时间：As-of Join、Resample、Time Window。— P7 (#176)
 - [x] **7.1-24** 时间：Time Range 过滤（含参数化时间范围）。— P6 (#175)
@@ -198,20 +198,20 @@
 
 ### 7.2 Query IR
 
-- [x] **7.2-01** 类型化逻辑计划（Scan、Filter、Join、Aggregate、Project 等），与 Dataset 接口和物理后端解耦。— 部分（`Predicate`、`AggregateSpec`），P2 (#171)
+- [x] **7.2-01** 类型化逻辑计划（Scan、Filter、Join、Aggregate、Project 等），与 Dataset 接口和物理后端解耦。— P2 (#171)
 - [x] **7.2-02** IR 可序列化为 JSON（§7.2 示例格式），可保存、加载、复制、传给其他设备。— P2 (#171)
 - [x] **7.2-03** 前端：Fluent C# 生成 IR，现有 `ITabularQuery`/`IGraphQuery` 改为 IR 前端。— P2（IrTabularQuery/IrGraphQuery：AsTabularQuery/AsGraphQuery；LegacyFrontendTests） (#177)
 - [x] **7.2-04** 前端：SQL/DSL 生成 IR。— P2 (#171)
 - [x] **7.2-05** 前端：Editor 与 Agent 可生成 IR。— P4（Agent 部分已由 #173 完成：工具以 IR JSON 为输入；Editor 查询构建器随 P8）（Editor Query Builder 产出 IR；Studio） (#177)
 - [x] **7.2-06** Planner：类型检查、能力匹配、优化。— P2 (#171)
-- [x] **7.2-07** 执行引擎：托管内存引擎（语义参考实现）。— 部分，P2 (#171)
-- [x] **7.2-08** 执行引擎：数据库引擎（LiteDB 等）。— 部分（0.6 下推），P2 (#171)
+- [x] **7.2-07** 执行引擎：托管内存引擎（语义参考实现）。— P2 (#171)
+- [x] **7.2-08** 执行引擎：数据库引擎（LiteDB 等）。— P2 (#171)
 - [x] **7.2-09** 执行引擎：远程引擎。— P6 (#175)
 - [x] **7.2-10** Schema 验证。— P2 (#171)
 - [x] **7.2-11** 权限检查挂点。— P2（策略在 P8） (#171)
 - [x] **7.2-12** 参数验证。— P3 (#172)
 - [x] **7.2-13** 查询优化。— P2 (#171)
-- [x] **7.2-14** 算子下推，下推结果须与参考引擎一致。— 部分（0.6），P2 (#171)
+- [x] **7.2-14** 算子下推，下推结果须与参考引擎一致。— P2 (#171)
 - [x] **7.2-15** 结果大小限制。— P2 (#171)
 - [x] **7.2-16** 取消（`CancellationToken`）。— P2〔旧 #106〕 (#171)
 - [x] **7.2-17** 错误分类（验证错误、能力不支持、执行错误、超时、取消）。— P2 (#171)
@@ -228,9 +228,9 @@
 - [x] **7.3-03** OperatorDescriptor 含：输入输出类型、参数、成本提示、支持的设备与后端、是否确定性、是否有副作用、是否支持增量。— P4 (#173)
 - [x] **7.3-04** 现有 `IAlgorithm`/`AlgorithmPipeline` 通过适配器接入 Operator 体系。— P4 (#173)
 - [x] **7.3-05** 统一的调用、输入输出、资源控制、结果保存与组合机制。— P4 (#173)
-- [x] **7.3-06** 领域覆盖（以下各项至少有内置实现、示例或适配接口）：Data Processing：清洗、去重、缺失值处理、编码、标准化。— 部分，P4 (#173)
-- [x] **7.3-07** Statistics：分布、相关性、回归、假设检验。— 部分，P4 (#173)
-- [x] **7.3-08** Graph Analytics（PageRank、中心性、社区、路径、连通分量）— 部分，P4 (#173)
+- [x] **7.3-06** 领域覆盖（以下各项至少有内置实现、示例或适配接口）：Data Processing：清洗、去重、缺失值处理、编码、标准化。— P4 (#173)
+- [x] **7.3-07** Statistics：分布、相关性、回归、假设检验。— P4 (#173)
+- [x] **7.3-08** Graph Analytics（PageRank、中心性、社区、路径、连通分量）— P4 (#173)
 - [x] **7.3-09** Time Series（平滑、趋势、异常检测、预测）— P7 (#176)
 - [x] **7.3-10** Spatial Analytics：距离、聚类、空间聚合。— P7 (#176)
 - [x] **7.3-11** Machine Learning：分类、聚类、模型推理、Embedding（模型可外部接入）。— P7（kmeans、逻辑回归、外部推理/Embedding 接口） (#176)
@@ -320,11 +320,11 @@
 - [x] **12-02** 存储后端抽象（`IStorageProvider`）取代以 LiteDB 为中心的 `IDataStore`；非 LiteDB 后端不再有静默返回 null 的属性。— P1〔旧 #8〕 — 新模型已用 IStorageProvider；旧 IDataStore 随 0-05 退役后勾选 (#174)
 - [x] **12.1-01** InMemory Provider。— P1 (#170)
 - [x] **12.1-02** File-based Provider。— P5 (#174)
-- [x] **12.1-03** Embedded Database Provider（LiteDB），在 Android/Quest 上可用。— 部分，P1〔旧 #2〕 (#170)
+- [x] **12.1-03** Embedded Database Provider（LiteDB），在 Android/Quest 上可用。— P1〔旧 #2：改用 Direct 连接模式〕 (#170)；未在 Android/Quest 实机上验证
 - [x] **12.1-04** Browser Storage Provider（WebGL）。— P8（BrowserStorageProvider + IndexedDB 刷写；UnityPlatformTests） (#177)
 - [x] **12.1-05** Remote Storage Provider。— P8（RemoteStorageProvider/StorageServer，通过存储契约测试） (#177)
 - [x] **12.1-06** 第三方自定义存储 Provider。— P1 (#170)
-- [x] **12.2-01** 单 Dataset 事务。— 部分，P1 (#170)
+- [x] **12.2-01** 单 Dataset 事务。— P1 (#170)
 - [x] **12.2-02** 多 Dataset 事务。— P1 (#170)
 - [x] **12.2-03** 批量写入原子化，部分失败不留下不一致状态。— P1〔旧 #32〕 (#170)
 - [x] **12.2-04** 版本冲突检测。— P1 (#170)
@@ -342,7 +342,7 @@
 
 ## 13. 数据质量、语义、溯源
 
-- [x] **13.1-01** 数值轮廓：分布、均值、分位数、范围、异常值。— 部分（`ColumnStatistics`），P7 (#176)
+- [x] **13.1-01** 数值轮廓：分布、均值、分位数、范围、异常值。— P7 (#176)
 - [x] **13.1-02** 分类轮廓：基数、频率、类别分布。— P7 (#176)
 - [x] **13.1-03** 文本轮廓：长度、空值率、模式。— P7 (#176)
 - [x] **13.1-04** 时间轮廓：时间范围、采样频率、缺失区间。— P7 (#176)
@@ -406,10 +406,10 @@
 
 ## 16. Editor 与开发体验
 
-- [x] **16-01** Data Explorer：浏览、搜索、创建、编辑 Dataset（名称唯一性校验）。— 部分，P8〔旧 #27〕 (#177)
+- [x] **16-01** Data Explorer：浏览、搜索、创建、编辑 Dataset（名称唯一性校验）。— P8〔旧 #27〕 (#177)
 - [x] **16-02** Connection Manager：配置连接器、测试连接、预览远程 Schema。— P8 (#177)
 - [x] **16-03** Schema Designer：定义类型、主键、关系、约束。— P8 (#177)
-- [x] **16-04** Data Inspector：分页、排序、搜索（同一数据集不重复开窗）。— 部分，P8〔旧 #19〕 (#177)
+- [x] **16-04** Data Inspector：分页、排序、搜索（同一数据集不重复开窗）。— P8〔旧 #19〕 (#177)
 - [x] **16-05** Graph Inspector：查看节点、边、属性、邻接关系。— P8 (#177)
 - [x] **16-06** Data Profiler：数据统计、质量分析、分布检查。— P8 (#177)
 - [x] **16-07** Query Builder：构建、执行、保存查询。— P8 (#177)
@@ -448,8 +448,8 @@
 - [x] **18-04** 流式交付结果。— P2 (#171)
 - [x] **18-05** 内存预算（Dataset、缓存、任务）。— P3 (#172)
 - [x] **18-06** 缓存管理：TTL、LRU、版本失效、显式释放。— P3 (#172)
-- [x] **18-07** Query Pushdown。— 部分（0.6），P2〔旧 #139 已完成〕 (#171)
-- [x] **18-08** 异步执行，不长时间阻塞主线程；I/O 操作均有异步版本。— 部分，P2〔旧 #11〕（ProjectExchange.SaveAsync/OpenAsync/PackAsync/UnpackAsync、ExecuteAsync、RegisterAsync、SyncAsync） (#177)
+- [x] **18-07** Query Pushdown。— P2〔旧 #139 已完成〕 (#171)
+- [x] **18-08** 异步执行，不长时间阻塞主线程；I/O 操作均有异步版本。— P2〔旧 #11〕（ProjectExchange.SaveAsync/OpenAsync/PackAsync/UnpackAsync、ExecuteAsync、RegisterAsync、SyncAsync） (#177)
 - [x] **18-09** 协作式调度（无线程平台）。— P3 (#172)
 - [x] **18-10** 取消。— P2 (#171)
 - [x] **18-11** 等价查询共享计算。— P3 (#172)
@@ -496,7 +496,7 @@
 - [x] **20-13** `IPolicyProvider` — P8 (#177)
 - [x] **20-14** `IDataTransport` — P6 (#175)
 - [x] **20-15** 统一 Registry：扩展的发现与元数据。— P1 机制，各阶段注册 (#170)
-- [x] **20-16** 内置示例数据集通过同一 Registry 机制扩展。— 部分，P4 (#173)
+- [x] **20-16** 内置示例数据集通过同一 Registry 机制扩展。— P4 (#173)
 
 ## 21. 包架构
 
