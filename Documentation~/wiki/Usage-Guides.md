@@ -188,8 +188,18 @@ await live.PublishAsync(new Dictionary<string, object> { ["machine"] = "m1", ["t
   so it works in WebGL). After a lost connection it reconnects with backoff. It subscribes again when
   the broker kept no session, and resends unacknowledged QoS 1 messages. A QoS 1 duplicate (DUP, same
   identifier, topic and payload) is acknowledged but delivered once.
-- **Refused credentials** (CONNACK 4 or 5) raise `AccessDeniedException` (`access_denied`). A
-  subscription then stops with state `Failed` instead of retrying.
+- **Liveness**: a connection on which nothing arrives for 1.5 × keep-alive is treated as dead, even
+  while the client is still sending. Writes time out (`WriteTimeout`), and so does a write-back
+  (`ConnectionOptions.Timeout`, default 30 s), so nothing waits forever on a broker that is down.
+- **Only current subscriptions are delivered.** A persistent session may still hold old filters or
+  queued messages; those are acknowledged but not delivered. Subscribing or unsubscribing while
+  offline is sent on the next connect.
+- **Refused credentials** (CONNACK 4 or 5), a subscription refused after a reconnect (SUBACK 0x80) and
+  configuration errors (a missing credential, a password without `username`) stop a subscription
+  with state `Failed` instead of retrying. Refusals are reported as `AccessDeniedException` (`access_denied`).
+- **One subscription per `client_id`**: a second live subscription on a connector with a fixed
+  `client_id` is refused, because the two would take the broker session from each other. Use one
+  connector, each with its own id, per subscription.
 - **Properties**:
   - `client_id`, `clean_session`, `username`, `keep_alive` (seconds).
   - `qos` (subscribe, default 1), `publish_qos` (default 1), `retain`.

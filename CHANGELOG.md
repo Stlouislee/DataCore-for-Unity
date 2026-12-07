@@ -32,6 +32,9 @@
   - Passes `ConnectionOptions.CredentialKey` to transports.
   - Refused credentials stop a subscription with state `Failed` instead of retrying forever.
   - Shows a self-healing transport's reconnects in its status (`IConnectionStatusSource`).
+  - Configuration errors (missing credential, bad settings) stop a subscription with `Failed`.
+  - A second live subscription under a fixed `client_id` is refused.
+  - Writes are bounded by `ConnectionOptions.Timeout` (default 30 s).
 
 ## 0.15.0 (P8 — sync, security, editor, platforms)
 
