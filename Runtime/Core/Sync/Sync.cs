@@ -433,6 +433,8 @@ namespace AroAro.DataCore.Sync
             if (pending.Count == 0) return false;
             // Sending data off the device is an export (SPEC §19 受控导出).
             _context.Security.Demand(DataAction.Export, "dataset", dataset, audit: true);
+            foreach (var f in table.Schema.Fields.Where(f => f.HasRole(FieldRoles.Sensitive)))
+                _context.Security.Demand(DataAction.ReadSensitive, "dataset", dataset, f.Name);   // sending them off the device needs the right to read them
             bool refused = false;
             foreach (var batch in pending.Select((r, i) => (r, i)).GroupBy(x => x.i / Math.Max(1, t.Options.PageSize), x => x.r))
             {

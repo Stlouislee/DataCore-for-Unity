@@ -111,11 +111,33 @@ namespace AroAro.DataCore.Quality
         {
             options ??= new ProfileOptions();
             var d = _context.Datasets[dataset];
+            _context.Security.Demand(Security.DataAction.Read, "dataset", d.Name);
             string key = d.Id + "|" + options.Key;
-            lock (_cache) if (_cache.TryGetValue(key, out var cached) && cached.Version == d.Version) return cached;
-            var p = Compute(d, options);
-            lock (_cache) _cache[key] = p;
-            return p;
+            DataProfile p;
+            lock (_cache) _cache.TryGetValue(key, out p);
+            if (p == null || p.Version != d.Version)
+            {
+                p = Compute(d, options);
+                lock (_cache) _cache[key] = p;
+            }
+            // Statistics describe the values: sensitive fields the caller may not read show counts only (SPEC §19).
+            var schema = d is DataTable t ? t.Schema : ((DataGraph)d).NodeSchema;
+            var masked = _context.Security.MaskedFields(d.Name, schema);
+            return masked.Count == 0 ? p : Redact(p, masked);
+        }
+
+        private static DataProfile Redact(DataProfile p, HashSet<string> masked)
+        {
+            var r = new DataProfile(p.Dataset, p.Version, p.IsExact, p.ProfiledRows, p.TotalRows) { EstimatedBytes = p.EstimatedBytes, LastModified = p.LastModified };
+            foreach (var kv in p.Graph) r.Graph[kv.Key] = kv.Value;
+            foreach (var f in p.Fields)
+            {
+                if (!masked.Contains(f.Name)) { r.Fields.Add(f); continue; }
+                var h = new FieldProfile(f.Name, f.Type, f.Kind) { Count = f.Count, Missing = f.Missing };
+                h.Metrics["masked"] = true;
+                r.Fields.Add(h);
+            }
+            return r;
         }
 
         private DataProfile Compute(Dataset d, ProfileOptions o)

@@ -201,4 +201,35 @@ public class SecurityTests : IDisposable
         Assert.Equal("application", _ctx.Security.Current.Id);
         Assert.Throws<AccessDeniedException>(() => _ctx.Security.SignIn("bad"));
     }
+
+    [Fact]
+    public void Sensitive_Values_Do_Not_Leak_Through_Profiles_Validation_Or_Sync()
+    {
+        using (_ctx.Security.As(Analyst))
+        {
+            var p = _ctx.Profiles.Get("staff");
+            Assert.Equal(true, p["salary"].Metrics["masked"]);
+            Assert.DoesNotContain("ada@x.org", p.ToJson().ToJson());
+            Assert.Contains("name", p.ToJson().ToJson());
+        }
+        using (_ctx.Security.As(Hr)) Assert.True(_ctx.Profiles.Get("staff")["salary"].Metrics.ContainsKey("max"));   // allowed: full statistics
+
+        _ctx.Validation.Add(AroAro.DataCore.Quality.ValidationRule.Pattern("staff", "email", "[a-z]+@y[.]org"));
+        var report = _ctx.Validation.Run("staff", reportDataset: null);
+        Assert.NotEmpty(report.Issues);
+        Assert.All(report.Issues.Where(i => i.Field == "email"), i => { Assert.Null(i.Value); Assert.DoesNotContain("@", i.Message); });
+
+        // Sync: exporting a table with sensitive fields needs the right to read them.
+        using var device = DataContext.Create();
+        var people = device.Datasets.CreateTable("people", Schema.Builder().Key("id", DataType.Int32).Add(new Field("ssn", DataType.String).WithRole(FieldRoles.Sensitive)).Build());
+        people.Insert(R(("id", 1), ("ssn", "123")));
+        device.Security.AddPolicy(new RolePolicy().GrantAll("application")
+            .Grant("syncer", DataAction.Read).Grant("syncer", DataAction.Write).Grant("syncer", DataAction.Create).Grant("syncer", DataAction.Export));
+        var server = new AroAro.DataCore.Sync.SyncServer();
+        device.Sync.Track("people", server);
+        using (device.Security.As(new DataPrincipal("s", new[] { "syncer" })))
+            Assert.ThrowsAny<AccessDeniedException>(() => device.Sync.SyncAsync("people").GetAwaiter().GetResult());
+        Assert.Empty(server.ListAsync(default).Result);                                               // nothing left the device
+        Assert.Equal(1, device.Sync.SyncAsync("people").GetAwaiter().GetResult().Pushed);              // the application may
+    }
 }
