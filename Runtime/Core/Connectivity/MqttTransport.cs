@@ -118,6 +118,7 @@ namespace AroAro.DataCore.Connectivity
             {
                 var store = _platform.Credentials ?? throw new CapabilityNotSupportedException("credential-store", "no credential store is installed on this platform.");
                 o.Password = store.TryGet(key, out var secret) ? secret : throw new ResourceNotFoundException("credential", key);
+                if (o.Username == null) throw new ArgumentException("MQTT 3.1.1 sends a password only with a user name: set the 'username' property.");
             }
             o.WillTopic = Get("will_topic");
             if (o.WillTopic != null)
@@ -162,6 +163,8 @@ namespace AroAro.DataCore.Connectivity
                 client.MessageReceived += m => Message?.Invoke(m.Topic, m.Payload);
                 client.StatusChanged += s => StatusChanged?.Invoke(s);
                 client.Stopped += e => { if (e != null) Closed?.Invoke(e); };
+                // A subscription refused after a reconnect ends this connection's purpose: report it as access_denied.
+                client.SubscriptionRefused += (filter, denied) => Closed?.Invoke(denied);
             }
 
             public event Action<string, byte[]> Message;

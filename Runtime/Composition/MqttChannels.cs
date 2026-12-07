@@ -47,6 +47,7 @@ namespace AroAro.DataCore
                 if (endpoint.Tls)
                 {
                     bool any = Get(properties, "tls_allow_untrusted") == "true";
+                    if (any) DataCoreLog.Warning($"MQTT: tls_allow_untrusted=true for {endpoint.Host}:{endpoint.Port}: the server certificate is not checked. Use this for tests only.");
                     var ssl = new SslStream(stream, false, (s, cert, chain, errors) => any || errors == SslPolicyErrors.None);
                     using (ct.Register(() => ssl.Dispose()))
                         await ssl.AuthenticateAsClientAsync(Get(properties, "tls_server_name") ?? endpoint.Host, null, System.Security.Authentication.SslProtocols.None, false).ConfigureAwait(false);
@@ -112,6 +113,12 @@ namespace AroAro.DataCore
                     if (_ws.State != WebSocketState.Open && _ws.State != WebSocketState.CloseSent) return 0;
                     var r = await _ws.ReceiveAsync(new ArraySegment<byte>(buffer, offset, count), ct).ConfigureAwait(false);
                     if (r.MessageType == WebSocketMessageType.Close) return 0;
+                    if (r.MessageType == WebSocketMessageType.Text)
+                    {
+                        // MQTT over WebSocket is binary only: a text frame means the peer is not speaking MQTT (MQTT-6.0.0-1).
+                        try { await _ws.CloseOutputAsync(WebSocketCloseStatus.ProtocolError, "MQTT needs binary frames", CancellationToken.None).ConfigureAwait(false); } catch (Exception) { }
+                        throw new MqttProtocolException("a text WebSocket frame was received; MQTT over WebSocket uses binary frames only (MQTT-6.0.0-1).");
+                    }
                     if (r.Count > 0) return r.Count;
                 }
             }

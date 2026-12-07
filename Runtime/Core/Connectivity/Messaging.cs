@@ -165,12 +165,35 @@ namespace AroAro.DataCore.Connectivity
         /// <summary>The connection of the newest live subscription (writes reuse it).</summary>
         private IMessageConnection _live;
 
-        /// <summary>Publishes each row as one JSON object to the dataset's topic, in order.</summary>
+        /// <summary>Default bound on a write when <see cref="ConnectionOptions.Timeout"/> is not set.</summary>
+        public static readonly TimeSpan DefaultWriteTimeout = TimeSpan.FromSeconds(30);
+
+        /// <summary>
+        /// Publishes each row as one JSON object to the dataset's topic, in order. Bounded by
+        /// <see cref="ConnectionOptions.Timeout"/> (default 30 s): with the broker unreachable it fails with
+        /// <see cref="TimeoutException"/> instead of waiting forever.
+        /// </summary>
         public override async Task<WriteResult> WriteAsync(WriteRequest request, CancellationToken ct)
         {
             if (request.Operation == ChangeOperation.Delete) throw new CapabilityNotSupportedException("connector-delete:messages", "a message topic has no records to delete.");
             var topic = request.Dataset.Path;
             if (string.IsNullOrEmpty(topic) || MqttTopic.IsFilter(topic)) throw new ArgumentException($"Cannot publish to '{topic}': a write needs one topic, without wildcards.");
+            var timeout = Options.Timeout ?? DefaultWriteTimeout;
+            using (var bounded = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                var timer = Async.Delay(Platform, timeout, bounded.Token);
+                _ = timer.ContinueWith(t => { if (t.Status == TaskStatus.RanToCompletion) try { bounded.Cancel(); } catch (ObjectDisposedException) { } }, TaskScheduler.Default);
+                try { return await WriteCore(request, topic, bounded.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested && timer.Status == TaskStatus.RanToCompletion)
+                {
+                    throw new TimeoutException($"Publishing to '{topic}' did not complete within {timeout.TotalSeconds:0.#} s (is the broker reachable?).");
+                }
+                finally { if (!bounded.IsCancellationRequested) bounded.Cancel(); }
+            }
+        }
+
+        private async Task<WriteResult> WriteCore(WriteRequest request, string topic, CancellationToken ct)
+        {
             var conn = _live;
             bool own = conn == null;
             if (own)
@@ -207,7 +230,27 @@ namespace AroAro.DataCore.Connectivity
         public override async Task<DataResult> ReadAsync(ReadRequest request, CancellationToken ct)
             => new DataResult(await GetSchemaAsync(request.Dataset, ct).ConfigureAwait(false), Array.Empty<object[]>());
 
-        public override IDataSubscription Subscribe(SubscriptionRequest request) => new MessageSubscription(this, request);
+        private int _subscriptions;
+
+        /// <summary>
+        /// A live subscription. With a fixed <c>client_id</c> only one at a time: two connections under one
+        /// MQTT client id would take the session from each other endlessly (use one connector per topic, each with its own id).
+        /// </summary>
+        public override IDataSubscription Subscribe(SubscriptionRequest request)
+        {
+            if (Options["client_id"] != null)
+            {
+                if (Interlocked.Increment(ref _subscriptions) > 1)
+                {
+                    Interlocked.Decrement(ref _subscriptions);
+                    throw new InvalidOperationException($"This message connector already has a live subscription under client_id '{Options["client_id"]}'; two would take the broker session from each other. Use a separate connector with its own client_id.");
+                }
+                return new MessageSubscription(this, request, () => Interlocked.Decrement(ref _subscriptions));
+            }
+            return new MessageSubscription(this, request, null);
+        }
+
+        private static string Describe(Exception ex) => ex is DataCoreException d ? d.Code + ": " + d.Message : ex.Message;
 
         internal Schema FixedSchema => Options["schema"] != null ? Schema.Parse(Options["schema"]) : null;
 
@@ -219,7 +262,8 @@ namespace AroAro.DataCore.Connectivity
             private IMessageConnection _conn;
             private Schema _schema;
 
-            public MessageSubscription(MessageConnector c, SubscriptionRequest r) { _c = c; _r = r; _schema = c.FixedSchema; }
+            private Action _released;
+            public MessageSubscription(MessageConnector c, SubscriptionRequest r, Action released) { _c = c; _r = r; _schema = c.FixedSchema; _released = released; }
             public event Action<ChangeBatch> Changed;
             public event Action<ConnectionStatus> StatusChanged;
             public ConnectionStatus Status { get; private set; } = new ConnectionStatus(ConnectionState.Disconnected);
@@ -250,17 +294,17 @@ namespace AroAro.DataCore.Connectivity
                             if (_stop.IsCancellationRequested || Interlocked.CompareExchange(ref _conn, null, conn) != conn) return;
                             if (_c._live == conn) _c._live = null;
                             conn.Dispose();
-                            if (e is Security.AccessDeniedException denied) { Set(ConnectionState.Failed, denied.Code + ": " + denied.Message); return; }
+                            if (e != null && MqttClient.IsPermanent(e)) { Set(ConnectionState.Failed, Describe(e)); return; }
                             _ = ConnectLoop(first: false);
                         };
                         Set(ConnectionState.Connected);
                         return;
                     }
                     catch (OperationCanceledException) when (_stop.IsCancellationRequested) { return; }
-                    catch (Security.AccessDeniedException ex)
+                    catch (Exception ex) when (MqttClient.IsPermanent(ex))
                     {
-                        // Refused credentials are not a transient failure: retrying would only repeat the refusal.
-                        Set(ConnectionState.Failed, ex.Code + ": " + ex.Message);
+                        // Refused credentials, a missing credential, bad settings: retrying would only repeat the failure.
+                        Set(ConnectionState.Failed, Describe(ex));
                         return;
                     }
                     catch (Exception ex)
@@ -302,6 +346,7 @@ namespace AroAro.DataCore.Connectivity
                 var conn = Interlocked.Exchange(ref _conn, null);
                 if (conn != null && _c._live == conn) _c._live = null;
                 conn?.Dispose();
+                Interlocked.Exchange(ref _released, null)?.Invoke();
                 Set(ConnectionState.Disconnected);
             }
         }

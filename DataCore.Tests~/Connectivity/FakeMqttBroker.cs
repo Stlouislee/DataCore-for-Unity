@@ -14,10 +14,13 @@ internal sealed class PipeEnd : IByteChannel
 {
     private readonly BlockingBytes _in, _out;
     private readonly Action _close;
+    /// <summary>When it returns true, writes never complete (a stalled network).</summary>
+    public Func<bool> Stall = () => false;
     public PipeEnd(BlockingBytes @in, BlockingBytes @out, Action close) { _in = @in; _out = @out; _close = close; }
     public Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct) => _in.ReadAsync(buffer, offset, count, ct);
     public Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct)
     {
+        if (Stall()) return new TaskCompletionSource<bool>().Task;
         if (!_out.Write(buffer, offset, count)) throw new System.IO.IOException("pipe closed");
         return Task.CompletedTask;
     }
@@ -87,6 +90,12 @@ internal sealed class FakeMqttBroker
     private readonly List<Link> _links = new();
 
     public Dictionary<string, string> Users { get; } = new();
+    /// <summary>Filters starting with this are refused (SUBACK 0x80), as an ACL would.</summary>
+    public string ForbiddenPrefix { get; set; } = "forbidden";
+    /// <summary>Connection attempts fail (the broker is down).</summary>
+    public volatile bool RefuseDials;
+    /// <summary>Client writes stall (never complete).</summary>
+    public volatile bool StallWrites;
     public bool IgnorePings { get; set; }
     /// <summary>Client QoS 1 publishes to swallow without PUBACK (counts down).</summary>
     public int WithholdPubAcks;
@@ -97,12 +106,19 @@ internal sealed class FakeMqttBroker
 
     public Task<IByteChannel> Dial(CancellationToken ct)
     {
+        if (RefuseDials) return Task.FromException<IByteChannel>(new System.IO.IOException("broker unreachable"));
         var (client, server) = PipeEnd.Create();
+        client.Stall = () => StallWrites;
         var link = new Link { Channel = server };
         lock (_sync) _links.Add(link);
         _ = Serve(link);
         return Task.FromResult<IByteChannel>(client);
     }
+
+    public IReadOnlyList<string> SessionFilters(string clientId) { lock (_sync) return _sessions.TryGetValue(clientId, out var s) ? s.Filters.Keys.ToList() : new List<string>(); }
+
+    /// <summary>The live connections stop sending anything (a half-dead network); new ones behave.</summary>
+    public void SilenceAll() { lock (_sync) foreach (var l in _links) l.Silent = true; }
 
     public int SubscriptionCount(string clientId) { lock (_sync) return _sessions.TryGetValue(clientId, out var s) ? s.Filters.Count : 0; }
 
@@ -201,8 +217,8 @@ internal sealed class FakeMqttBroker
             case MqttSubscribePacket s:
                 lock (_sync) foreach (var (f, q) in s.Filters) link.Session.Filters[f] = Math.Min(q, 1);
                 var ack = new MqttSubAckPacket { PacketId = s.PacketId };
-                foreach (var (f, q) in s.Filters) ack.ReturnCodes.Add(f.StartsWith("forbidden", StringComparison.Ordinal) ? MqttSubAckPacket.Failure : (byte)Math.Min(q, 1));
-                lock (_sync) foreach (var (f, _) in s.Filters) if (f.StartsWith("forbidden", StringComparison.Ordinal)) link.Session.Filters.Remove(f);
+                foreach (var (f, q) in s.Filters) ack.ReturnCodes.Add(f.StartsWith(ForbiddenPrefix, StringComparison.Ordinal) ? MqttSubAckPacket.Failure : (byte)Math.Min(q, 1));
+                lock (_sync) foreach (var (f, _) in s.Filters) if (f.StartsWith(ForbiddenPrefix, StringComparison.Ordinal)) link.Session.Filters.Remove(f);
                 link.Send(ack);
                 break;
             case MqttUnsubscribePacket u:
@@ -245,8 +261,10 @@ internal sealed class FakeMqttBroker
         public IByteChannel Channel;
         public string ClientId;
         public Session Session;
+        public volatile bool Silent;
         public void Send(MqttPacket p)
         {
+            if (Silent) return;
             var b = MqttCodec.Encode(p);
             try { Channel.WriteAsync(b, 0, b.Length, CancellationToken.None).GetAwaiter().GetResult(); } catch (Exception) { }
         }

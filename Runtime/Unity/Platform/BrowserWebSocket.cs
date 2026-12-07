@@ -122,12 +122,23 @@ namespace AroAro.DataCore.UnityIntegration
         private byte[] _current;
         private int _pos;
         private bool _ended;
+        private Exception _error;
         private TaskCompletionSource<bool> _waiting;
 
         private BrowserWebSocketChannel(BrowserWebSocket ws)
         {
             _ws = ws;
-            ws.MessageReceived += (bytes, text) => { lock (_chunks) _chunks.Enqueue(bytes); Wake(); };
+            ws.MessageReceived += (bytes, text) =>
+            {
+                if (text)
+                {
+                    // MQTT over WebSocket is binary only (MQTT-6.0.0-1): close the connection.
+                    lock (_chunks) { _ended = true; _error = new MqttProtocolException("a text WebSocket frame was received; MQTT over WebSocket uses binary frames only."); }
+                    _ws.Dispose();
+                }
+                else lock (_chunks) _chunks.Enqueue(bytes);
+                Wake();
+            };
             ws.Closed += e => { lock (_chunks) _ended = true; Wake(); };
         }
 
@@ -151,7 +162,7 @@ namespace AroAro.DataCore.UnityIntegration
                     if (_current == null || _pos >= _current.Length)
                     {
                         if (_chunks.Count > 0) { _current = _chunks.Dequeue(); _pos = 0; }
-                        else if (_ended) return 0;
+                        else if (_ended) { if (_error != null) throw _error; return 0; }
                     }
                     if (_current != null && _pos < _current.Length)
                     {

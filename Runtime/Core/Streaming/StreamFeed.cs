@@ -92,13 +92,16 @@ namespace AroAro.DataCore.Streaming
 
         /// <summary>
         /// Publishes records to the source (write-back): only with <see cref="StreamFeedOptions.AllowPublish"/>
-        /// and the <c>WriteBack</c> permission on this stream; audited. Fields are the stream's declared fields.
+        /// and the <c>WriteBack</c> permission on this stream; audited; never inside a transaction. Fields are the
+        /// stream's declared fields. Bounded by the connection's <see cref="ConnectionOptions.Timeout"/> (default 30 s).
         /// </summary>
         public Task<WriteResult> PublishAsync(IEnumerable<IDictionary<string, object>> records, CancellationToken ct = default)
         {
             if (records == null) throw new ArgumentNullException(nameof(records));
             if (!_options.AllowPublish) throw new CapabilityNotSupportedException("stream-publish:" + Stream.Name, "stream feeds are read-only unless StreamFeedOptions.AllowPublish is set.");
             _context.Security.Demand(Security.DataAction.WriteBack, "stream", Stream.Name, audit: true);
+            if (_context.CurrentTransaction != null)
+                throw new InvalidOperationException($"Publishing from stream '{Stream.Name}' cannot join a DataCore transaction: the broker has its own consistency boundary (a message once sent is not rolled back).");
             var topic = PublishTopic;
             var rows = records.Select(rec => _schema.Fields.Select(f => rec.TryGetValue(f.Name, out var v) ? DataValues.Normalize(v, f.Type) : null).ToArray()).ToList();
             return _connector.WriteAsync(new WriteRequest(new DatasetRef(topic), ChangeOperation.Append, _schema, rows), ct);
