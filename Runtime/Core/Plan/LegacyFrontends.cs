@@ -81,8 +81,9 @@ namespace AroAro.DataCore.Plan
 
         public ITabularQuery OrderBy(string column) => With(new SortNode(_plan, new[] { new SortKey(Col(column)) }));
         public ITabularQuery OrderByDescending(string column) => With(new SortNode(_plan, new[] { new SortKey(Col(column), descending: true) }));
-        public ITabularQuery Skip(int count) => new IrTabularQuery(_context, _dataset, _plan, _columns, _skip + Math.Max(0, count), _limit.HasValue ? Math.Max(0, _limit.Value - count) : (long?)null);
-        public ITabularQuery Limit(int count) => new IrTabularQuery(_context, _dataset, _plan, _columns, _skip, _limit.HasValue ? Math.Min(_limit.Value, count) : count);
+        public ITabularQuery Skip(int count) => SkipBy(Math.Max(0, count));
+        private ITabularQuery SkipBy(int count) => new IrTabularQuery(_context, _dataset, _plan, _columns, _skip + Math.Max(0, count), _limit.HasValue ? Math.Max(0, _limit.Value - count) : (long?)null);
+        public ITabularQuery Limit(int count) { count = Math.Max(0, count); return new IrTabularQuery(_context, _dataset, _plan, _columns, _skip, _limit.HasValue ? Math.Min(_limit.Value, count) : count); }
         public ITabularQuery Page(int pageNumber, int pageSize) => Skip((Math.Max(1, pageNumber) - 1) * pageSize).Limit(pageSize);
         public ITabularQuery Select(params string[] columns) => new IrTabularQuery(_context, _dataset, _plan, columns, _skip, _limit);
 

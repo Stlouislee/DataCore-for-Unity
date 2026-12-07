@@ -72,7 +72,7 @@ public class RemoteStorageTests
     {
         var remote = new RemoteStore();
         remote.Server.IdentityProvider = new TokenIdentityProvider().Add("w", new DataPrincipal("writer", new[] { "w" })).Add("r", new DataPrincipal("reader", new[] { "r" }));
-        remote.Server.Policies.Add(new RolePolicy().Grant("w", DataAction.Read).Grant("w", DataAction.Write).Grant("r", DataAction.Read));
+        remote.Server.Policies.Add(new RolePolicy().Grant("w", DataAction.Read).Grant("w", DataAction.Write).Grant("w", DataAction.Create).Grant("r", DataAction.Read));
         using (var w = DataContext.Create(new DataContextOptions { Storage = remote.Provider("w") }))
             w.Datasets.CreateTable("t", Schema.Builder().Key("id", DataType.Int32).Build()).Insert(R(("id", 1)));
         using var r = DataContext.Create(new DataContextOptions { Storage = remote.Provider("r") });

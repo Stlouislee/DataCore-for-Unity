@@ -226,9 +226,15 @@ namespace AroAro.DataCore.Model
         /// <param name="onMainThread">Deliver through <see cref="DataCoreMainThread"/>.</param>
         /// <returns>Dispose to unsubscribe.</returns>
         public IDisposable Subscribe(Action<DataChangeSet> handler, string dataset = null, bool onMainThread = false)
+            => Add(handler, dataset, onMainThread, raw: false);
+
+        /// <summary>For DataCore's own components (views, sync, sources): unmasked values, whoever created them.</summary>
+        internal IDisposable SubscribeRaw(Action<DataChangeSet> handler, string dataset = null) => Add(handler, dataset, false, raw: true);
+
+        private IDisposable Add(Action<DataChangeSet> handler, string dataset, bool onMainThread, bool raw)
         {
             if (handler == null) throw new ArgumentNullException(nameof(handler));
-            var s = new Subscription(this, handler, dataset, onMainThread);
+            var s = new Subscription(this, handler, dataset, onMainThread, raw);
             lock (_sync)
             {
                 if (_disposed) throw new ObjectDisposedException(nameof(ChangeFeed));
@@ -309,8 +315,14 @@ namespace AroAro.DataCore.Model
             private readonly string _dataset;
             private readonly bool _onMainThread;
 
-            public Subscription(ChangeFeed feed, Action<DataChangeSet> handler, string dataset, bool onMainThread)
+            private readonly AroAro.DataCore.Security.DataPrincipal _principal;
+
+            private readonly bool _raw;
+
+            public Subscription(ChangeFeed feed, Action<DataChangeSet> handler, string dataset, bool onMainThread, bool raw)
             {
+                _raw = raw;
+                _principal = raw ? null : feed._context.Security.Current;   // a subscriber sees changes with the rights it had when it subscribed
                 _feed = feed;
                 _handler = handler;
                 _dataset = dataset;
@@ -318,6 +330,21 @@ namespace AroAro.DataCore.Model
             }
 
             public volatile bool Closed;
+
+            /// <summary>Sensitive values the subscriber may not read are delivered as null (SPEC §19).</summary>
+            private DataChangeSet Masked(DataChangeSet cs)
+            {
+                var sec = _feed._context.Security;
+                if (_raw || !sec.HasPolicies || cs.Changes.Count == 0 || !_feed._context.Datasets.TryGet(cs.DatasetName, out var ds)) return cs;
+                HashSet<string> hidden;
+                using (sec.As(_principal))
+                    hidden = sec.MaskedFields(ds.Name, ds is DataTable t ? t.Schema : ((DataGraph)ds).NodeSchema);
+                if (hidden.Count == 0) return cs;
+                var changes = cs.Changes.Select(c => new RecordChange(c.Collection, c.Key,
+                    c.Before == null ? null : AroAro.DataCore.Security.Masking.Mask(c.Before, hidden),
+                    c.After == null ? null : AroAro.DataCore.Security.Masking.Mask(c.After, hidden))).ToList();
+                return new DataChangeSet(cs.DatasetId, cs.DatasetName, cs.BaseVersion, cs.NewVersion, cs.Operation, changes, cs.EventTime, cs.ReceivedAt, cs.Source, cs.Schema, cs.TransactionId);
+            }
 
             public void Deliver(DataChangeSet cs)
             {
@@ -330,7 +357,7 @@ namespace AroAro.DataCore.Model
             private void Invoke(DataChangeSet cs)
             {
                 if (Closed) return;
-                try { _handler(cs); }
+                try { _handler(Masked(cs)); }
                 catch (Exception ex) { DataCoreLog.Exception(ex); }
             }
 

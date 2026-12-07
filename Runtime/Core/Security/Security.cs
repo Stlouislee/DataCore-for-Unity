@@ -25,6 +25,9 @@ namespace AroAro.DataCore.Security
 
         /// <summary>The app itself, when nobody signed in (policies decide what it may do).</summary>
         public static readonly DataPrincipal Application = new DataPrincipal("application", new[] { "application" });
+
+        /// <summary>An unauthenticated caller of a service.</summary>
+        public static readonly DataPrincipal Anonymous = new DataPrincipal("anonymous", new[] { "anonymous" });
         public override string ToString() => Id;
     }
 
@@ -121,16 +124,25 @@ namespace AroAro.DataCore.Security
 
         internal DataSecurity(DataContext context) { _context = context; }
 
+        private DataSecurity _parent;
+
+        /// <summary>
+        /// A workspace context shares its base's security: the same acting principal, policies, isolation
+        /// rules and audit log — data copied into a workspace keeps the rules it had (SPEC §19).
+        /// </summary>
+        internal void InheritFrom(DataSecurity parent) { _parent = parent; }
+
         public IIdentityProvider IdentityProvider { get; set; }
 
         /// <summary>The principal for code that did not say who it acts for.</summary>
         public DataPrincipal DefaultPrincipal { get; set; } = DataPrincipal.Application;
 
-        public DataPrincipal Current => _current.Value ?? DefaultPrincipal;
+        public DataPrincipal Current => _parent != null ? _parent.Current : _current.Value ?? DefaultPrincipal;
 
         /// <summary>Acts as <paramref name="principal"/> for the rest of this call flow (dispose to return).</summary>
         public IDisposable As(DataPrincipal principal)
         {
+            if (_parent != null) return _parent.As(principal);
             var previous = _current.Value;
             _current.Value = principal ?? throw new ArgumentNullException(nameof(principal));
             return new Scope(() => _current.Value = previous);
@@ -150,15 +162,21 @@ namespace AroAro.DataCore.Security
             _context.Extensions.Register(new ExtensionDescriptor(ExtensionPoints.Policy, policy.GetType().Name + "#" + Guid.NewGuid().ToString("N").Substring(0, 6), "1.0.0"), policy);
         }
 
-        public bool HasPolicies { get { lock (_policies) return _policies.Count > 0; } }
+        public bool HasPolicies { get { lock (_policies) return _policies.Count > 0 || (_parent?.HasPolicies ?? false); } }
 
         /// <summary>
         /// Operators that may run in this process. When set (non-empty), any other operator must run on an
         /// isolated backend (SPEC §19: 未受信任的算子只能经隔离 Provider 执行); built-ins are always trusted.
         /// </summary>
-        public bool RequireIsolationForUntrusted { get; set; }
+        public bool RequireIsolationForUntrusted { get => _requireIsolation || (_parent?.RequireIsolationForUntrusted ?? false); set => _requireIsolation = value; }
+        private bool _requireIsolation;
         public void Trust(string operatorName) { lock (_trusted) _trusted.Add(operatorName); }
-        public bool IsTrusted(string operatorName, bool builtIn) { if (builtIn) return true; lock (_trusted) return _trusted.Contains(operatorName); }
+        public bool IsTrusted(string operatorName, bool builtIn)
+        {
+            if (builtIn) return true;
+            lock (_trusted) if (_trusted.Contains(operatorName)) return true;
+            return _parent?.IsTrusted(operatorName, false) ?? false;
+        }
 
         public AccessDecision Decide(DataAction action, string kind, string resource, string field = null)
         {
@@ -170,7 +188,7 @@ namespace AroAro.DataCore.Security
                 var d = p.Authorize(req);
                 if (!d.Allowed) return d;
             }
-            return AccessDecision.Allow;
+            return _parent?.Decide(action, kind, resource, field) ?? AccessDecision.Allow;
         }
 
         /// <summary>Throws <see cref="AccessDeniedException"/> unless every policy allows; refusals (and audited actions) are logged.</summary>
@@ -195,6 +213,7 @@ namespace AroAro.DataCore.Security
 
         public void Audit(DataAction action, string kind, string resource, string field, bool allowed, string detail)
         {
+            if (_parent != null) { _parent.Audit(action, kind, "[" + _context.Name + "] " + resource, field, allowed, detail); return; }
             var e = new AuditEntry(DateTimeOffset.UtcNow, Current.Id, action, kind, resource, field, allowed, detail);
             lock (_audit)
             {

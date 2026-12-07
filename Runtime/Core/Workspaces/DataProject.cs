@@ -39,8 +39,8 @@ namespace AroAro.DataCore.Workspaces
             foreach (var d in context.Datasets.All)
             {
                 context.Security.Demand(Security.DataAction.Export, "dataset", d.Name, audit: true);
-                var schema = d is DataTable tt ? tt.Schema : ((DataGraph)d).NodeSchema;
-                foreach (var f in schema.Fields.Where(f => f.HasRole(FieldRoles.Sensitive))) context.Security.Demand(Security.DataAction.ReadSensitive, "dataset", d.Name, f.Name);
+                var schemas = d is DataTable tt ? new[] { tt.Schema } : new[] { ((DataGraph)d).NodeSchema, ((DataGraph)d).EdgeSchema };
+                foreach (var f in schemas.SelectMany(x => x.Fields).Where(f => f.HasRole(FieldRoles.Sensitive))) context.Security.Demand(Security.DataAction.ReadSensitive, "dataset", d.Name, f.Name);
             }
             // Everything is found through index files, so files an earlier save left behind are ignored on open.
             var datasets = WriteContext(fs, path, context, includeShared: true);

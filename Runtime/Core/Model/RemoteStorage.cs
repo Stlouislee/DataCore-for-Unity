@@ -148,15 +148,29 @@ namespace AroAro.DataCore.Model
 
         private (int, string) Commit(JsonNode c, DataPrincipal who)
         {
-            // Optimistic check: every dataset touched must still be at the version the writer saw.
-            foreach (var e in c.Required("expected").Members)
+            // Every dataset the commit touches is found here, not taken from the client's word (SPEC §19).
+            var expected = c.Required("expected").Members.ToDictionary(m => m.Key, m => m.Value, StringComparer.Ordinal);
+            var upserts = c.Required("catalog").Items.ToDictionary(d => d.Required("id").AsString(), d => d, StringComparer.Ordinal);
+            var dropped = new HashSet<string>(c.Required("dropped").Items.Select(x => x.AsString()), StringComparer.Ordinal);
+            var touched = new HashSet<string>(upserts.Keys.Concat(dropped).Concat(c.Required("writes").Items.Select(w => w.Required("dataset").AsString())), StringComparer.Ordinal);
+            foreach (var id in touched)
             {
-                long? current = _catalog.TryGetValue(e.Key, out var d) ? d["version"].AsInt64() : (long?)null;
-                long? seen = e.Value.IsNull ? (long?)null : e.Value.AsInt64();
-                if (current != seen) return (409, Err("conflict", $"dataset {e.Key} changed on the service (version {current?.ToString() ?? "none"}, expected {seen?.ToString() ?? "none"})."));
-                string name = d?.Required("name").AsString() ?? c.Required("catalog").Items.FirstOrDefault(x => x.Required("id").AsString() == e.Key)?.Required("name").AsString();
-                if (name != null && !Allowed(who, DataAction.Write, name)) return (403, Err("access_denied", $"Not allowed to write '{name}'."));
+                bool exists = _catalog.TryGetValue(id, out var d);
+                long? current = exists ? d["version"].AsInt64() : (long?)null;
+                long? seen = expected.TryGetValue(id, out var e) && !e.IsNull ? e.AsInt64() : (long?)null;
+                if (current != seen) return (409, Err("conflict", $"dataset {id} changed on the service (version {current?.ToString() ?? "none"}, expected {seen?.ToString() ?? "none"})."));
+                string name = exists ? d.Required("name").AsString() : upserts.TryGetValue(id, out var u) ? u.Required("name").AsString() : null;
+                if (name == null) return (400, Err("bad_request", $"writes to unknown dataset {id}."));
+                var action = dropped.Contains(id) ? DataAction.Drop : exists ? DataAction.Write : DataAction.Create;
+                if (!Allowed(who, action, name)) return (403, Err("access_denied", $"Not allowed to {action} '{name}'."));
+                if (upserts.TryGetValue(id, out var up) && up.Required("name").AsString() != name && !Allowed(who, DataAction.Create, up.Required("name").AsString()))
+                    return (403, Err("access_denied", $"Not allowed to rename to '{up.Required("name").AsString()}'."));
             }
+            // Names stay unique across the store.
+            var after = _catalog.Where(kv => !dropped.Contains(kv.Key)).ToDictionary(kv => kv.Key, kv => kv.Value.Required("name").AsString(), StringComparer.Ordinal);
+            foreach (var kv in upserts) after[kv.Key] = kv.Value.Required("name").AsString();
+            var dup = after.GroupBy(kv => kv.Value, StringComparer.Ordinal).FirstOrDefault(g => g.Count() > 1);
+            if (dup != null) return (409, Err("conflict", $"a dataset named '{dup.Key}' already exists."));
             var catalog = new Dictionary<string, JsonNode>(_catalog, StringComparer.Ordinal);
             var rows = new Dictionary<string, Dictionary<string, JsonNode>>(_rows, StringComparer.Ordinal);
             foreach (var id in c.Required("dropped").Items.Select(x => x.AsString()))
@@ -179,7 +193,8 @@ namespace AroAro.DataCore.Model
 
         private bool Allowed(DataPrincipal who, DataAction action, string dataset)
         {
-            if (who == null) return true;
+            if (Policies.Count == 0) return true;
+            who ??= DataPrincipal.Anonymous;   // policies without an identity provider: callers are anonymous, not trusted
             var req = new AccessRequest(who, action, "dataset", dataset);
             return Policies.All(p => p.Authorize(req).Allowed);
         }

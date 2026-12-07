@@ -113,15 +113,27 @@ namespace AroAro.DataCore.Workspaces
         }
 
         /// <summary>Opens a packed project into a new context on this device (any platform: no disk needed).</summary>
+        /// <summary>Largest total size an archive may expand to (protects against zip bombs). Default 2 GB.</summary>
+        public static long MaxUnpackedBytes { get; set; } = 2L * 1024 * 1024 * 1024;
+
         public static DataContext Unpack(byte[] archive, DataContextOptions options = null)
         {
             var fs = new InMemoryFileSystem();
+            long total = 0;
             using (var zip = new ZipArchive(new MemoryStream(archive ?? throw new ArgumentNullException(nameof(archive))), ZipArchiveMode.Read))
                 foreach (var e in zip.Entries.Where(e => e.Length > 0 || !e.FullName.EndsWith("/", StringComparison.Ordinal)))
                 {
                     var path = fs.Resolve("project/" + e.FullName);
                     if (!path.StartsWith("project/", StringComparison.Ordinal)) throw new InvalidDataException($"Entry '{e.FullName}' points outside the project.");
-                    using (var r = e.Open()) using (var w = fs.OpenWrite(path)) r.CopyTo(w);
+                    using (var r = e.Open()) using (var w = fs.OpenWrite(path))
+                    {
+                        var buf = new byte[81920]; int n;
+                        while ((n = r.Read(buf, 0, buf.Length)) > 0)
+                        {
+                            if ((total += n) > MaxUnpackedBytes) throw new InvalidDataException($"The archive expands beyond {MaxUnpackedBytes} bytes.");
+                            w.Write(buf, 0, n);
+                        }
+                    }
                 }
             return DataProject.Open("project", fs, options);
         }

@@ -118,7 +118,7 @@ namespace AroAro.DataCore.Connectivity
                     break;
                 case SourceMode.Synchronization:
                     await RefreshAsync(Options.IfExists, ct).ConfigureAwait(false);
-                    _local = Context.Changes.Subscribe(Track, Target);
+                    _local = Context.Changes.SubscribeRaw(Track, Target);
                     break;
                 case SourceMode.LiveSubscription:
                     await RefreshAsync(Options.IfExists, ct).ConfigureAwait(false);
@@ -132,7 +132,8 @@ namespace AroAro.DataCore.Connectivity
 
         private string _cursor;
         private IDisposable _local;
-        private readonly Dictionary<string, (RowKey Key, bool Inserted, bool Deleted)> _pending = new Dictionary<string, (RowKey, bool, bool)>(StringComparer.Ordinal);
+        private readonly Dictionary<string, (RowKey Key, bool Inserted, bool Deleted, long Seq)> _pending = new Dictionary<string, (RowKey, bool, bool, long)>(StringComparer.Ordinal);
+        private long _seq;
 
         /// <summary>Local changes not yet written back (Synchronization mode).</summary>
         public int PendingChanges { get { lock (_pending) return _pending.Count; } }
@@ -146,7 +147,7 @@ namespace AroAro.DataCore.Connectivity
                     var k = c.Key.ToStorageString();
                     bool wasNew = _pending.TryGetValue(k, out var prev) ? prev.Inserted : c.IsInsert;
                     if (c.IsDelete && wasNew) { _pending.Remove(k); continue; }   // created and removed locally: nothing to send
-                    _pending[k] = (c.Key, wasNew, c.IsDelete);
+                    _pending[k] = (c.Key, wasNew, c.IsDelete, ++_seq);
                 }
         }
 
@@ -160,17 +161,24 @@ namespace AroAro.DataCore.Connectivity
         {
             if (Mode != SourceMode.Synchronization) throw new InvalidOperationException($"'{Name}' is not in Synchronization mode.");
             var table = (DataTable)Context.Datasets[Target];
-            List<(string K, (RowKey Key, bool Inserted, bool Deleted) V)> items;
+            List<(string K, (RowKey Key, bool Inserted, bool Deleted, long Seq) V)> items;
             lock (_pending) items = _pending.Select(kv => (kv.Key, kv.Value)).ToList();
             if (items.Count == 0) return new WriteResult(0);
             var schema = table.Schema;
+            foreach (var f in schema.Fields.Where(f => f.HasRole(FieldRoles.Sensitive)))
+                Context.Security.Demand(Security.DataAction.ReadSensitive, "dataset", table.Name, f.Name);   // writing them out needs the right to read them
+            // Only what was sent is cleared: an edit made while the write was on its way stays pending.
+            void Done(IEnumerable<(string K, (RowKey Key, bool Inserted, bool Deleted, long Seq) V)> sentItems)
+            {
+                lock (_pending) foreach (var it in sentItems) if (_pending.TryGetValue(it.K, out var now) && now.Seq == it.V.Seq) _pending.Remove(it.K);
+            }
             object[] Row(DataRecord r) => schema.Fields.Select(f => r[f.Name]).ToArray();
             int written = 0;
             if (Descriptor.Name == "file")
             {
                 var all = table.Records.Select(Row).ToList();
                 written = (await WriteAsync(schema, all, ChangeOperation.Replace, ct).ConfigureAwait(false)).Written;
-                lock (_pending) foreach (var it in items) _pending.Remove(it.K);
+                Done(items);
                 return new WriteResult(written);
             }
             foreach (var group in new[]
@@ -185,7 +193,7 @@ namespace AroAro.DataCore.Connectivity
                     ? group.Items.Select(x => schema.Fields.Select(f => schema.PrimaryKey.Contains(f.Name) ? x.V.Key.Parts[schema.PrimaryKey.ToList().IndexOf(f.Name)] : null).ToArray()).ToList()
                     : group.Items.Select(x => table.Find(x.V.Key)).Where(r => r != null).Select(Row).ToList();
                 written += (await WriteAsync(schema, rows, group.Op, ct).ConfigureAwait(false)).Written;
-                lock (_pending) foreach (var it in group.Items) _pending.Remove(it.K);
+                Done(group.Items);
             }
             return new WriteResult(written);
         }

@@ -202,7 +202,8 @@ namespace AroAro.DataCore.Sync
 
         private bool Allowed(DataPrincipal who, DataAction action, string kind, string resource)
         {
-            if (who == null) return true;
+            if (Policies.Count == 0) return true;
+            who ??= DataPrincipal.Anonymous;   // policies without an identity provider: callers are anonymous, not trusted
             var req = new AccessRequest(who, action, kind, resource);
             return Policies.All(p => p.Authorize(req).Allowed);
         }

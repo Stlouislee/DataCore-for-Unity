@@ -363,6 +363,23 @@ namespace AroAro.DataCore.Plan
             }
         }
 
+        /// <summary>Demands Read on every dataset a view result read (through nested views too); returns sensitive field names the caller may not see.</summary>
+        private HashSet<string> ViewReadRights(QueryResult result, int depth)
+        {
+            var hidden = new HashSet<string>(StringComparer.Ordinal);
+            if (result == null || depth > 16) return hidden;
+            foreach (var name in result.DatasetVersions.Keys)
+            {
+                if (_context.Datasets.TryGet(name, out var ds))
+                {
+                    _context.Security.Demand(Security.DataAction.Read, "dataset", ds.Name);
+                    hidden.UnionWith(_context.Security.MaskedFields(ds.Name, ds is DataTable t ? t.Schema : ((DataGraph)ds).NodeSchema));
+                }
+                else if (_context.Views.TryGet(name, out var v)) hidden.UnionWith(ViewReadRights(v.Computation.Result, depth + 1));
+            }
+            return hidden;
+        }
+
         // ── Scans, with index lookup and pushdown ──────────────────
 
         private PhysicalNode Scan(ScanNode s, QueryEnvironment env, string path, ScalarExpr predicate, long? limit = null)
@@ -410,7 +427,15 @@ namespace AroAro.DataCore.Plan
                     env.DatasetsRead.Add(source.Name);
                     env.Stamps["view:" + source.Name] = stamp;
                     var vfields = snapshot.Schema.Fields.Select(f => new QueryField(f.Name, f.Type, q, f, source.Name)).ToList();
-                    PhysicalNode vnode = new ValuesScan(vfields, snapshot.Rows);
+                    // A view computes with its definer's rights; whoever reads it needs the rights to what it read (SPEC §19).
+                    var hidden = ViewReadRights(snapshot, 0);
+                    var vrows = snapshot.Rows;
+                    if (hidden.Count > 0)
+                    {
+                        var cols = snapshot.Schema.Fields.Select((f, i) => (f.Name, i)).Where(x => hidden.Contains(x.Name) || hidden.Any(h => x.Name.EndsWith("." + h, StringComparison.Ordinal))).Select(x => x.i).ToArray();
+                        if (cols.Length > 0) vrows = snapshot.Rows.Select(r => { var c = (object[])r.Clone(); foreach (var i in cols) c[i] = null; return c; }).ToList();
+                    }
+                    PhysicalNode vnode = new ValuesScan(vfields, vrows);
                     if (predicate != null) vnode = new FilterOp(vnode, exprs.CompilePredicate(predicate, new Scope(vfields), path), Describe(predicate));
                     if (limit.HasValue) vnode = new LimitOp(vnode, limit, 0);
                     return vnode;
@@ -1049,7 +1074,8 @@ namespace AroAro.DataCore.Plan
     {
         private readonly Array[] _columns;
         private readonly bool[][] _nulls;
-        private ColumnBatch(Schema schema, int count, Array[] columns, bool[][] nulls) { Schema = schema; Count = count; _columns = columns; _nulls = nulls; }
+        private readonly IReadOnlyList<object[]> _rows;
+        private ColumnBatch(Schema schema, int count, Array[] columns, bool[][] nulls, IReadOnlyList<object[]> rows) { Schema = schema; Count = count; _columns = columns; _nulls = nulls; _rows = rows; }
 
         public Schema Schema { get; }
         public int Count { get; }
@@ -1059,8 +1085,16 @@ namespace AroAro.DataCore.Plan
         /// <summary>Integer columns as longs.</summary>
         public long[] Longs(string field) => _columns[Index(field)] as long[] ?? throw new InvalidOperationException($"'{field}' is not an integer column.");
         public bool[] Bools(string field) => _columns[Index(field)] as bool[] ?? throw new InvalidOperationException($"'{field}' is not a bool column.");
-        /// <summary>Any column, values as they are.</summary>
-        public object[] Values(string field) => _columns[Index(field)] as object[] ?? Enumerable.Range(0, Count).Select(i => IsNull(field, i) ? null : _columns[Index(field)].GetValue(i)).ToArray();
+        /// <summary>Decimal columns exactly (no rounding through double).</summary>
+        public decimal[] Decimals(string field)
+        {
+            int c = Index(field);
+            if (Schema.Fields[c].Type.Kind != DataTypeKind.Decimal) throw new InvalidOperationException($"'{field}' is not a decimal column.");
+            return _rows.Select(r => r[c] is decimal d ? d : 0m).ToArray();
+        }
+
+        /// <summary>Any column, values exactly as the result holds them (type and precision kept).</summary>
+        public object[] Values(string field) { int c = Index(field); return _rows.Select(r => r[c]).ToArray(); }
         public bool IsNull(string field, int row) => _nulls[Index(field)][row];
 
         private int Index(string field) { int i = Schema.IndexOf(field); return i >= 0 ? i : throw new KeyNotFoundException($"No field '{field}'."); }
@@ -1102,7 +1136,7 @@ namespace AroAro.DataCore.Plan
                     }
                 }
             }
-            return new ColumnBatch(schema, n, cols, nulls);
+            return new ColumnBatch(schema, n, cols, nulls, rows);
         }
     }
 }

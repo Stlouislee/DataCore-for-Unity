@@ -204,7 +204,7 @@ namespace AroAro.DataCore.Sync
             {
                 if (_tracked.ContainsKey(dataset)) throw new InvalidOperationException($"'{dataset}' is already tracked.");
                 var t = new Tracked { Provider = provider, Options = options };
-                t.Subscription = _context.Changes.Subscribe(cs => Record(dataset, cs), dataset);
+                t.Subscription = _context.Changes.SubscribeRaw(cs => Record(dataset, cs), dataset);
                 _tracked[dataset] = t;
             }
             var state = Datasets.Find(dataset);
@@ -277,7 +277,13 @@ namespace AroAro.DataCore.Sync
         private void MarkPending(string dataset, string key, JsonNode before)
         {
             var row = Keys.Find(dataset, key);
-            if (row != null && row["pending"] != null) return;                              // the base stays the first value seen since the last sync
+            if (row != null && row["pending"] != null)
+            {
+                // Already waiting: the base stays the first value seen since the last sync; count the edit so an
+                // acknowledgement for an earlier state does not clear it.
+                Keys.Patch(new object[] { dataset, key }, Row(("seq", (row["seq"] as long? ?? 0L) + 1)));
+                return;
+            }
             Keys.Upsert(Row(("dataset", dataset), ("key", key), ("version", row?["version"] ?? 0L), ("pending", "yes"),
                 ("base", before?.ToJson()), ("conflict", row?["conflict"]), ("conflict_version", row?["conflict_version"])));
         }
@@ -323,7 +329,9 @@ namespace AroAro.DataCore.Sync
 
         /// <summary>Failures that mean "try again later" (network, service down) rather than a mistake or a refusal.</summary>
         private static bool IsUnreachable(Exception ex)
-            => !(ex is OperationCanceledException) && !(ex is AccessDeniedException) && (ex is Connectivity.ConnectorException || !(ex is DataCoreException));
+            => ex is Connectivity.ConnectorException || ex is System.IO.IOException || ex is TimeoutException
+               || ex.GetType().FullName == "System.Net.Http.HttpRequestException" || ex.GetType().FullName == "System.Net.Sockets.SocketException"
+               || (ex is AggregateException ag && ag.InnerExceptions.All(IsUnreachable));   // mistakes and refusals are thrown, not reported as "offline"
 
         private async Task PullAsync(string dataset, Tracked t, SyncResult result, CancellationToken ct)
         {
@@ -334,7 +342,14 @@ namespace AroAro.DataCore.Sync
             while (true)
             {
                 var page = await t.Provider.PullAsync(remote, since, cursor, t.Options.PageSize, ct).ConfigureAwait(false);
-                var table = page.Records.Count > 0 || _context.Datasets.Contains(dataset) ? TableOf(dataset, page, t) : null;
+                if (page.Records.Count > 0 && !_context.Datasets.Contains(dataset))
+                {
+                    // Not here yet: create it from the service's schema (awaited, never blocking the caller's thread).
+                    var info = (await t.Provider.ListAsync(ct).ConfigureAwait(false)).FirstOrDefault(d => d.Name == remote)
+                        ?? throw new ResourceNotFoundException("remote dataset", remote);
+                    _context.Datasets.CreateTable(dataset, Schema.FromJson(info.Schema, _context.Types));
+                }
+                var table = _context.Datasets.Contains(dataset) ? TableOf(dataset) : null;
                 // One transaction per page: the data and the progress marker commit together (resumable).
                 using (var tx = _context.BeginTransaction())
                 {
@@ -438,17 +453,25 @@ namespace AroAro.DataCore.Sync
             bool refused = false;
             foreach (var batch in pending.Select((r, i) => (r, i)).GroupBy(x => x.i / Math.Max(1, t.Options.PageSize), x => x.r))
             {
+                var sentSeq = batch.ToDictionary(r => (string)r["key"], r => r["seq"] as long? ?? 0L, StringComparer.Ordinal);
                 var changes = batch.Select(r =>
                 {
                     var current = table.Find(KeyParts(table, (string)r["key"]));
                     return new SyncPush((string)r["key"], current == null ? null : ValuesJson(table.Schema, current), (long)r["version"]);
                 }).ToList();
+                var sent = changes.ToDictionary(c => c.Key, c => c.Values, StringComparer.Ordinal);
                 var outcome = await t.Provider.PushAsync(remote, table.Schema.ToJson(_context.Types), changes, ct).ConfigureAwait(false);
                 // Acknowledged batch by batch: an interrupted push resends only what was not acknowledged.
                 using (var tx = _context.BeginTransaction())
                 {
                     foreach (var kv in outcome.Accepted)
-                        Keys.Upsert(Row(("dataset", dataset), ("key", kv.Key), ("version", kv.Value), ("pending", null), ("base", null), ("conflict", null), ("conflict_version", null)));
+                    {
+                        // Edited again while the push was on its way: keep it pending, now based on what the service has.
+                        bool editedSince = sentSeq.TryGetValue(kv.Key, out var seq) && (Keys.Find(dataset, kv.Key)?["seq"] as long? ?? 0L) != seq;
+                        Keys.Upsert(editedSince
+                            ? Row(("dataset", dataset), ("key", kv.Key), ("version", kv.Value), ("pending", "yes"), ("base", sent[kv.Key]?.ToJson()), ("conflict", null), ("conflict_version", null))
+                            : Row(("dataset", dataset), ("key", kv.Key), ("version", kv.Value), ("pending", null), ("base", null), ("conflict", null), ("conflict_version", null)));
+                    }
                     tx.Commit();
                 }
                 result.Pushed += outcome.Accepted.Count;
@@ -534,20 +557,16 @@ namespace AroAro.DataCore.Sync
                     .Add("cursor", DataType.String).Add("provider", DataType.String).Build(), "Sync progress per dataset");
             if (!_context.Datasets.Contains(KeysTable))
                 _context.Datasets.CreateTable(KeysTable, Schema.Builder().Key("dataset", DataType.String).Key("key", DataType.String).Add("version", DataType.Int64)
-                    .Add("pending", DataType.String).Add("base", DataType.String).Add("conflict", DataType.String).Add("conflict_version", DataType.Int64).Build(), "Sync state per record (outbox, versions, conflicts)");
+                    .Add("pending", DataType.String).Add("base", DataType.String).Add("conflict", DataType.String).Add("conflict_version", DataType.Int64).Add("seq", DataType.Int64).Build(), "Sync state per record (outbox, versions, conflicts)");
             if (!_context.Datasets.Contains(ArtifactsTable))
                 _context.Datasets.CreateTable(ArtifactsTable, Schema.Builder().Key("name", DataType.String).Add("hash", DataType.String).Build(), "Sync state per artifact");
         }
 
-        private DataTable TableOf(string dataset, SyncPage page = null, Tracked t = null)
+        private DataTable TableOf(string dataset)
         {
             if (_context.Datasets.TryGet(dataset, out var ds))
                 return ds as DataTable ?? throw new CapabilityNotSupportedException("sync-graph", $"'{dataset}' is a graph; sync works on tables (convert with graph_to_table).");
-            if (t == null) throw new ResourceNotFoundException("dataset", dataset);
-            // Not here yet: create it from the service's schema.
-            var info = t.Provider.ListAsync(CancellationToken.None).GetAwaiter().GetResult().FirstOrDefault(d => d.Name == (string)Datasets.Find(dataset)["remote"])
-                ?? throw new ResourceNotFoundException("remote dataset", dataset);
-            return _context.Datasets.CreateTable(dataset, Schema.FromJson(info.Schema, _context.Types));
+            throw new ResourceNotFoundException("dataset", dataset);
         }
 
         private void Write(DataTable table, string key, IDictionary<string, object> values)

@@ -31,7 +31,7 @@ namespace AroAro.DataCore.Workspaces
             Parent = parent;
             Context = context;
             Created = DateTimeOffset.UtcNow;
-            _changeSub = context.Changes.Subscribe(cs => Record("change", $"{cs.Operation} {cs.Changes.Count} record(s) → v{cs.NewVersion}", cs.DatasetName, cs.Source));
+            _changeSub = context.Changes.SubscribeRaw(cs => Record("change", $"{cs.Operation} {cs.Changes.Count} record(s) → v{cs.NewVersion}", cs.DatasetName, cs.Source));
         }
 
         internal WorkspaceManager Manager { get; }
@@ -292,6 +292,7 @@ namespace AroAro.DataCore.Workspaces
             var options = new DataContextOptions { Name = name, Storage = new EphemeralStorageProvider(), Platform = baseCtx.Platform };
             foreach (var p in baseCtx.Extensions.For(ExtensionPoints.DataType).Select(e => e.Instance).OfType<IDataTypeProvider>()) options.TypeProviders.Add(p);
             var ctx = DataContext.Create(options);
+            ctx.Security.InheritFrom(baseCtx.Security);
             foreach (var op in baseCtx.Operators.Custom) ctx.Operators.Register(op);
             return ctx;
         }

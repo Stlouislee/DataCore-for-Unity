@@ -29,7 +29,7 @@ namespace AroAro.DataCore.Reactive
         {
             Context = context;
             Diagnostics = context.Diagnostics;
-            _changeSub = context.Changes.Subscribe(OnDataChange);
+            _changeSub = context.Changes.SubscribeRaw(OnDataChange);
             context.Parameters.AnyChanged += _onParameter = p => InvalidateWhere("parameter:" + p.Name, "parameter change");
             context.Parameters.Removed += _onParameterRemoved = n => InvalidateWhere("parameter:" + n, "parameter removed");
             context.Selections.AnyChanged += _onSelection = s => InvalidateWhere("selection:" + s.Name, "selection change");
