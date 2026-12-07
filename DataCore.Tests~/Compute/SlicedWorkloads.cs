@@ -66,7 +66,7 @@ internal static class SlicedWorkloads
         var ts = ctx.Datasets.CreateTable("ts", Schema.Builder().Key("id", DataType.Int32).Add("road", DataType.String).Add("at", DataType.Timestamp).Add("speed", DataType.Float64).Add("count", DataType.Int64).Build());
         var t0 = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
         ts.InsertMany(Enumerable.Range(0, 6000 * scale).Where(i => i % 41 >= 5).Select(i => (IDictionary<string, object>)R(("id", i), ("road", "r" + (i % 3)),
-            ("at", t0.AddSeconds(i * 17 + rnd.Next(10))), ("speed", 30 + 20 * Math.Sin(i / 50.0) + rnd.NextDouble()), ("count", (long)rnd.Next(100)))));
+            ("at", t0.AddSeconds(i * 17 + rnd.Next(10))), ("speed", 30 + 20 * (Math.Abs(i % 200 - 100) / 50.0 - 1) + rnd.NextDouble()), ("count", (long)rnd.Next(100)))));
 
         // Points for spatial operators.
         var pts = ctx.Datasets.CreateTable("pts", Schema.Builder().Key("id", DataType.Int32).Add("g", DataType.Geometry).Build());

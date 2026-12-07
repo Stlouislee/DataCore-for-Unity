@@ -22,7 +22,8 @@ public class SlicedOperatorTests
     /// <summary>
     /// Bit-exact fingerprints of each operator's result, captured from the implementation before it
     /// was made sliceable (commit 698cd4f). The sliced form must do the same floating-point
-    /// operations in the same order.
+    /// operations in the same order. (The resample input avoids Math.Sin, whose last bits differ between
+    /// runtimes and operating systems; its fingerprint was captured the same way after that change.)
     /// </summary>
     private static readonly Dictionary<string, string> Golden = new Dictionary<string, string>
     {
@@ -34,7 +35,7 @@ public class SlicedOperatorTests
         ["linear_regression"] = "CC308E096B8F997CB9A0C8D0",
         ["logistic_regression"] = "60255FD93264A0187819EB32",
         ["linear_program"] = "10036D54D493CB148C4EE35A",
-        ["resample"] = "3DAE51F83EC79EFEEF1A5750",
+        ["resample"] = "1AA51AF0375BE4D8CCE3BC2A",
         ["spatial_cluster"] = "1FF91C62B225D25BF38EE35A",
         ["nearest"] = "CD03EEA382DC3D43162A8544",
     };
