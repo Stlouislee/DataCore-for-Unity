@@ -259,7 +259,7 @@ namespace AroAro.DataCore.Plan
                     {
                         var v = Columnar.Eval(a, ch, sel, n);
                         var o = new BoolVec(ch.Count);
-                        for (int k = 0; k < n; k++) { int i = sel == null ? k : sel[k]; o.Set(i, v.Get(i) is bool b ? (object)!b : null); }
+                        for (int k = 0; k < n; k++) { int i = sel == null ? k : sel[k]; if (v.Get(i) is bool b) o.Set(i, !b); else o.SetNull(i); }
                         return o;
                     }, a.Refs);
                 case UnaryOperator.Negate:
@@ -321,11 +321,10 @@ namespace AroAro.DataCore.Plan
                             for (int k = 0; k < n; k++)
                             {
                                 int i = sel == null ? k : sel[k];
-                                var xv = x.Get(i);
                                 if (!open[i]) { o.Set(i, !and); continue; }
                                 var yv = y.Get(i);
                                 if (yv is bool yb && yb != and) { o.Set(i, !and); continue; }
-                                o.Set(i, xv == null || yv == null ? null : (object)and);
+                                if (x.IsNull(i) || yv == null) o.SetNull(i); else o.Set(i, and);
                             }
                             return o;
                         }, Compiled.RefsOf(l, r));
@@ -500,9 +499,9 @@ namespace AroAro.DataCore.Plan
                     for (int k = 0; k < n; k++)
                     {
                         int i = sel == null ? k : sel[k];
-                        if (x.IsNull(i)) { o.Set(i, null); continue; }
+                        if (x.IsNull(i)) { o.SetNull(i); continue; }
                         bool hit = longs != null ? longs.Contains(lx[i]) : set.Contains(x.Get(i));
-                        o.Set(i, hit ? !neg : hasNull ? null : (object)neg);
+                        if (hit) o.Set(i, !neg); else if (hasNull) o.SetNull(i); else o.Set(i, neg);
                     }
                     return o;
                 }, operand.Refs);

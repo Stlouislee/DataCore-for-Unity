@@ -988,27 +988,28 @@ namespace AroAro.DataCore.Plan
             // boxed value in another): integral numbers share the long dictionary, as they are equal values.
             Group Lookup(object[] kv)
             {
-                Group g;
                 if (kv.Length == 0) { if (single == null) order.Add(single = NewGroup(Array.Empty<object>())); return single; }
-                if (kv.Length > 1)
-                {
-                    var key = new ValuesKey(kv);
-                    if (!byKey.TryGetValue(key, out g)) { byKey[key] = g = NewGroup(kv); order.Add(g); }
-                    return g;
-                }
-                var v = kv[0];
+                if (kv.Length == 1) return LookupOne(kv[0]);
+                var key = new ValuesKey(kv);
+                if (!byKey.TryGetValue(key, out var g)) { byKey[key] = g = NewGroup(kv); order.Add(g); }
+                return g;
+            }
+            // One key: no array per row, only when a group is created.
+            Group LookupOne(object v)
+            {
+                Group g;
                 if (v == null) { if (nullGroup == null) order.Add(nullGroup = NewGroup(new object[1])); return nullGroup; }
                 if (IntegralKey(v, out long l))
                 {
-                    if (!byLong.TryGetValue(l, out g)) { byLong[l] = g = NewGroup(kv); order.Add(g); }
+                    if (!byLong.TryGetValue(l, out g)) { byLong[l] = g = NewGroup(new[] { v }); order.Add(g); }
                     return g;
                 }
                 if (v is string str)
                 {
-                    if (!byString.TryGetValue(str, out g)) { byString[str] = g = NewGroup(kv); order.Add(g); }
+                    if (!byString.TryGetValue(str, out g)) { byString[str] = g = NewGroup(new[] { v }); order.Add(g); }
                     return g;
                 }
-                if (!byValue.TryGetValue(v, out g)) { byValue[v] = g = NewGroup(kv); order.Add(g); }
+                if (!byValue.TryGetValue(v, out g)) { byValue[v] = g = NewGroup(new[] { v }); order.Add(g); }
                 return g;
             }
             foreach (var ch in Children[0].RunChunks(env))
@@ -1056,6 +1057,8 @@ namespace AroAro.DataCore.Plan
                     {
                         if (!byLong.TryGetValue(longKey.Values[i], out g)) { byLong[longKey.Values[i]] = g = NewGroup(new[] { longKey.Get(i) }); order.Add(g); }
                     }
+                    else if (keys.Length == 0) g = single ?? Lookup(Array.Empty<object>());
+                    else if (keys.Length == 1) g = LookupOne(keys[0].Get(i));
                     else
                     {
                         var kv = new object[keys.Length];
