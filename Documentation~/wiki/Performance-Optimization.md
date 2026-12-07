@@ -62,6 +62,21 @@ A WebGL player has one thread, so anything that runs in one go freezes the page 
   help.
 - `Tools~/webgl-smoke.sh` measures all of this in a real WebGL build in headless Chromium.
 
+Measured with `Tools~/webgl-smoke.sh` (Unity 6000.4, WebGL release build, headless Chromium 145,
+default 2 ms budget; the workloads of `DataCore.Tests~/Compute/SlicedWorkloads.cs`):
+
+| Operator | In one go (main thread blocked) | Sliced: frames, DataCore time per frame p95 / max |
+| --- | --- | --- |
+| `pagerank` (1,500 nodes, 6,000 edges, 60 iterations) | 199 ms | 83 frames, 2.4 / 2.6 ms |
+| `betweenness_centrality` (200 nodes) | 317 ms | 136 frames, 2.7 / 3.1 ms |
+| `kmeans` (2,000 rows, k = 5) | 121 ms | 42 frames, 2.6 / 2.9 ms |
+| `spatial_cluster` (700 points) | 2,336 ms | 983 frames, 2.5 / 3.2 ms |
+| `nearest` (700 × 150) | 555 ms | 234 frames, 2.4 / 2.7 ms |
+
+Each sliced result equals the one-go result in the same player. DuckDB-Wasm in a worker ran the
+27-query conformance corpus with results equal to the managed engine; the first query (loading DuckDB
+from the CDN) took about 2.5 s, later ones 45–90 ms, and frames stayed at 16–27 ms meanwhile.
+
 ## Streams
 
 - Bound streams with `Retention` and `MaxRows`.
