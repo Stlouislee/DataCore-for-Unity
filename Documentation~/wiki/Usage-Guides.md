@@ -39,24 +39,50 @@ var orders = dc.Sources.Register("orders", new SqlConnector(connect, dialect), n
 });
 dc.Datasets.GetTable("orders").Patch(1L, new Dictionary<string, object> { ["qty"] = 5L });
 await orders.PushChangesAsync();   // one database transaction; WriteConflictException if the row changed meanwhile
-await orders.RefreshAsync();       // read the new versions back
 ```
 
-- **Modes**: `Reference` queries the table in place: filters (`=`, `<>`, `<`, `>`, `IN`, `IS NULL`, `AND`/`OR`/`NOT`)
-  and limits run in the database, everything else runs locally with the same results. `Import` copies it.
-  `Synchronization` imports it and writes local inserts, updates and deletes back on `PushChangesAsync`,
-  all or nothing.
-- **Safe SQL**: every value is a parameter and every identifier is quoted for the dialect. String
-  comparisons are only pushed down where the database compares like DataCore (ordinal, case-sensitive):
-  PostgreSQL and SQLite. MySQL and SQL Server default to case-insensitive collations, so DataCore filters
-  strings itself there.
+- **Modes**:
+  - `Reference` queries the table in place. Filters (`=`, `<>`, `<`, `>`, `IN`, `IS NULL`,
+    `AND`/`OR`/`NOT`) and limits run in the database; everything else runs locally with the same results.
+  - `Import` copies the table.
+  - `Synchronization` imports it and writes local inserts, updates and deletes back on
+    `PushChangesAsync`, all or nothing.
+- **Concurrency**: with `version_field` set (a numeric column, or a SQL Server `rowversion`), updates and
+  deletes only apply if the row still has the version that was read. Deletes are checked too. After a push
+  the local rows take the new versions, so the next edit does not raise a false conflict.
+- **Generated columns** are never written: identity, computed, `GENERATED ALWAYS` and rowversion columns.
+  New rows get their values from the database; refresh to see them.
+- **Safe SQL**: every value is a parameter and every identifier is quoted for the dialect.
+- **String filters** run in the database only where it compares like DataCore (ordinal, case-sensitive,
+  no padding):
+  - PostgreSQL: `text` and `varchar` only. `char(n)` pads, `citext` ignores case, and enums have no
+    `= text` operator.
+  - SQLite: with `COLLATE BINARY`, so `NOCASE` and `RTRIM` columns compare ordinally.
+  - MySQL and SQL Server default to case-insensitive collations, so DataCore filters strings itself there.
+- **Paging** is ordered by the primary key, or by every column when there is none, after the
+  `cursor_field` if one is set. Pages never skip or repeat rows. `page_size` must be positive.
+- **Timestamps without a time zone** (`timestamp`, `datetime`, `datetime2`) hold UTC wall-clock values.
+  They are written and compared that way whatever the session time zone. MySQL connections run with
+  `time_zone = '+00:00'` (`SqlDialect.SessionSetup`), so `TIMESTAMP` columns convert nothing.
 - **Discovery** reads tables, columns, nullability, primary keys and foreign keys from
   `information_schema` (SQLite: `pragma_table_info`, `pragma_foreign_key_list`).
-- **Types**: `SqlDialect.ColumnType(type)` gives the native column type for each DataCore type. Types
-  without a faithful counterpart (lists, structs, geometry; durations outside PostgreSQL; decimals in
-  SQLite) are refused with `CapabilityNotSupportedException`, never converted silently. Columns of a native
-  type DataCore cannot read (arrays, spatial types, …) are refused by name; read other fields, or expose
-  them through a view that casts them. JSON columns read as text with `SemanticType == "json"`.
+- **Types**: `SqlDialect.ColumnType(type)` gives the native column type for each DataCore type.
+  - **Refused with `CapabilityNotSupportedException`, never converted silently**: types without a
+    faithful counterpart (lists, structs, geometry; durations outside PostgreSQL; decimals in SQLite DDL).
+  - **Unreadable native types** are refused by column name: arrays, PostGIS and other spatial types,
+    `hstore`, `sql_variant`. Read other fields, or expose the column through a view that casts it.
+  - **Text-like types**: PostgreSQL enums and `citext` read as String. JSON columns read as text with
+    `SemanticType == "json"`.
+  - **Decimals**: `DECIMAL(p,s)` columns refuse a value with more than `s` decimal places or more than
+    `p − s` integer digits (`ConstraintViolationException`). The database would otherwise round or reject
+    it. When reading, values with more digits than .NET's decimal (28–29) are rounded to the nearest
+    decimal. Values beyond ±7.9e28 are refused with an error that names the column.
+  - **SQLite** follows its type-affinity rules:
+    - Any type name containing `INT` reads as Int64. `BOOL`/`BIT` read as Bool, `DATE` as Date,
+      `DATETIME`/`TIMESTAMP` as Timestamp, `UUID` as Uuid, `DECIMAL`/`NUMERIC` as Decimal.
+    - `CHAR`/`CLOB`/`TEXT` names read as String, `BLOB` as Binary, `REAL`/`FLOA`/`DOUB` as Float64.
+    - Columns with no declared type, or another numeric-affinity name such as `NUM`, are typed from the
+      values they store.
 - **Cancellation** calls `DbCommand.Cancel` on the running statement.
 
 ### Which driver

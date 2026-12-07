@@ -132,7 +132,16 @@ namespace AroAro.DataCore.Connectivity
 
         private string _cursor;
         private IDisposable _local;
-        private readonly Dictionary<string, (RowKey Key, bool Inserted, bool Deleted, long Seq)> _pending = new Dictionary<string, (RowKey, bool, bool, long)>(StringComparer.Ordinal);
+        private readonly Dictionary<string, Pending> _pending = new Dictionary<string, Pending>(StringComparer.Ordinal);
+
+        /// <summary>A tracked local change; <see cref="OldVersion"/> is the source version the row had when it was first changed.</summary>
+        private struct Pending
+        {
+            public RowKey Key; public bool Inserted; public bool Deleted; public long Seq; public object OldVersion;
+        }
+
+        /// <summary>The source's optimistic-concurrency column (connection property <c>version_field</c>), if any.</summary>
+        private string VersionField => Options.Connection?["version_field"];
         private long _seq;
 
         /// <summary>Local changes not yet written back (Synchronization mode).</summary>
@@ -145,9 +154,13 @@ namespace AroAro.DataCore.Connectivity
                 foreach (var c in cs.Changes)
                 {
                     var k = c.Key.ToStorageString();
-                    bool wasNew = _pending.TryGetValue(k, out var prev) ? prev.Inserted : c.IsInsert;
+                    bool known = _pending.TryGetValue(k, out var prev);
+                    bool wasNew = known ? prev.Inserted : c.IsInsert;
                     if (c.IsDelete && wasNew) { _pending.Remove(k); continue; }   // created and removed locally: nothing to send
-                    _pending[k] = (c.Key, wasNew, c.IsDelete, ++_seq);
+                    // The version the source had: taken before the first local edit, so later edits (and deletes) are checked against it.
+                    var vf = VersionField;
+                    object oldVersion = known ? prev.OldVersion : vf != null && c.Before != null && c.Before.Schema.Contains(vf) ? c.Before[vf] : null;
+                    _pending[k] = new Pending { Key = c.Key, Inserted = wasNew, Deleted = c.IsDelete, Seq = ++_seq, OldVersion = oldVersion };
                 }
         }
 
@@ -161,14 +174,14 @@ namespace AroAro.DataCore.Connectivity
         {
             if (Mode != SourceMode.Synchronization) throw new InvalidOperationException($"'{Name}' is not in Synchronization mode.");
             var table = (DataTable)Context.Datasets[Target];
-            List<(string K, (RowKey Key, bool Inserted, bool Deleted, long Seq) V)> items;
+            List<(string K, Pending V)> items;
             lock (_pending) items = _pending.Select(kv => (kv.Key, kv.Value)).ToList();
             if (items.Count == 0) return new WriteResult(0);
             var schema = table.Schema;
             foreach (var f in schema.Fields.Where(f => f.HasRole(FieldRoles.Sensitive)))
                 Context.Security.Demand(Security.DataAction.ReadSensitive, "dataset", table.Name, f.Name);   // writing them out needs the right to read them
             // Only what was sent is cleared: an edit made while the write was on its way stays pending.
-            void Done(IEnumerable<(string K, (RowKey Key, bool Inserted, bool Deleted, long Seq) V)> sentItems)
+            void Done(IEnumerable<(string K, Pending V)> sentItems)
             {
                 lock (_pending) foreach (var it in sentItems) if (_pending.TryGetValue(it.K, out var now) && now.Seq == it.V.Seq) _pending.Remove(it.K);
             }
@@ -187,24 +200,51 @@ namespace AroAro.DataCore.Connectivity
                 (Op: ChangeOperation.Upsert, Items: items.Where(x => !x.V.Inserted && !x.V.Deleted).ToList()),
                 (Op: ChangeOperation.Delete, Items: items.Where(x => x.V.Deleted).ToList())
             }.Where(g => g.Items.Count > 0).ToList();
-            List<object[]> Rows((ChangeOperation Op, List<(string K, (RowKey Key, bool Inserted, bool Deleted, long Seq) V)> Items) group)
-                => group.Op == ChangeOperation.Delete
-                    ? group.Items.Select(x => schema.Fields.Select(f => schema.PrimaryKey.Contains(f.Name) ? x.V.Key.Parts[schema.PrimaryKey.ToList().IndexOf(f.Name)] : null).ToArray()).ToList()
-                    : group.Items.Select(x => table.Find(x.V.Key)).Where(r => r != null).Select(Row).ToList();
+            var versionField = VersionField;
+            int vIndex = versionField != null ? schema.IndexOf(versionField) : -1;
+            List<object[]> Rows((ChangeOperation Op, List<(string K, Pending V)> Items) group)
+            {
+                var rows = new List<object[]>();
+                foreach (var x in group.Items)
+                {
+                    object[] row;
+                    if (group.Op == ChangeOperation.Delete)
+                        row = schema.Fields.Select(f => schema.PrimaryKey.Contains(f.Name) ? x.V.Key.Parts[schema.PrimaryKey.ToList().IndexOf(f.Name)] : null).ToArray();
+                    else if (table.Find(x.V.Key) is DataRecord r) row = Row(r);
+                    else continue;
+                    // Updates and deletes carry the version that was read, for the source's concurrency check.
+                    if (vIndex >= 0 && group.Op != ChangeOperation.Append && x.V.OldVersion != null) row[vIndex] = x.V.OldVersion;
+                    rows.Add(row);
+                }
+                return rows;
+            }
             if (Connector is ITransactionalWriteConnector tw)
             {
                 // All or nothing: one database transaction for the whole push; on failure everything stays pending.
                 CheckWrite();
-                written = (await tw.WriteAllAsync(groups.Select(g => new WriteRequest(Ref, g.Op, schema, Rows(g))).ToList(), ct).ConfigureAwait(false)).Written;
+                var result = await tw.WriteAllAsync(groups.Select(g => new WriteRequest(Ref, g.Op, schema, Rows(g))).ToList(), ct).ConfigureAwait(false);
                 Done(items);
-                return new WriteResult(written);
+                FollowVersions(table, result);
+                return result;
             }
             foreach (var group in groups)
             {
-                written += (await WriteAsync(schema, Rows(group), group.Op, ct).ConfigureAwait(false)).Written;
+                var result = await WriteAsync(schema, Rows(group), group.Op, ct).ConfigureAwait(false);
+                written += result.Written;
                 Done(group.Items);
+                FollowVersions(table, result);
             }
             return new WriteResult(written);
+        }
+
+        /// <summary>Takes the source's new row versions into the local copy (as a source write: not tracked), so the next edit is not a false conflict.</summary>
+        private void FollowVersions(DataTable table, WriteResult result)
+        {
+            var vf = VersionField;
+            if (vf == null || result.Versions.Count == 0 || !table.Schema.Contains(vf)) return;
+            var patches = result.Versions.Where(v => table.Find(v.Key.ToArray()) != null)
+                .Select(v => ((object)v.Key.ToArray(), (IDictionary<string, object>)new Dictionary<string, object> { [vf] = v.Version })).ToList();
+            if (patches.Count > 0) table.PatchMany(patches, new WriteOptions { Source = "source:" + Name });
         }
 
         private void OnTimer()

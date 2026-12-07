@@ -111,7 +111,11 @@ public abstract class RealDatabaseSuite : IDisposable
         if (string.IsNullOrEmpty(ConnectionString)) return;
         foreach (var v in _views) try { Exec($"DROP VIEW {Q(v)}"); } catch (DbException) { }
         foreach (var t in _created) try { Exec($"DROP TABLE {Q(t)}"); } catch (DbException) { }
+        foreach (var sql in Cleanup) try { Exec(sql); } catch (DbException) { }
     }
+
+    /// <summary>Statements run after the tables are dropped (e.g. DROP TYPE).</summary>
+    protected readonly List<string> Cleanup = new();
 
     private static string Canon(object v) => v switch
     {
@@ -361,11 +365,11 @@ public abstract class RealDatabaseSuite : IDisposable
         Ctx.Sources.Register("remote", sql, new SourceOptions { Mode = SourceMode.Reference, Dataset = t, Connection = options });
         var all = Ctx.Queries.Execute(Query.From("remote").Plan);
         Assert.Equal(Enumerable.Range(1, 60).Select(i => (long)i), all.Column<long>("id").OrderBy(x => x));
-        var pages = log.Select(c => c.Text).Where(s => s.StartsWith("SELECT * FROM", StringComparison.Ordinal) || s.StartsWith("SELECT TOP", StringComparison.Ordinal)).ToList();
+        var pages = log.Select(c => c.Text).Where(s => s.Contains($" FROM {Q(t)}") && !s.Contains("COUNT(")).ToList();
         Assert.Equal(3, pages.Count);
         if (Dialect.LimitStyle == "top")
         {
-            Assert.StartsWith("SELECT TOP (26) * FROM", pages[0]);
+            Assert.StartsWith("SELECT TOP (26) ", pages[0]);
             Assert.EndsWith($"ORDER BY {Q("id")} OFFSET 25 ROWS FETCH NEXT 26 ROWS ONLY", pages[1]);
             Assert.EndsWith($"ORDER BY {Q("id")} OFFSET 50 ROWS FETCH NEXT 26 ROWS ONLY", pages[2]);
         }
@@ -474,11 +478,14 @@ public abstract class RealDatabaseSuite : IDisposable
         Assert.Equal(("gear", 10L, 1L), db[3]);                // untouched
         Assert.Equal(("spring 弹簧", 3L, 1L), db[4]);
 
-        // After a refresh the local versions match again and the next edit goes through.
-        await src.RefreshAsync();
+        // The local copy takes the new versions from the push: the next edit goes through without a refresh.
+        Assert.Equal(2L, local.Find(1L)["version"]);
+        Assert.Equal(1L, local.Find(4L)["version"]);
+        Assert.Equal(0, src.PendingChanges);                   // following the versions is not a local edit
         local.Patch(1L, R(("qty", 8L)));
         await src.PushChangesAsync();
         Assert.Equal(("bolt", 8L, 3L), Remote(t)[1]);
+        Assert.Equal(3L, local.Find(1L)["version"]);
     }
 
     [SkippableFact]
@@ -498,11 +505,11 @@ public abstract class RealDatabaseSuite : IDisposable
         Assert.Equal(("gear", 99L, 2L), db[3]);                 // the other writer's change stands
         Assert.Equal(2, src.PendingChanges);                    // nothing is lost locally
 
-        Exec($"DELETE FROM {Q(t)} WHERE {Q("id")} = 1");        // removed remotely, edited locally
-        await src.RefreshAsync();                               // (refresh is a source write: not tracked)
-        local.Patch(2L, R(("qty", 1L)));
-        Exec($"DELETE FROM {Q(t)} WHERE {Q("id")} = 2");
-        var gone = await Assert.ThrowsAsync<WriteConflictException>(() => src.PushChangesAsync());
+        // Edited locally, removed remotely.
+        var (t2, src2) = Items("wb_conflict2");
+        Ctx.Datasets.GetTable("wb_conflict2").Patch(2L, R(("qty", 1L)));
+        Exec($"DELETE FROM {Q(t2)} WHERE {Q("id")} = 2");
+        var gone = await Assert.ThrowsAsync<WriteConflictException>(() => src2.PushChangesAsync());
         Assert.Contains("deleted", gone.Message);
     }
 
@@ -528,6 +535,110 @@ public abstract class RealDatabaseSuite : IDisposable
         Assert.True(db.ContainsKey(6));
         Assert.Equal(("nut-2", 10L, 2L), db[2]);
         Assert.Equal(("bolt", 5L, 2L), db[1]);
+    }
+
+    [SkippableFact]
+    public async Task Write_Back_Checks_The_Version_Of_Deletes()
+    {
+        Require();
+        var (t, src) = Items("wb_delete");
+        var local = Ctx.Datasets.GetTable("wb_delete");
+        Exec($"UPDATE {Q(t)} SET {Q("qty")} = 42, {Q("version")} = {Q("version")} + 1 WHERE {Q("id")} = 3");   // edited remotely
+        local.Delete(3L);                                       // deleted locally from the stale copy
+        local.Delete(2L);                                       // a clean delete in the same push
+        var ex = await Assert.ThrowsAsync<WriteConflictException>(() => src.PushChangesAsync());
+        Assert.Equal(new object[] { 3L }, ex.Key);
+        var db = Remote(t);
+        Assert.Equal(("gear", 42L, 2L), db[3]);                 // the remote edit is not lost
+        Assert.True(db.ContainsKey(2));                         // and the other delete was rolled back
+        Assert.Equal(2, src.PendingChanges);
+
+        // Edited, then deleted locally: still checked against the version that was read.
+        var (t2, src2) = Items("wb_delete2");
+        var local2 = Ctx.Datasets.GetTable("wb_delete2");
+        local2.Patch(1L, R(("qty", 1L)));
+        local2.Delete(1L);
+        Exec($"UPDATE {Q(t2)} SET {Q("version")} = 7 WHERE {Q("id")} = 1");
+        await Assert.ThrowsAsync<WriteConflictException>(() => src2.PushChangesAsync());
+        Exec($"UPDATE {Q(t2)} SET {Q("version")} = 1 WHERE {Q("id")} = 1");
+        Assert.Equal(1, (await src2.PushChangesAsync()).Written);
+        Assert.False(Remote(t2).ContainsKey(1));
+    }
+
+    // ── review fixes: decimals, paging ───────────────────────────
+
+    /// <summary>Native types for a column with more fractional digits than .NET's decimal, and one with a larger magnitude (null: not applicable).</summary>
+    protected virtual (string Fraction, string Large, string LargeValue)? WideDecimals => null;
+
+    [SkippableFact]
+    public async Task Decimals_That_Do_Not_Fit_Are_Refused_And_Wide_Ones_Read_Clearly()
+    {
+        Require();
+        Skip.If(Dialect.TypeAffinity, "SQLite has no fixed-point decimal column");
+        var t = Table("money");
+        Exec($"CREATE TABLE {Q(t)} ({Q("id")} BIGINT NOT NULL PRIMARY KEY, {Q("amount")} DECIMAL(10,2))");
+        var schema = Schema.Builder().Add("id", DataType.Int64).Add("amount", DataType.Decimal).Build();
+        var sql = Connector();
+        Task Write(long id, decimal v) => sql.WriteAsync(new WriteRequest(new DatasetRef(t), ChangeOperation.Append, schema, new List<object[]> { new object[] { id, v } }), default);
+        await Write(1, 12.50m);                                // trailing zeros are not extra places
+        await Write(2, 12345678.99m);                          // exactly 8 + 2 digits
+        var scale = await Assert.ThrowsAsync<ConstraintViolationException>(() => Write(3, 1.234m));
+        Assert.Contains("would round", scale.Message);
+        var size = await Assert.ThrowsAsync<ConstraintViolationException>(() => Write(4, 123456789.5m));
+        Assert.Contains("integer digits", size.Message);
+        Assert.Equal(2L, Convert.ToInt64(Scalar($"SELECT COUNT(*) FROM {Q(t)}")));
+        var read = await sql.ReadAsync(new ReadRequest(new DatasetRef(t)), default);
+        Assert.Equal(new[] { 12.5m, 12345678.99m }, read.Rows.OrderBy(r => (long)r[0]).Select(r => (decimal)r[1]));
+
+        if (WideDecimals is not (var frac, var large, var largeValue)) return;
+        var w = Table("wide");
+        Exec($"CREATE TABLE {Q(w)} ({Q("id")} BIGINT NOT NULL PRIMARY KEY, {Q("frac")} {frac}, {Q("big")} {large})");
+        Exec($"INSERT INTO {Q(w)} ({Q("id")}, {Q("frac")}, {Q("big")}) VALUES (1, 1.123456789012345678901234567890, {largeValue})");
+        var fracOnly = await sql.ReadAsync(new ReadRequest(new DatasetRef(w)) { Fields = new[] { "id", "frac" } }, default);
+        Assert.Equal(decimal.Parse("1.123456789012345678901234567890", CultureInfo.InvariantCulture), fracOnly.Rows[0][1]);   // rounded to the nearest decimal
+        var bigEx = await Assert.ThrowsAsync<ConnectorException>(() => sql.ReadAsync(new ReadRequest(new DatasetRef(w)), default));
+        Assert.Contains($"'{w}.big'", bigEx.Message);
+        Assert.Contains("outside the range of a .NET decimal", bigEx.Message);
+    }
+
+    [SkippableFact]
+    public void Paging_Without_A_Key_Or_With_Cursor_Ties_Reads_Every_Row_Exactly_Once()
+    {
+        Require();
+        var t = Table("nokey");
+        Exec($"CREATE TABLE {Q(t)} ({Q("grp")} INTEGER NOT NULL, {Q("label")} {Dialect.ColumnType(DataType.String)} NOT NULL)");
+        var expected = new List<string>();
+        for (int i = 0; i < 30; i++)
+        {
+            var label = "r" + (i % 7);                          // duplicates in every column
+            Exec($"INSERT INTO {Q(t)} ({Q("grp")}, {Q("label")}) VALUES ({i % 3}, '{label}')");
+            expected.Add((i % 3) + "|" + label);
+        }
+        expected.Sort(StringComparer.Ordinal);
+        List<string> ReadAll(ConnectionOptions o)
+        {
+            var sql = Connector(o);
+            var rows = new List<string>();
+            string token = null;
+            int pages = 0;
+            do
+            {
+                var page = sql.ReadAsync(new ReadRequest(new DatasetRef(t)) { PageToken = token }, default).GetAwaiter().GetResult();
+                rows.AddRange(page.Rows.Select(r => Convert.ToInt64(r[0]) + "|" + r[1]));
+                token = page.NextPageToken;
+                Assert.True(++pages < 50, "paging did not end");
+            } while (token != null);
+            rows.Sort(StringComparer.Ordinal);
+            return rows;
+        }
+        var plain = new ConnectionOptions(); plain["page_size"] = "4";
+        Assert.Equal(expected, ReadAll(plain));
+        var cursor = new ConnectionOptions(); cursor["page_size"] = "4"; cursor["cursor_field"] = "grp";
+        Assert.Equal(expected, ReadAll(cursor));
+
+        var zero = new ConnectionOptions(); zero["page_size"] = "0";
+        var ex = Assert.Throws<ArgumentException>(() => Connector(zero).ReadAsync(new ReadRequest(new DatasetRef(t)), default).GetAwaiter().GetResult());
+        Assert.Contains("page_size", ex.Message);
     }
 
     // ── 9B-07 cancellation and timeout ───────────────────────────
@@ -586,10 +697,88 @@ public sealed class PostgreSqlDatabaseTests : RealDatabaseSuite
     protected override string SlowView(string name) => $"CREATE VIEW {Q(name)} AS SELECT 1 AS id FROM pg_sleep(30)";
     protected override string UnsupportedColumnTable(string name) => $"CREATE TABLE {Q(name)} (id BIGINT PRIMARY KEY, shape INTEGER[]); INSERT INTO {Q(name)} VALUES (1, ARRAY[1,2])";
     protected override string JsonType => "jsonb";
+    protected override (string, string, string)? WideDecimals => ("numeric", "numeric", "1e40");
     protected override DataTypeKind ReadsBackAs(DataTypeKind k) => k switch
     {
         DataTypeKind.UInt32 => DataTypeKind.Int64, DataTypeKind.UInt64 => DataTypeKind.Decimal, _ => base.ReadsBackAs(k)
     };
+
+    [SkippableFact]
+    public async Task User_Defined_Types_Enum_And_Citext_Read_As_Text_Without_Unsafe_Pushdown()
+    {
+        Require();
+        var typeName = "dcmood_" + Guid.NewGuid().ToString("N").Substring(0, 6);
+        Exec("CREATE EXTENSION IF NOT EXISTS citext");
+        Exec("CREATE EXTENSION IF NOT EXISTS hstore");
+        Exec($"CREATE TYPE {Q(typeName)} AS ENUM ('happy', 'sad')");
+        Cleanup.Add($"DROP TYPE IF EXISTS {Q(typeName)}");
+        {
+            var t = Table("udt");
+            Exec($"CREATE TABLE {Q(t)} (id BIGINT PRIMARY KEY, mood {Q(typeName)}, name citext, tags hstore)");
+            Exec($"INSERT INTO {Q(t)} VALUES (1, 'happy', 'Alice', 'a=>1'), (2, 'sad', 'bob', NULL)");
+            var sql = Connector();
+            var log = Log(sql);
+            var schema = await Assert.ThrowsAsync<CapabilityNotSupportedException>(() => sql.GetSchemaAsync(new DatasetRef(t), default));
+            Assert.Contains($"'{t}.tags'", schema.Message);
+            Assert.Contains("hstore", schema.Message);
+            Ctx.Sources.Register("udt", sql, new SourceOptions { Dataset = t });
+            var read = await sql.ReadAsync(new ReadRequest(new DatasetRef(t)) { Fields = new[] { "id", "mood", "name" } }, default);
+            Assert.Equal(DataTypeKind.String, read.Schema["mood"].Type.Kind);
+            Assert.Equal(DataTypeKind.String, read.Schema["name"].Type.Kind);
+            Assert.Equal(new object[] { 1L, "happy", "Alice" }, read.Rows.Single(r => (long)r[0] == 1));
+            log.Clear();
+            var filter = new BinaryExpr(BinaryOperator.Equal, new ColumnExpr("name"), new LiteralExpr("alice"));
+            var r1 = await sql.ReadAsync(new ReadRequest(new DatasetRef(t)) { Fields = new[] { "id", "name" }, Filter = filter }, default);
+            Assert.False(r1.FilterApplied);                                    // citext ignores case: DataCore filters
+            Assert.DoesNotContain(log, c => c.Text.Contains($"FROM {Q(t)} WHERE"));
+            var r2 = await sql.ReadAsync(new ReadRequest(new DatasetRef(t)) { Fields = new[] { "id", "mood" }, Filter = new BinaryExpr(BinaryOperator.Equal, new ColumnExpr("mood"), new LiteralExpr("sad")) }, default);
+            Assert.False(r2.FilterApplied);                                    // enum = text has no operator: DataCore filters
+        }
+    }
+
+    [SkippableFact]
+    public void Char_Padding_Does_Not_Change_String_Filter_Results()
+    {
+        Require();
+        var t = Table("padded");
+        Exec($"CREATE TABLE {Q(t)} (id BIGINT PRIMARY KEY, code char(5), name varchar(20))");
+        Exec($"INSERT INTO {Q(t)} VALUES (1, 'ab', 'ab'), (2, 'abc', 'ab ')");
+        var sql = Connector();
+        var log = Log(sql);
+        Ctx.Sources.Register("local", Connector(), new SourceOptions { Mode = SourceMode.Import, Dataset = t, Target = "local" });
+        Ctx.Sources.Register("remote", sql, new SourceOptions { Dataset = t });
+        foreach (var (col, v) in new[] { ("code", "ab"), ("code", "ab   "), ("name", "ab"), ("name", "ab ") })
+        {
+            log.Clear();
+            var a = Ctx.Queries.Execute(Query.From("local").Where(col, Equal, v).Plan).Column<long>("id").OrderBy(x => x);
+            var b = Ctx.Queries.Execute(Query.From("remote").Where(col, Equal, v).Plan).Column<long>("id").OrderBy(x => x);
+            Assert.True(a.SequenceEqual(b), $"{col} = '{v}': import [{string.Join(",", a)}] vs reference [{string.Join(",", b)}]");
+            Assert.Equal(col == "name", log.Any(c => c.Text.Contains($"FROM {Q(t)} WHERE")));   // varchar is exact; char(n) pads, so DataCore filters
+        }
+    }
+
+    [SkippableFact]
+    public async Task Naive_Timestamps_Are_Utc_Whatever_The_Session_Time_Zone()
+    {
+        Require();
+        var oslo = new Npgsql.NpgsqlConnectionStringBuilder(ConnectionString) { Timezone = "Europe/Oslo" }.ConnectionString;
+        var t = Table("times");
+        Exec($"CREATE TABLE {Q(t)} (id BIGINT PRIMARY KEY, naive timestamp, zoned timestamptz)");
+        var sql = new SqlConnector(() => new Npgsql.NpgsqlConnection(oslo), Dialect);
+        var noon = new DateTimeOffset(2024, 6, 1, 12, 0, 0, TimeSpan.Zero);
+        var schema = Schema.Builder().Add("id", DataType.Int64).Add("naive", DataType.Timestamp).Add("zoned", DataType.Timestamp).Build();
+        await sql.WriteAsync(new WriteRequest(new DatasetRef(t), ChangeOperation.Append, schema, new List<object[]> { new object[] { 1L, noon, noon }, new object[] { 2L, noon.AddHours(2), noon.AddHours(2) } }), default);
+        Assert.Equal("2024-06-01 12:00:00", Scalar($"SELECT naive::text FROM {Q(t)} WHERE id = 1"));   // UTC wall clock, not shifted by Oslo's +02
+        var read = await sql.ReadAsync(new ReadRequest(new DatasetRef(t)), default);
+        var row = read.Rows.Single(r => (long)r[0] == 1);
+        Assert.Equal(noon, row[1]);
+        Assert.Equal(noon, row[2]);
+
+        var options = new ConnectionOptions(); options["cursor_field"] = "naive";
+        await sql.ConnectAsync(options, default);
+        var after = await sql.ReadAsync(new ReadRequest(new DatasetRef(t)) { Since = DataValues.ToCanonicalString(noon) }, default);
+        Assert.Equal(new[] { 2L }, after.Rows.Select(r => (long)r[0]));            // the cursor compares in UTC too
+    }
 }
 
 public sealed class MySqlDatabaseTests : RealDatabaseSuite
@@ -600,20 +789,110 @@ public sealed class MySqlDatabaseTests : RealDatabaseSuite
     protected override string SlowView(string name) => $"CREATE VIEW {Q(name)} AS SELECT 1 AS id, SLEEP(30) AS s";
     protected override string UnsupportedColumnTable(string name) => $"CREATE TABLE {Q(name)} (id BIGINT PRIMARY KEY, shape POINT); INSERT INTO {Q(name)} VALUES (1, POINT(1, 2))";
     protected override string JsonType => "JSON";
+    protected override (string, string, string)? WideDecimals => ("decimal(65,30)", "decimal(65,0)", "1" + new string('0', 34));
+
+    [SkippableFact]
+    public async Task Timestamp_Columns_Do_Not_Follow_The_Session_Time_Zone()
+    {
+        Require();
+        var t = Table("times");
+        Exec($"CREATE TABLE {Q(t)} (id BIGINT PRIMARY KEY, ts TIMESTAMP(6) NULL, dt DATETIME(6) NULL)");
+        var sql = Connector();
+        var noon = new DateTimeOffset(2024, 6, 1, 12, 0, 0, TimeSpan.Zero);
+        var schema = Schema.Builder().Add("id", DataType.Int64).Add("ts", DataType.Timestamp).Add("dt", DataType.Timestamp).Build();
+        await sql.WriteAsync(new WriteRequest(new DatasetRef(t), ChangeOperation.Append, schema, new List<object[]> { new object[] { 1L, noon, noon } }), default);
+        // Another client in +02:00 writes 14:00 local, i.e. 12:00 UTC, into the TIMESTAMP column.
+        Exec($"SET time_zone = '+02:00'; INSERT INTO {Q(t)} (id, ts) VALUES (2, '2024-06-01 14:00:00')");
+        Assert.Equal("2024-06-01 12:00:00.000000", Convert.ToString(Scalar($"SET time_zone = '+00:00'; SELECT CAST(ts AS CHAR) FROM {Q(t)} WHERE id = 1")));
+        var read = await sql.ReadAsync(new ReadRequest(new DatasetRef(t)), default);
+        Assert.Equal(noon, read.Rows.Single(r => (long)r[0] == 1)[1]);
+        Assert.Equal(noon, read.Rows.Single(r => (long)r[0] == 1)[2]);
+        Assert.Equal(noon, read.Rows.Single(r => (long)r[0] == 2)[1]);
+    }
+
+    [SkippableFact]
+    public async Task Unchanged_Upserts_Do_Not_Insert_When_The_Driver_Reports_Affected_Rows()
+    {
+        Require();
+        var t = Table("affected");
+        Exec($"CREATE TABLE {Q(t)} (id BIGINT PRIMARY KEY, name VARCHAR(20) NOT NULL)");
+        Exec($"INSERT INTO {Q(t)} VALUES (1, 'same')");
+        var cs = ConnectionString + ";UseAffectedRows=true";
+        var sql = new SqlConnector(() => new MySqlConnector.MySqlConnection(cs), Dialect);
+        var schema = Schema.Builder().Add("id", DataType.Int64).Add("name", DataType.String).PrimaryKey("id").Build();
+        var result = await sql.WriteAsync(new WriteRequest(new DatasetRef(t), ChangeOperation.Upsert, schema, new List<object[]> { new object[] { 1L, "same" }, new object[] { 2L, "new" } }), default);
+        Assert.Equal(2, result.Written);
+        Assert.Equal(2L, Convert.ToInt64(Scalar($"SELECT COUNT(*) FROM {Q(t)}")));
+    }
 }
 
 public sealed class SqlServerDatabaseTests : RealDatabaseSuite
 {
+    private static readonly Lazy<string> TestDatabase = new(() =>
+    {
+        var given = Environment.GetEnvironmentVariable("DATACORE_TEST_MSSQL");
+        using (var c = new Microsoft.Data.SqlClient.SqlConnection(given))
+        {
+            c.Open();
+            using var cmd = c.CreateCommand();
+            cmd.CommandText = "IF DB_ID('datacore_test') IS NULL CREATE DATABASE datacore_test";
+            cmd.ExecuteNonQuery();
+        }
+        return new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(given) { InitialCatalog = "datacore_test" }.ConnectionString;
+    });
+
     protected override string EnvVar => "DATACORE_TEST_MSSQL";
+    /// <summary>Tables go in a database of their own, not in <c>master</c>.</summary>
+    protected override string ConnectionString => string.IsNullOrEmpty(Environment.GetEnvironmentVariable(EnvVar)) ? null : TestDatabase.Value;
     protected override SqlDialect Dialect => SqlDialect.SqlServer;
     protected override DbConnection Connect() => new Microsoft.Data.SqlClient.SqlConnection(ConnectionString);
     protected override string SlowView(string name) => $"CREATE VIEW {Q(name)} AS SELECT COUNT_BIG(*) AS id FROM sys.all_objects a CROSS JOIN sys.all_objects b CROSS JOIN sys.all_objects c CROSS JOIN sys.all_objects d";
     protected override string UnsupportedColumnTable(string name) => $"CREATE TABLE {Q(name)} (id BIGINT PRIMARY KEY, shape GEOGRAPHY); INSERT INTO {Q(name)} VALUES (1, geography::Point(47.6, -122.3, 4326))";
     protected override string JsonType => "nvarchar(max)";
+    protected override (string, string, string)? WideDecimals => ("decimal(38,30)", "decimal(38,0)", "1" + new string('0', 37));
     protected override DataTypeKind ReadsBackAs(DataTypeKind k) => k switch
     {
         DataTypeKind.UInt32 => DataTypeKind.Int64, DataTypeKind.UInt64 => DataTypeKind.Decimal, _ => base.ReadsBackAs(k)
     };
+
+    [SkippableFact]
+    public void Tests_Run_Outside_Master()
+    {
+        Require();
+        Assert.Equal("datacore_test", Scalar("SELECT DB_NAME()"));
+    }
+
+    [SkippableFact]
+    public async Task Identity_Computed_And_Rowversion_Columns_Are_Never_Written_And_Rowversion_Can_Be_The_Version()
+    {
+        Require();
+        var t = Table("stock");
+        Exec($"CREATE TABLE {Q(t)} (id BIGINT NOT NULL PRIMARY KEY, seq INT IDENTITY(1,1) NOT NULL, qty BIGINT NOT NULL, twice AS (qty * 2), rv ROWVERSION)");
+        Exec($"INSERT INTO {Q(t)} (id, qty) VALUES (1, 10), (2, 20)");
+        var options = new ConnectionOptions(); options["version_field"] = "rv";
+        var src = Ctx.Sources.Register("stock", Connector(options), new SourceOptions { Mode = SourceMode.Synchronization, Dataset = t, Key = new[] { "id" }, AllowWrite = true, Connection = options });
+        var local = Ctx.Datasets.GetTable("stock");
+        var rv1 = (byte[])local.Find(1L)["rv"];
+
+        local.Patch(1L, R(("qty", 11L)));
+        local.Insert(R(("id", 3L), ("seq", 0), ("qty", 30L), ("twice", 0L), ("rv", new byte[8])));   // placeholders: the database fills them
+        await src.PushChangesAsync();
+        Assert.Equal(22L, Convert.ToInt64(Scalar($"SELECT twice FROM {Q(t)} WHERE id = 1")));
+        Assert.Equal(3L, Convert.ToInt64(Scalar($"SELECT seq FROM {Q(t)} WHERE id = 3")));
+        var rvNow = (byte[])Scalar($"SELECT rv FROM {Q(t)} WHERE id = 1");
+        Assert.NotEqual(rv1, rvNow);
+        Assert.Equal(rvNow, (byte[])local.Find(1L)["rv"]);                    // the new rowversion came back
+        Assert.Equal((byte[])Scalar($"SELECT rv FROM {Q(t)} WHERE id = 3"), (byte[])local.Find(3L)["rv"]);
+
+        local.Patch(1L, R(("qty", 12L)));                                       // second edit: no false conflict
+        await src.PushChangesAsync();
+        Exec($"UPDATE {Q(t)} SET qty = 99 WHERE id = 2");                        // someone else bumps row 2's rowversion
+        local.Patch(2L, R(("qty", 21L)));
+        await Assert.ThrowsAsync<WriteConflictException>(() => src.PushChangesAsync());
+        Assert.Equal(99L, Convert.ToInt64(Scalar($"SELECT qty FROM {Q(t)} WHERE id = 2")));
+    }
+
+    private static Dictionary<string, object> R(params (string, object)[] f) => f.ToDictionary(x => x.Item1, x => x.Item2);
 }
 
 /// <summary>The same suite in-process on SQLite (never skipped).</summary>
@@ -634,5 +913,50 @@ public sealed class SqliteDatabaseTests : RealDatabaseSuite
         base.Dispose();
         SqliteConnection.ClearAllPools();
         try { File.Delete(_file); } catch (IOException) { }
+    }
+
+    [Fact]
+    public async Task Declared_Types_Follow_Sqlite_Affinity()
+    {
+        var t = Table("affinity");
+        Exec($"CREATE TABLE {Q(t)} (id INTEGER PRIMARY KEY, a MEDIUMINT, b BIT, c, d NUM, e VARCHAR(10), f DOUBLE PRECISION, g BLOB, h, i UNSIGNED BIG INT, j TINYINT(1))");
+        Exec($"INSERT INTO {Q(t)} VALUES (1, 5, 1, 3, 2.5, 'x', 1.5, x'00ff', 'text', 7, 0)");
+        var sql = Connector();
+        var s = await sql.GetSchemaAsync(new DatasetRef(t), default);
+        var kinds = s.Fields.ToDictionary(f => f.Name, f => f.Type.Kind);
+        Assert.Equal(DataTypeKind.Int64, kinds["a"]);
+        Assert.Equal(DataTypeKind.Bool, kinds["b"]);
+        Assert.Equal(DataTypeKind.Int64, kinds["c"]);      // no declared type: typed from what it stores
+        Assert.Equal(DataTypeKind.Float64, kinds["d"]);    // NUMERIC affinity holding a real
+        Assert.Equal(DataTypeKind.String, kinds["e"]);
+        Assert.Equal(DataTypeKind.Float64, kinds["f"]);
+        Assert.Equal(DataTypeKind.Binary, kinds["g"]);
+        Assert.Equal(DataTypeKind.String, kinds["h"]);
+        Assert.Equal(DataTypeKind.Int64, kinds["i"]);      // every name containing INT
+        Assert.Equal(DataTypeKind.Int64, kinds["j"]);
+        var row = (await sql.ReadAsync(new ReadRequest(new DatasetRef(t)), default)).Rows.Single();
+        Assert.Equal(new object[] { 1L, 5L, true, 3L, 2.5, "x", 1.5 }, row.Take(7));
+        Assert.Equal("text", row[8]);
+    }
+
+    [Fact]
+    public void Nocase_And_Rtrim_Columns_Are_Compared_Ordinally()
+    {
+        var t = Table("collate");
+        Exec($"CREATE TABLE {Q(t)} (id INTEGER PRIMARY KEY, a TEXT COLLATE NOCASE, b TEXT COLLATE RTRIM)");
+        Exec($"INSERT INTO {Q(t)} VALUES (1, 'Alice', 'ab'), (2, 'alice', 'ab  ')");
+        var sql = Connector();
+        var log = Log(sql);
+        Ctx.Sources.Register("local", Connector(), new SourceOptions { Mode = SourceMode.Import, Dataset = t, Target = "local" });
+        Ctx.Sources.Register("remote", sql, new SourceOptions { Dataset = t });
+        foreach (var q in new Func<Query, Query>[] { q => q.Where("a", Equal, "alice"), q => q.Where("b", Equal, "ab"), q => q.WhereIn("a", "ALICE", "Alice"), q => q.Where("b", NotEqual, "ab") })
+        {
+            log.Clear();
+            var a = Ctx.Queries.Execute(q(Query.From("local")).Plan).Column<long>("id").OrderBy(x => x).ToList();
+            var b = Ctx.Queries.Execute(q(Query.From("remote")).Plan).Column<long>("id").OrderBy(x => x).ToList();
+            Assert.Equal(a, b);
+            Assert.Single(a);
+            Assert.Contains(log, c => c.Text.Contains("COLLATE BINARY"));     // pushed down, with the collation forced
+        }
     }
 }

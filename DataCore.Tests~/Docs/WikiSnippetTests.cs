@@ -63,7 +63,6 @@ public class WikiSnippetTests : IDisposable
         });
         dc.Datasets.GetTable("orders").Patch(1L, new Dictionary<string, object> { ["qty"] = 5L });
         await orders.PushChangesAsync();
-        await orders.RefreshAsync();
         // ────
         var row = dc.Datasets.GetTable("orders").Records.Single();
         Assert.Equal((5L, 2L), ((long)row["qty"], (long)row["version"]));

@@ -14,6 +14,12 @@
     (`ITransactionalWriteConnector`).
   - **Optimistic concurrency**: set the property `version_field`, and a write that finds the row changed
     or removed throws `WriteConflictException` (code `version_conflict`).
+    - Deletes are checked against the version the row had when it was first edited locally.
+    - The version can be a numeric column or a SQL Server `rowversion`.
+    - After a push the local rows take the new versions (`WriteResult.Versions`), so a second edit raises
+      no false conflict.
+  - **Generated columns are never written**: identity, computed, `GENERATED ALWAYS` and rowversion
+    columns.
   - **Cancellation and timeouts**: cancellation calls `DbCommand.Cancel` on the running statement.
     `ConnectionOptions.Timeout`, or the property `command_timeout`, sets `DbCommand.CommandTimeout`.
   - **`SqlConnector.Executing`** is raised with each command before it runs.
@@ -33,6 +39,26 @@
   `sql_variant`. Before, they were read as text or failed in the driver.
 - Filter values of a type the database cannot take (for example an EntityId) are no longer pushed
   down. DataCore filters those rows itself.
+- **Fixed in review**:
+  - **PostgreSQL `USER-DEFINED` columns no longer make the whole table unreadable.** These are enums,
+    `citext`, `hstore` and the like. Enums and `citext` read as String; other user-defined types, such as
+    `hstore` and PostGIS, are refused by column name.
+  - **String filters are pushed down only for column types that compare like DataCore.** On PostgreSQL
+    that is `text` and `varchar`. `char(n)`, `citext` and enums are filtered locally. On SQLite pushed
+    comparisons use `COLLATE BINARY`, so `NOCASE` and `RTRIM` columns no longer change results.
+  - **Timestamps without a time zone are no longer shifted by the session time zone**, on PostgreSQL
+    `timestamp` and MySQL `TIMESTAMP`/`DATETIME`. This covers writes, reads and incremental cursors.
+    MySQL connections set `time_zone = '+00:00'`.
+  - **`DECIMAL(p,s)` values that do not fit are refused** instead of rounded by the database. Reading
+    values wider than .NET's decimal rounds the excess fractional digits; values out of decimal's range
+    are refused with an error that names the column. Before, the whole read failed.
+  - **SQLite type mapping follows type affinity.** Any name containing `INT` reads as Int64, `BIT` as
+    Bool, and columns with no declared type or `NUM` are typed from their stored values. Before, `BIT`
+    refused the whole table.
+  - **Paging always has a total order**: the primary key, or all columns, after the cursor field. Pages
+    no longer lose or repeat rows on ties. `page_size` of 0 or less is refused; before, it looped forever.
+  - **Unchanged upserts no longer turn into failing inserts.** Drivers that report changed rather than
+    matched rows, such as MySQL with `UseAffectedRows=true`, return 0 for an unchanged row.
 
 ## 0.15.0 (P8 — sync, security, editor, platforms)
 

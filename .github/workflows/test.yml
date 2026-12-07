@@ -69,9 +69,14 @@ jobs:
         shell: bash
         run: dotnet test DataCore.Tests~/DataCore.Tests.csproj --no-build --configuration Release --verbosity normal | tee test.log
 
-      - name: Real-database suite ran (not skipped)
+      - name: Real-database suite ran (passed, none skipped)
         shell: bash
         run: |
           if grep -E "Skipped DataCore\.Tests\.Connectivity\.(PostgreSql|MySql|SqlServer)DatabaseTests" test.log; then
             echo "::error::real-database tests were skipped although the service containers are configured"; exit 1
           fi
+          for db in PostgreSql MySql SqlServer; do
+            n=$(grep -cE "^\s+Passed DataCore\.Tests\.Connectivity\.${db}DatabaseTests\." test.log || true)
+            echo "${db}DatabaseTests passed: $n"
+            if [ "$n" -lt 1 ]; then echo "::error::no ${db}DatabaseTests passed"; exit 1; fi
+          done
