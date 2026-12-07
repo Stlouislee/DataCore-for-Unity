@@ -47,6 +47,12 @@
   - Typed column batches (`QueryStream.ColumnBatches`).
   - The legacy `ITabularQuery`/`IGraphQuery` as IR front-ends (`AsTabularQuery`, `AsGraphQuery`).
   - Streams are no longer capped by `MaxResultRows` unless asked.
+- **Parquet** (`ParquetFormat`, built in): read and write in managed code on every platform (flat schemas;
+  PLAIN, dictionary, RLE and delta encodings; Snappy and GZIP; pages v1 and v2; decimal, date, timestamp,
+  string, binary). Checked against files written by pyarrow, and pyarrow reads the files DataCore writes.
+- **Substrait** (`Substrait.ToSubstrait` / `FromSubstrait`): the relational IR to and from Substrait plans
+  (JSON form): read, filter, project, aggregate, sort, fetch, join and set relations, with standard function
+  extensions.
 - Integration tests for every §22 application scenario.
 - Resource benchmarks: 5M-row streaming in about 7 MB; flat per-batch stream cost with retention; frame
   budget; coalesced interaction.

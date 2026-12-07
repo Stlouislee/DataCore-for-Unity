@@ -144,7 +144,7 @@
 - [x] **6-04** 本地文件：CSV、TSV。— 部分，P6 (#175)
 - [x] **6-05** 本地文件：JSON、JSONL。— P6 (#175)
 - [x] **6-06** 本地文件：Excel。— P6 (#175)
-- [~] **6-07** 本地文件：Arrow IPC、Parquet。— P6（Arrow IPC 已支持 (#175)；Parquet 无内置读取器，可经 IDataFormatProvider 接入）
+- [x] **6-07** 本地文件：Arrow IPC、Parquet。— P6（Arrow IPC (#175)；Parquet 读写：托管实现，PLAIN/字典/RLE/DELTA、Snappy/GZIP、页 v1/v2，平面 Schema；ParquetTests 用 pyarrow 生成的样例 (#177)）
 - [x] **6-08** 本地文件：GraphML。— 部分，P6 (#175)
 - [x] **6-09** 本地文件：GeoJSON。— P7 (#176)
 - [x] **6-10** HTTP API：REST、分页、认证、重试、增量读取。— P6 (#175)
@@ -164,7 +164,7 @@
 - [x] **6-24** 接入模式 Synchronization（受控写回）。— P8（SourceMode.Synchronization + PushChangesAsync；WriteBackTests） (#177)
 - [x] **6-25** 导入时目标已存在：可选覆盖、追加或报错，默认不静默覆盖。— P6〔旧 #80〕 (#175)
 - [x] **6-26** 文件导入可指定编码、分隔符、表头选项。— 部分，P6〔旧 #18〕 (#175)
-- [x] **6-27** 导出：Dataset、DataView 结果与 Snapshot 可导出为 CSV、JSON、Arrow IPC、Parquet 等格式，经 `IDataFormatProvider` 扩展，受 19-06 导出策略约束。— 部分（CSV），P6（CSV/TSV/JSON/JSONL/Arrow IPC 导出；Parquet 见 6-07） (#175)
+- [x] **6-27** 导出：Dataset、DataView 结果与 Snapshot 可导出为 CSV、JSON、Arrow IPC、Parquet 等格式，经 `IDataFormatProvider` 扩展，受 19-06 导出策略约束。— 部分（CSV），P6（CSV/TSV/JSON/JSONL/Arrow IPC 导出；Parquet 见 6-07） (#175)；Parquet 导出 (#177)
 
 ## 7. 查询与计算
 
@@ -216,7 +216,7 @@
 - [x] **7.2-17** 错误分类（验证错误、能力不支持、执行错误、超时、取消）。— P2 (#171)
 - [x] **7.2-18** 执行计划解释（Explain）。— P2 (#171)
 - [x] **7.2-19** 原始 SQL 与 C# Delegate 仅作为显式扩展接口（单独接口，默认受限），不作为可移植查询的表达方式。— P2〔旧 #23、#54、#55〕 (#171)
-- [~] **7.2-20** 关系部分预留与 Substrait 的映射。— 暂缓：IR 的关系节点（scan/filter/project/aggregate/join/set/sort/limit）与 Substrait 关系一一对应，映射可在需要时单独实现；目前没有消费方，引入 protobuf 依赖不值得。（P2 评估）
+- [x] **7.2-20** 关系部分预留与 Substrait 的映射。— Substrait.ToSubstrait/FromSubstrait：read/filter/project/aggregate/sort/fetch/join/set 与常用表达式；SubstraitTests 往返结果一致 (#177)
 - [x] **7.2-21** 图、空间、时间序列扩展不强行塞进关系代数。— P2/P7 (#171)
 - [x] **7.2-22** IR 有公开对象模型，可被程序遍历、检查（如列出引用的 Dataset 与参数）、修改后再执行。— P2 (#171)
 

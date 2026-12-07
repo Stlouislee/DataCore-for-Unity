@@ -45,6 +45,9 @@
     <None Update="xunit.runner.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <None Include="Fixtures\**\*.parquet">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
   </ItemGroup>
   <!-- Test the real assemblies: each project mirrors one asmdef, so a dependency that breaks
        the layering (e.g. Core referencing LiteDB or UnityEngine) fails the build here too. -->
