@@ -252,6 +252,81 @@ Stream options:
 
 `StreamReplay.ReplayAsync` replays recorded history into a stream.
 
+### Feed a stream from MQTT
+
+DataCore has its own MQTT 3.1.1 client (QoS 0 and 1; no third-party library). Call
+`dc.UseRuntimeConnectivity()` to install it, then connect a stream to a topic:
+
+```csharp
+dc.UseRuntimeConnectivity();                         // mqtt://, mqtts://, mqtt+ws://, mqtt+wss://
+dc.Platform.Credentials.Set("plant-broker", password);   // the secret stays in the credential store
+
+var temps = dc.Streams.Create("temps", Schema.Builder().Add("machine", DataType.String).Add("temp", DataType.Float64).Add("at", DataType.Timestamp).Build(),
+    new StreamOptions { EventTimeField = "at", KeyField = "machine", Overflow = OverflowPolicy.DropOldest, Capacity = 5000 });
+var feed = new StreamFeedOptions { Topic = "plant/+/temp", PublishTopic = "plant/setpoints", AllowPublish = true };
+feed.Connection["endpoint"] = "mqtts://broker.example.com";
+feed.Connection["client_id"] = "hmi-01";             // a stable id keeps a persistent session
+feed.Connection["username"] = "hmi";
+feed.Connection.CredentialKey = "plant-broker";
+StreamFeed live = await temps.ConnectAsync(feed);
+
+// Write-back: needs AllowPublish and the WriteBack permission; audited.
+await live.PublishAsync(new Dictionary<string, object> { ["machine"] = "m1", ["temp"] = 65.0 });
+```
+
+- **Payloads**: each message is one JSON object or an array of them. Fields map to the stream's
+  schema. The event-time field is the event's own time, and the key gives the latest state per key.
+- **Overflow**: messages go through the stream's `Overflow` policy like local events. A broker cannot
+  be slowed down, so under `Backpressure` a full buffer refuses messages. They are counted in
+  `StreamFeed.Refused` and `Stats.Rejected`.
+- **Connection**: the client sends a keep-alive ping on the platform scheduler (no threads of its own,
+  so it works in WebGL). After a lost connection it reconnects with backoff. It subscribes again when
+  the broker kept no session, and resends unacknowledged QoS 1 messages. A QoS 1 duplicate (DUP, same
+  identifier, topic and payload) is acknowledged but delivered once.
+- **Liveness**: a connection on which nothing arrives for 1.5 × keep-alive is treated as dead, even
+  while the client is still sending. Writes time out (`WriteTimeout`), and so does a write-back
+  (`ConnectionOptions.Timeout`, default 30 s), so nothing waits forever on a broker that is down.
+- **Only current subscriptions are delivered.** A persistent session may still hold old filters or
+  queued messages; those are acknowledged but not delivered. Subscribing or unsubscribing while
+  offline is sent on the next connect.
+- **Refused credentials** (CONNACK 4 or 5), a subscription refused after a reconnect (SUBACK 0x80) and
+  configuration errors (a missing credential, a password without `username`) stop a subscription
+  with state `Failed` instead of retrying. Refusals are reported as `AccessDeniedException` (`access_denied`).
+- **One subscription per `client_id`**: a second live subscription on a connector with a fixed
+  `client_id` is refused, because the two would take the broker session from each other. Use one
+  connector, each with its own id, per subscription.
+- **Properties**:
+  - `client_id`, `clean_session`, `username`, `keep_alive` (seconds).
+  - `qos` (subscribe, default 1), `publish_qos` (default 1), `retain`.
+  - `will_topic`, `will_payload`, `will_qos`, `will_retain`.
+  - `connect_timeout`, `retry_interval` (seconds).
+  - `tls_server_name`; `tls_allow_untrusted` (tests only).
+- **WebGL**: the browser has no TCP. Use `mqtt+wss://`. `DataContextBehaviour` installs the browser
+  WebSocket (`UseBrowserWebSockets`), which also carries `ws://` and `wss://` message sources.
+- **Without a stream**: `MqttTransport.CreateClient(endpoint, properties)` gives an `MqttClient` for
+  direct publish and subscribe. The same topics also work as a `messages` source
+  (`SourceMode.LiveSubscription`).
+
+### OPC UA through the Gateway
+
+The package has no OPC UA stack: OPC UA's security policies, certificates and binary encoding belong
+on a server. Run a bridge next to a DataCore Gateway, using any OPC UA client library. Clients then
+use only `GatewayConnector` and streams:
+
+| OPC UA (bridge, server side) | DataCore (client) |
+|---|---|
+| Browse the address space → table `opcua_nodes` (`node_id` key, `browse_path`, `data_type`, `writable`, `value`, `source_timestamp`), served by `GatewayServer` | `GatewayConnector`: `DiscoverAsync`, queries with filters run at the gateway |
+| Monitored items → one message per data change on `opcua/values/{node}`: `{node_id, value, status, source_timestamp}` | `DataStream` with `EventTimeField = "source_timestamp"`, `KeyField = "node_id"`, fed by `ConnectAsync` |
+| Messages on `opcua/write` → OPC UA Write; the status code is published on `opcua/write-results` | `StreamFeed.PublishAsync` (needs `AllowPublish` and the WriteBack permission) |
+
+- **Message transport**: the bridge publishes on whatever the gateway exposes. Clients connect with
+  the matching endpoint (`mqtts://`, `mqtt+wss://` or `wss://`).
+- **Authorization**: the bridge checks every write itself, using node access levels and its own
+  policy. It reports refusals such as `BadNotWritable`, so client-side policy is never the only
+  protection.
+- **Example**: `DataCore.Tests~/Connectivity/OpcUaGatewayTests.cs` runs this with a simulated OPC UA
+  server and proves browse, subscribe and write.
+
 ## Sync across devices
 
 ```csharp

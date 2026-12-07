@@ -25,6 +25,30 @@
   - **`SqlConnector.Executing`** is raised with each command before it runs.
 - **Guide**: "Connect a SQL database" in the wiki covers drivers per platform, IL2CPP notes, when to use
   the Gateway, and why graph databases go through the Gateway.
+- **MQTT 3.1.1** (own implementation, no third-party library):
+  - `MqttCodec`, `MqttPacketReader`, `MqttTopic` in Core: bytes only, no network. CONNECT (user name,
+    password, will, clean session), PUBLISH QoS 0/1, PUBACK, SUBSCRIBE/SUBACK with `+`/`#`,
+    UNSUBSCRIBE, PINGREQ/PINGRESP, DISCONNECT.
+  - `MqttClient` over any `IByteChannel`:
+    - Keep-alive on the platform scheduler (no threads; works on WebGL).
+    - Reconnect with backoff; subscribes again when the broker kept no session; persistent sessions
+      with a stable `client_id`.
+    - QoS 1: resent with DUP until acknowledged, and duplicates are delivered once.
+    - The password comes from `ICredentialStore`. CONNACK 4/5 and refused subscriptions raise
+      `AccessDeniedException` (`access_denied`).
+  - `MqttTransport`, an `IDataTransport` for `mqtt://`, `mqtts://`, `mqtt+ws://` and `mqtt+wss://`.
+    `UseRuntimeConnectivity()` installs it with TCP, TLS and `ClientWebSocket` channels
+    (`MqttChannels`).
+- **WebGL WebSocket** (`DataCoreWebSocket.jslib`, `BrowserWebSocket`, `UseBrowserWebSockets()`,
+  installed by `DataContextBehaviour` in WebGL players):
+  - MQTT over `mqtt+ws://` and `mqtt+wss://`.
+  - `ws://` and `wss://` message sources on WebGL.
+- **Streams from live sources**: `DataStream.ConnectAsync(StreamFeedOptions)` feeds a stream from a
+  topic. JSON payloads become rows with the stream's event-time field and key, and messages go through
+  its `Overflow` policy. `StreamFeed.PublishAsync` writes back; it needs `AllowPublish` and the
+  WriteBack permission, and is audited.
+- **OPC UA through the Gateway**: documented bridge pattern (Usage-Guides). Clients use
+  `GatewayConnector` and streams only; there is no OPC UA code in the package.
 
 ### Behaviour changes
 - SQL sources in Synchronization mode now write updates and deletes back instead of refusing them.
@@ -59,6 +83,14 @@
     no longer lose or repeat rows on ties. `page_size` of 0 or less is refused; before, it looped forever.
   - **Unchanged upserts no longer turn into failing inserts.** Drivers that report changed rather than
     matched rows, such as MySQL with `UseAffectedRows=true`, return 0 for an unchanged row.
+- `MessageConnector`:
+  - Can write: each row is published as a JSON object to the dataset's topic.
+  - Passes `ConnectionOptions.CredentialKey` to transports.
+  - Refused credentials stop a subscription with state `Failed` instead of retrying forever.
+  - Shows a self-healing transport's reconnects in its status (`IConnectionStatusSource`).
+  - Configuration errors (missing credential, bad settings) stop a subscription with `Failed`.
+  - A second live subscription under a fixed `client_id` is refused.
+  - Writes are bounded by `ConnectionOptions.Timeout` (default 30 s).
 
 ## 0.15.0 (P8 — sync, security, editor, platforms)
 
