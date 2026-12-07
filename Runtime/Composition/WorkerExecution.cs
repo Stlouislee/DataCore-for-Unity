@@ -92,13 +92,14 @@ namespace AroAro.DataCore
             return ms.ToArray();
         }
 
-        /// <summary>A table from an Arrow IPC stream (all batches).</summary>
+        /// <summary>A table from Arrow IPC bytes, stream or file format (DuckDB-Wasm returns the file format); all batches.</summary>
         public static RowSet Table(byte[] ipc)
         {
             Schema schema = null;
             var rows = new List<object[]>();
+            bool file = ipc.Length >= 6 && ipc[0] == (byte)'A' && ipc[1] == (byte)'R' && ipc[2] == (byte)'R' && ipc[3] == (byte)'O' && ipc[4] == (byte)'W' && ipc[5] == (byte)'1';
             using (var ms = new MemoryStream(ipc))
-            using (var reader = new Apache.Arrow.Ipc.ArrowStreamReader(ms))
+            using (var reader = file ? new Apache.Arrow.Ipc.ArrowFileReader(ms) : new Apache.Arrow.Ipc.ArrowStreamReader(ms))
             {
                 Apache.Arrow.RecordBatch batch;
                 while ((batch = reader.ReadNextRecordBatch()) != null)

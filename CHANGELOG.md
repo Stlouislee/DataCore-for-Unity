@@ -1,3 +1,33 @@
+## Unreleased
+
+### New Features
+- **Heavy compute on WebGL** (P9 group D):
+  - Sliced operators: `pagerank`, `label_propagation`, `betweenness_centrality`, `connected_components`,
+    `kmeans`, `linear_regression`, `logistic_regression`, `linear_program` (simplex), `resample`,
+    `spatial_cluster` and `nearest` run as short steps. Without threads (WebGL) their jobs run on the
+    frame loop within `DataCoreFrameLoop.Budget`, with progress and cancellation; results are
+    bit-identical to the previous one-go implementation.
+  - `ISlicedOperator`, `SlicedOperatorBase` and `OperatorSlicer` for writing your own sliced operators;
+    `ExecutionOptions.Cooperative` to ask for frame-loop execution on any platform; `DataJob.Slices`
+    and `DataJob.LongestSlice` diagnostics.
+  - `WebWorkerExecutor` (Unity, WebGL): an isolated `IOperatorExecutor` running JavaScript/WASM operators
+    in Web Workers. Inputs and outputs are Arrow IPC (`WorkerFrame`); errors become `OperatorException`;
+    cancelling terminates the worker. `ArrowWorkerExecutor` is the platform-independent part, for any
+    `IWorkerChannel`; `ArrowWorkerExecutor.Declare` and `WithCompute` register worker operators.
+  - `DuckDbExecutionProvider` and `DuckDbSql`: query plans as DuckDB SQL, run in DuckDB-Wasm in a worker
+    (`WebWorkerExecutor.UseDuckDb(moduleUrl)`; DuckDB is loaded from that URL, never bundled). Same rows
+    and order as the managed engine; plans it cannot translate stay managed. `QueryAsync` works without
+    threads.
+  - `ProviderConformance`: a query corpus for checking execution providers against the managed engine.
+  - `ArrowExchange.SchemaOf(Apache.Arrow.Schema)`.
+  - `Tools~/webgl-smoke.sh`: builds a WebGL test scene with Unity in batch mode and runs it in headless
+    Chromium (Playwright); not part of CI.
+
+### Changes
+- `spatial_cluster` no longer queues points that already belong to a cluster (same clusters, less memory).
+- The test project compiles loops optimized up front (`TieredCompilationQuickJitForLoops=false`) and
+  references DuckDB.NET (tests only).
+
 ## 0.15.0 (P8 — sync, security, editor, platforms)
 
 ### New Features

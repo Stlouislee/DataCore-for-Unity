@@ -8,7 +8,8 @@ using AroAro.DataCore.Model;
 using AroAro.DataCore.Models;
 using AroAro.DataCore.Plan;
 
-namespace DataCore.Tests.Compute;
+namespace DataCore.Tests.Compute
+{
 
 /// <summary>
 /// Deterministic inputs for the heavy built-in operators (9D-01), and a bit-exact fingerprint of
@@ -17,7 +18,14 @@ namespace DataCore.Tests.Compute;
 /// </summary>
 internal static class SlicedWorkloads
 {
-    internal sealed record Workload(string Operator, Dictionary<string, OperatorInput> Inputs, Dictionary<string, object> Parameters, int? Seed = null);
+    internal sealed class Workload
+    {
+        public Workload(string op, Dictionary<string, OperatorInput> inputs, Dictionary<string, object> parameters, int? seed = null) { Operator = op; Inputs = inputs; Parameters = parameters; Seed = seed; }
+        public string Operator { get; }
+        public Dictionary<string, OperatorInput> Inputs { get; }
+        public Dictionary<string, object> Parameters { get; }
+        public int? Seed { get; }
+    }
 
     private static Dictionary<string, object> R(params (string, object)[] f) => f.ToDictionary(x => x.Item1, x => x.Item2);
 
@@ -91,17 +99,17 @@ internal static class SlicedWorkloads
         static Dictionary<string, object> P(params (string, object)[] p) => p.ToDictionary(x => x.Item1, x => x.Item2);
         return new List<Workload>
         {
-            new("pagerank", In(("graph", "g1")), P(("iterations", 60), ("tolerance", 1e-14))),
-            new("label_propagation", In(("graph", "g1")), P(("iterations", 20)), Seed: 7),
-            new("betweenness_centrality", In(("graph", "g2")), P(("undirected", true))),
-            new("connected_components", In(("graph", "g1")), P()),
-            new("kmeans", In(("input", "t1")), P(("features", new[] { "x", "y" }), ("k", 5), ("iterations", 50)), Seed: 3),
-            new("linear_regression", In(("input", "t1")), P(("target", "z"), ("features", new[] { "x", "y" }))),
-            new("logistic_regression", In(("input", "t1")), P(("target", "label"), ("features", new[] { "x", "y", "z" }), ("iterations", 150))),
-            new("linear_program", In(("objective", "lp_obj"), ("constraints", "lp_cons")), P()),
-            new("resample", In(("input", "ts")), P(("time", "at"), ("interval_seconds", 60.0), ("fields", new[] { "speed", "count" }), ("group", "road"), ("fill", "linear"))),
-            new("spatial_cluster", In(("input", "pts")), P(("geometry", "g"), ("eps", 0.6), ("min_points", 4))),
-            new("nearest", In(("input", "pts"), ("targets", "sites")), P(("geometry", "g"), ("target_geometry", "loc"), ("target_key", "site"), ("k", 3))),
+            new Workload("pagerank", In(("graph", "g1")), P(("iterations", 60), ("tolerance", 1e-14))),
+            new Workload("label_propagation", In(("graph", "g1")), P(("iterations", 20)), seed: 7),
+            new Workload("betweenness_centrality", In(("graph", "g2")), P(("undirected", true))),
+            new Workload("connected_components", In(("graph", "g1")), P()),
+            new Workload("kmeans", In(("input", "t1")), P(("features", new[] { "x", "y" }), ("k", 5), ("iterations", 50)), seed: 3),
+            new Workload("linear_regression", In(("input", "t1")), P(("target", "z"), ("features", new[] { "x", "y" }))),
+            new Workload("logistic_regression", In(("input", "t1")), P(("target", "label"), ("features", new[] { "x", "y", "z" }), ("iterations", 150))),
+            new Workload("linear_program", In(("objective", "lp_obj"), ("constraints", "lp_cons")), P()),
+            new Workload("resample", In(("input", "ts")), P(("time", "at"), ("interval_seconds", 60.0), ("fields", new[] { "speed", "count" }), ("group", "road"), ("fill", "linear"))),
+            new Workload("spatial_cluster", In(("input", "pts")), P(("geometry", "g"), ("eps", 0.6), ("min_points", 4))),
+            new Workload("nearest", In(("input", "pts"), ("targets", "sites")), P(("geometry", "g"), ("target_geometry", "loc"), ("target_key", "site"), ("k", 3))),
         };
     }
 
@@ -121,7 +129,7 @@ internal static class SlicedWorkloads
         }
         foreach (var kv in r.Metrics.OrderBy(k => k.Key, StringComparer.Ordinal)) sb.Append('@').Append(kv.Key).Append('=').Append(Cell(kv.Value)).Append('\n');
         using var sha = SHA256.Create();
-        return Convert.ToHexString(sha.ComputeHash(Encoding.UTF8.GetBytes(sb.ToString())))[..24];
+        return BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(sb.ToString()))).Replace("-", "").Substring(0, 24);
     }
 
     private static string Cell(object v) => v switch
@@ -132,4 +140,5 @@ internal static class SlicedWorkloads
         Geometry g => "g" + g.ToString(),
         _ => v.GetType().Name + ":" + DataValues.ToCanonicalString(v)
     };
+}
 }

@@ -149,13 +149,19 @@ namespace AroAro.DataCore.Compute
                 catch (Exception ex) { error = ex; }
                 _finished = true;
                 try { _steps?.Dispose(); } catch (Exception ex) { DataCoreLog.Exception(ex); }
-                if (error != null)
+                if (error != null) _failed(error, cancelled);
+                // Complete with no synchronization context, so continuations that do not capture one
+                // (ConfigureAwait(false)) run inline: under the host's context they would be queued to a
+                // thread pool, which a platform without threads does not run.
+                var context = SynchronizationContext.Current;
+                SynchronizationContext.SetSynchronizationContext(null);
+                try
                 {
-                    _failed(error, cancelled);
-                    if (cancelled) _done.TrySetCanceled(_ct.IsCancellationRequested ? _ct : new CancellationToken(true));
+                    if (error == null) _done.TrySetResult(result);
+                    else if (cancelled) _done.TrySetCanceled(_ct.IsCancellationRequested ? _ct : new CancellationToken(true));
                     else _done.TrySetException(error);
                 }
-                else _done.TrySetResult(result);
+                finally { SynchronizationContext.SetSynchronizationContext(context); }
                 return false;
             }
         }

@@ -92,6 +92,12 @@ namespace AroAro.DataCore.Compute
         /// <summary>The frame-loop driver of a sliced job (diagnostics).</summary>
         internal CooperativeJob Cooperative { get; set; }
 
+        /// <summary>For a job run in frame-loop slices (<see cref="ExecutionOptions.Cooperative"/>): steps taken so far; otherwise 0.</summary>
+        public int Slices => Cooperative?.Steps ?? 0;
+
+        /// <summary>For a job run in frame-loop slices: its longest step so far (how well it keeps to the frame budget); otherwise zero.</summary>
+        public TimeSpan LongestSlice => Cooperative?.LongestStep ?? TimeSpan.Zero;
+
         /// <summary>How this run is produced: sources and versions, operator, parameters, seed, backend (SPEC §13.3).</summary>
         public AroAro.DataCore.Provenance.LineageRecord Provenance { get; internal set; }
 

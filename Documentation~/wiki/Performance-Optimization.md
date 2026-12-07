@@ -44,6 +44,24 @@ shape (bounded, flat), not exact times.
 - Heavy operators can run on a remote or isolated executor (`IOperatorExecutor`). `ExecutionOptions`
   sets memory budgets, so a job that would not fit fails up front instead of exhausting memory.
 
+## Heavy compute on WebGL
+
+A WebGL player has one thread, so anything that runs in one go freezes the page for that long.
+
+- The heavy built-in operators are sliced (see [Usage Guides](Usage-Guides.md#heavy-compute-on-webgl)):
+  on WebGL their jobs take a few steps per frame. A frame's DataCore time is the budget plus at most
+  one step; steps aim at a quarter of the budget. Raise `DataCoreFrameLoop.Budget` to finish sooner,
+  lower it for smoother frames. `job.LongestSlice` tells you how well an operator keeps to it.
+- Preparing a job (reading its inputs into memory) still happens on the frame that calls `Jobs.Run`.
+  Very large inputs are cheaper as query inputs that filter and project first.
+- Operators that you write in JavaScript or WebAssembly can run in Web Workers (`WebWorkerExecutor`):
+  the main thread only copies the Arrow bytes. DuckDB-Wasm in a worker runs whole queries
+  (`DuckDbExecutionProvider.QueryAsync`); each query sends copies of the tables it scans, so it pays
+  off for heavy queries over moderate data, not for small lookups.
+- Garbage collection pauses come on top of the budget. Fewer allocations in your own sliced operators
+  help.
+- `Tools~/webgl-smoke.sh` measures all of this in a real WebGL build in headless Chromium.
+
 ## Streams
 
 - Bound streams with `Retention` and `MaxRows`.

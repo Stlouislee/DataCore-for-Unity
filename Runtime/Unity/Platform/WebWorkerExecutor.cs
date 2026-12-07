@@ -28,6 +28,10 @@ namespace AroAro.DataCore.UnityIntegration
 
         public WebWorkerExecutor(string name = "webworker") : base(name, WebWorkerChannel.Instance) { }
 
+        /// <summary>Requests sent to workers and replies received so far (diagnostics).</summary>
+        public static int Requests => WebWorkerChannel.Sent;
+        public static int Replies => WebWorkerChannel.Received;
+
         /// <summary>True in a WebGL player, where Web Workers exist.</summary>
         public static bool IsAvailable => WebWorkerChannel.Available;
 
@@ -78,6 +82,7 @@ namespace AroAro.DataCore.UnityIntegration
         public static readonly WebWorkerChannel Instance = new WebWorkerChannel();
         private static readonly Dictionary<int, TaskCompletionSource<byte[]>> Pending = new Dictionary<int, TaskCompletionSource<byte[]>>();
         private static bool _initialized;
+        internal static int Sent, Received;
 
         private delegate void DoneCallback(int id, int status, IntPtr data, int length);
 
@@ -119,6 +124,7 @@ namespace AroAro.DataCore.UnityIntegration
             ct.ThrowIfCancellationRequested();
             var done = new TaskCompletionSource<byte[]>();
             int id = DataCoreWorker_Send(request, request.Length);
+            Sent++;
             lock (Pending) Pending[id] = done;
             if (ct.CanBeCanceled)
             {
@@ -131,18 +137,27 @@ namespace AroAro.DataCore.UnityIntegration
         [AOT.MonoPInvokeCallback(typeof(DoneCallback))]
         private static void OnDone(int id, int status, IntPtr data, int length)
         {
+            Received++;
             byte[] bytes = new byte[length];
             if (length > 0) Marshal.Copy(data, bytes, 0, length);
             DataCoreWorker_Free(data);
             TaskCompletionSource<byte[]> done;
             lock (Pending) { if (!Pending.TryGetValue(id, out done)) return; Pending.Remove(id); }
-            try
+            // Complete on the frame loop with no synchronization context: continuations that do not capture a
+            // context (ConfigureAwait(false)) then run inline. Completed under Unity's context they would be
+            // queued to the thread pool, which a WebGL player does not have, and never run.
+            AroAro.DataCore.Reactive.DataCoreFrameLoop.Post(() =>
             {
-                if (status == 0) done.TrySetResult(bytes);
-                else if (status == 2) done.TrySetCanceled();
-                else done.TrySetException(new WorkerChannelException(System.Text.Encoding.UTF8.GetString(bytes)));
-            }
-            catch (Exception ex) { DataCoreLog.Exception(ex); }
+                var context = SynchronizationContext.Current;
+                SynchronizationContext.SetSynchronizationContext(null);
+                try
+                {
+                    if (status == 0) done.TrySetResult(bytes);
+                    else if (status == 2) done.TrySetCanceled();
+                    else done.TrySetException(new WorkerChannelException(System.Text.Encoding.UTF8.GetString(bytes)));
+                }
+                finally { SynchronizationContext.SetSynchronizationContext(context); }
+            });
         }
     }
 }
