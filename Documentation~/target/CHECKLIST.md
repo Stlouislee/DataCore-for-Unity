@@ -596,15 +596,15 @@ OPC UA 协议栈过大（安全策略、证书、二进制编码），不自写�
 事实：WebGL 中 C# 本身已经由 IL2CPP 编译成 WASM，但只有单线程，托管代码无法放进 Web Worker。
 所以缺口不是"WASM"本身，而是重计算不能卡住主线程。做法分两步：
 
-- [ ] **9D-01** 内置的重型算子（PageRank、社区发现、k-means、回归、单纯形、重采样等）改为可分片执行：
-  按帧预算让出，进度和取消照常可用；在没有线程的调度器下测试每帧耗时不超过预算。
-- [ ] **9D-02** `WebWorkerExecutor`（实现 `IOperatorExecutor`）：输入输出走 Arrow IPC，
-  在 Web Worker 中运行以 JS/WASM 实现的算子；Unity 程序集 + jslib。
-- [ ] **9D-03** 首个真实 Worker 后端：DuckDB-Wasm 作为 WebGL 上的可选查询执行 Provider
-  （IR → DuckDB SQL，复用 `SqlDialect`；数据以 Arrow 交换）；与托管引擎跑同一组查询语料，结果一致。
-- [ ] **9D-04** 实测：本机用 Unity 6000.4 批处理构建 WebGL 测试场景，在无头 Chrome（Playwright）中运行，
+- [x] **9D-01** 内置的重型算子（PageRank、社区发现、k-means、回归、单纯形、重采样等）改为可分片执行：
+  按帧预算让出，进度和取消照常可用；在没有线程的调度器下测试每帧耗时不超过预算。  (#186)
+- [x] **9D-02** `WebWorkerExecutor`（实现 `IOperatorExecutor`）：输入输出走 Arrow IPC，
+  在 Web Worker 中运行以 JS/WASM 实现的算子；Unity 程序集 + jslib。 (#186)
+- [x] **9D-03** 首个真实 Worker 后端：DuckDB-Wasm 作为 WebGL 上的可选查询执行 Provider
+  （IR → DuckDB SQL，复用 `SqlDialect`；数据以 Arrow 交换）；与托管引擎跑同一组查询语料，结果一致。 (#186；语义不一致的计划（文本排序、length/upper/lower、含 `_` 的 LIKE、浮点取模、整数与浮点比较）拒绝下推，留在托管引擎)
+- [x] **9D-04** 实测：本机用 Unity 6000.4 批处理构建 WebGL 测试场景，在无头 Chrome（Playwright）中运行，
   记录 9D-01 的每帧耗时和 9D-03 的结果一致性；脚本放入 `Tools~`。CI 中的 Unity 构建需要 Unity 许可证密钥，
-  暂不进 CI，PR 中附本机运行输出。
+  暂不进 CI，PR 中附本机运行输出。 (#186；审查修复后未重跑浏览器冒烟)
 
 ### E. ECS（14.3-13）
 
