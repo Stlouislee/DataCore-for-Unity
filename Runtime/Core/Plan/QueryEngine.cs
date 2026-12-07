@@ -235,6 +235,7 @@ namespace AroAro.DataCore.Plan
             if (plan == null) throw new QueryValidationException("Missing plan.", path);
             plan = Optimizer.Optimize(plan);
             var physical = CompileNode(plan, env, path);
+            if (path.Length == 0 && env.Options.Columnar) Columnar.Mark(physical, consumedFully: true);
             if (path.Length == 0 && Authorizer != null && !env.ValidateOnly)
             {
                 var engines = new HashSet<string>(StringComparer.Ordinal);

@@ -40,7 +40,60 @@ namespace AroAro.DataCore.Plan
 
         private long _ticks;
 
-        internal IEnumerable<object[]> Run(QueryEnvironment env)
+        /// <summary>Whether this node runs on column chunks in the current plan (see <see cref="Columnar.Mark"/>).</summary>
+        public bool IsColumnar => Columnar;
+
+        internal bool Columnar { get; set; }
+
+        /// <summary>Whether the node can produce chunks (<see cref="ProduceChunks"/>).</summary>
+        internal virtual bool SupportsChunks => false;
+
+        private protected virtual IEnumerable<Chunk> ProduceChunks(QueryEnvironment env) => throw new NotSupportedException(Operator + " has no columnar form.");
+
+        /// <summary>The output as rows (converted from chunks when the node runs columnar).</summary>
+        internal IEnumerable<object[]> Run(QueryEnvironment env) => Columnar ? RowsFromChunks(env) : RunRows(env);
+
+        /// <summary>The output as chunks (batched from rows when the node runs row by row).</summary>
+        internal IEnumerable<Chunk> RunChunks(QueryEnvironment env) => Columnar ? TimedChunks(env) : Batch(RunRows(env));
+
+        private IEnumerable<object[]> RowsFromChunks(QueryEnvironment env)
+        {
+            foreach (var ch in TimedChunks(env))
+                for (int k = 0; k < ch.Active; k++) yield return ch.RowAt(ch.Row(k));
+        }
+
+        private IEnumerable<Chunk> Batch(IEnumerable<object[]> rows)
+        {
+            var buffer = new List<object[]>(Chunk.Size);
+            foreach (var r in rows)
+            {
+                buffer.Add(r);
+                if (buffer.Count == Chunk.Size) { yield return Plan.Columnar.FromRows(Fields, buffer); buffer = new List<object[]>(Chunk.Size); }
+            }
+            if (buffer.Count > 0) yield return Plan.Columnar.FromRows(Fields, buffer);
+        }
+
+        private IEnumerable<Chunk> TimedChunks(QueryEnvironment env)
+        {
+            env.TickChunk();
+            RowsProduced = 0;
+            _ticks = 0;
+            using (var e = ProduceChunks(env).GetEnumerator())
+            {
+                while (true)
+                {
+                    long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                    bool more = e.MoveNext();
+                    _ticks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+                    if (!more) yield break;
+                    env.TickChunk();
+                    RowsProduced += e.Current.Active;
+                    yield return e.Current;
+                }
+            }
+        }
+
+        private IEnumerable<object[]> RunRows(QueryEnvironment env)
         {
             env.Tick();
             RowsProduced = 0;
@@ -61,7 +114,7 @@ namespace AroAro.DataCore.Plan
         }
 
         /// <summary>The operator tree with rows and timings of the last run, for debuggers.</summary>
-        public QueryProfile Profile() => new QueryProfile(Operator, Detail, Engine, RowsProduced, Elapsed, SelfTime, Children.Select(c => c.Profile()).ToList());
+        public QueryProfile Profile() => new QueryProfile(Operator, Detail, Engine, RowsProduced, Elapsed, SelfTime, Children.Select(c => c.Profile()).ToList(), Columnar);
 
         private protected abstract IEnumerable<object[]> Produce(QueryEnvironment env);
 
@@ -69,7 +122,7 @@ namespace AroAro.DataCore.Plan
         {
             sb.Append(' ', depth * 2).Append(Operator);
             if (Detail.Length > 0) sb.Append(' ').Append(Detail);
-            sb.Append("  [").Append(Engine).Append("] -> (").Append(string.Join(", ", Fields.Select(f => f.Name + ":" + f.Type))).Append(')');
+            sb.Append("  [").Append(Engine).Append(Columnar ? ", columnar" : "").Append("] -> (").Append(string.Join(", ", Fields.Select(f => f.Name + ":" + f.Type))).Append(')');
             if (analyze) sb.Append("  rows=").Append(RowsProduced).Append(" time=").Append(Elapsed.TotalMilliseconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)).Append("ms");
             sb.Append('\n');
             foreach (var c in Children) c.Explain(sb, depth + 1, analyze);
@@ -79,8 +132,10 @@ namespace AroAro.DataCore.Plan
     /// <summary>One operator of an executed plan (SPEC §16 Query Debugger: 查询计划、算子耗时).</summary>
     public sealed class QueryProfile
     {
-        internal QueryProfile(string op, string detail, string engine, long rows, TimeSpan elapsed, TimeSpan self, IReadOnlyList<QueryProfile> children)
-        { Operator = op; Detail = detail; Engine = engine; Rows = rows; Elapsed = elapsed; SelfTime = self; Children = children; }
+        internal QueryProfile(string op, string detail, string engine, long rows, TimeSpan elapsed, TimeSpan self, IReadOnlyList<QueryProfile> children, bool columnar = false)
+        { Operator = op; Detail = detail; Engine = engine; Rows = rows; Elapsed = elapsed; SelfTime = self; Children = children; Columnar = columnar; }
+        /// <summary>Whether the operator ran on column chunks rather than row by row.</summary>
+        public bool Columnar { get; }
         public string Operator { get; }
         public string Detail { get; }
         public string Engine { get; }
@@ -90,7 +145,7 @@ namespace AroAro.DataCore.Plan
         public IReadOnlyList<QueryProfile> Children { get; }
         public IEnumerable<QueryProfile> All() => new[] { this }.Concat(Children.SelectMany(c => c.All()));
         public AroAro.DataCore.Serialization.JsonNode ToJson() => AroAro.DataCore.Serialization.JsonNode.Object().Set("operator", Operator).Set("detail", Detail).Set("engine", Engine)
-            .Set("rows", Rows).Set("ms", AroAro.DataCore.Serialization.JsonNode.From(Elapsed.TotalMilliseconds)).Set("self_ms", AroAro.DataCore.Serialization.JsonNode.From(SelfTime.TotalMilliseconds))
+            .Set("rows", Rows).Set("columnar", Columnar).Set("ms", AroAro.DataCore.Serialization.JsonNode.From(Elapsed.TotalMilliseconds)).Set("self_ms", AroAro.DataCore.Serialization.JsonNode.From(SelfTime.TotalMilliseconds))
             .Set("children", AroAro.DataCore.Serialization.JsonNode.Array(Children.Select(c => c.ToJson())));
     }
 
@@ -115,6 +170,15 @@ namespace AroAro.DataCore.Plan
 
         /// <summary>Allow execution providers that send data off the device (SPEC §17.2).</summary>
         public bool AllowRemoteExecution { get; set; }
+
+        /// <summary>
+        /// Run operators that support it on column chunks (default). Off: everything runs row by row in the
+        /// reference engine. Results are the same either way.
+        /// </summary>
+        public bool Columnar { get; set; } = DefaultColumnar;
+
+        /// <summary>Process-wide default for <see cref="Columnar"/> (tests run the suite both ways).</summary>
+        internal static bool DefaultColumnar = true;
 
         /// <summary>Memory budget for operators run inside the query (compute nodes), like <c>ExecutionOptions.MemoryBudgetMB</c>.</summary>
         public long? MemoryBudgetMB { get; set; }
@@ -202,6 +266,14 @@ namespace AroAro.DataCore.Plan
         {
             Options.Cancellation.ThrowIfCancellationRequested();
             if ((++_ticks & 63) != 0) return;
+            if (Options.Timeout.HasValue && DateTime.UtcNow - _started > Options.Timeout.Value)
+                throw new QueryLimitException("timeout", (long)Options.Timeout.Value.TotalMilliseconds, $"Query exceeded its timeout of {Options.Timeout.Value.TotalMilliseconds:0} ms.");
+        }
+
+        /// <summary>Called per chunk: cancellation and timeout checks.</summary>
+        public void TickChunk()
+        {
+            Options.Cancellation.ThrowIfCancellationRequested();
             if (Options.Timeout.HasValue && DateTime.UtcNow - _started > Options.Timeout.Value)
                 throw new QueryLimitException("timeout", (long)Options.Timeout.Value.TotalMilliseconds, $"Query exceeded its timeout of {Options.Timeout.Value.TotalMilliseconds:0} ms.");
         }
@@ -367,6 +439,40 @@ namespace AroAro.DataCore.Plan
                 yield return row;
             }
         }
+
+        internal override bool SupportsChunks => true;
+
+        private protected override IEnumerable<Chunk> ProduceChunks(QueryEnvironment env)
+        {
+            int w = Fields.Count;
+            var boxes = NewBoxes(w);
+            int n = 0;
+            foreach (var r in _records())
+            {
+                for (int c = 0; c < w; c++) boxes[c][n] = r[c];
+                if (++n == Chunk.Size) { env.Scanned(n); yield return Build(boxes, n); boxes = NewBoxes(w); n = 0; }
+            }
+            if (n > 0) { env.Scanned(n); yield return Build(boxes, n); }
+        }
+
+        private static object[][] NewBoxes(int w)
+        {
+            var b = new object[w][];
+            for (int c = 0; c < w; c++) b[c] = new object[Chunk.Size];
+            return b;
+        }
+
+        private Chunk Build(object[][] boxes, int n)
+        {
+            var cols = new ColumnVector[boxes.Length];
+            for (int c = 0; c < cols.Length; c++)
+            {
+                var b = boxes[c];
+                if (n < b.Length) Array.Resize(ref b, n);
+                cols[c] = Plan.Columnar.FromBoxes(b, Fields[c].Type);
+            }
+            return new Chunk(n, cols, null, n);
+        }
     }
 
     internal sealed class ValuesScan : PhysicalNode
@@ -397,6 +503,29 @@ namespace AroAro.DataCore.Plan
             foreach (var row in Children[0].Run(env))
                 if (_predicate.Eval(row) is bool b && b) yield return row;
         }
+
+        internal override bool SupportsChunks => true;
+
+        private protected override IEnumerable<Chunk> ProduceChunks(QueryEnvironment env)
+        {
+            foreach (var ch in Children[0].RunChunks(env))
+            {
+                int n = ch.Active;
+                if (n == 0) continue;
+                var v = Plan.Columnar.Eval(_predicate, ch, ch.Sel, n);
+                var sel = new int[n];
+                int m = 0;
+                if (v is BoolVec bv)
+                {
+                    for (int k = 0; k < n; k++) { int i = ch.Row(k); if (!bv.Nulls[i] && bv.Values[i]) sel[m++] = i; }
+                }
+                else
+                {
+                    for (int k = 0; k < n; k++) { int i = ch.Row(k); if (v.Get(i) is bool b && b) sel[m++] = i; }
+                }
+                if (m > 0) yield return new Chunk(ch.Count, ch.Columns, sel, m);
+            }
+        }
     }
 
     internal sealed class ProjectOp : PhysicalNode
@@ -412,6 +541,21 @@ namespace AroAro.DataCore.Plan
                 var o = new object[_exprs.Length];
                 for (int i = 0; i < o.Length; i++) o[i] = _exprs[i].Eval(row);
                 yield return o;
+            }
+        }
+
+        internal override bool SupportsChunks => true;
+
+        private protected override IEnumerable<Chunk> ProduceChunks(QueryEnvironment env)
+        {
+            foreach (var ch in Children[0].RunChunks(env))
+            {
+                int n = ch.Active;
+                if (n == 0) continue;
+                var cols = new ColumnVector[_exprs.Length];
+                // Row order matters for errors: evaluate the expressions per chunk in field order, as rows would per row.
+                for (int i = 0; i < cols.Length; i++) cols[i] = Plan.Columnar.Eval(_exprs[i], ch, ch.Sel, n);
+                yield return new Chunk(ch.Count, cols, ch.Sel, n);
             }
         }
     }
@@ -650,6 +794,8 @@ namespace AroAro.DataCore.Plan
 
         public SetOpExec(SetOperation kind, bool all, PhysicalNode left, PhysicalNode right, IReadOnlyList<QueryField> fields)
             : base("set", fields, left, right) { _kind = kind; _all = all; }
+
+        internal bool IsUnion => _kind == SetOperation.Union;
 
         public override string Detail => ScalarExpr.Snake(_kind.ToString()) + (_all ? " all" : "");
 
