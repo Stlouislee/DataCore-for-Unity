@@ -25,5 +25,42 @@ jobs:
       - name: Build
         run: dotnet build DataCore.Tests~/DataCore.Tests.csproj --no-restore --configuration Release
 
+      # Eclipse Mosquitto for the MQTT integration tests (CHECKLIST 9C-05): anonymous TCP (1883),
+      # anonymous WebSocket (9001) and TCP with a password file (1884). Started with docker run
+      # rather than as a service container because it needs a config file.
+      - name: Start Mosquitto
+        run: |
+          mkdir -p "$RUNNER_TEMP/mosquitto"
+          cat > "$RUNNER_TEMP/mosquitto/mosquitto.conf" <<'EOF'
+          per_listener_settings true
+          listener 1883
+          allow_anonymous true
+          listener 9001
+          protocol websockets
+          allow_anonymous true
+          listener 1884
+          allow_anonymous false
+          password_file /tmp/passwd
+          EOF
+          docker run -d --name mosquitto -p 1883:1883 -p 9001:9001 -p 1884:1884 \
+            -v "$RUNNER_TEMP/mosquitto:/mosquitto/config:ro" eclipse-mosquitto:2 \
+            sh -c "rm -f /tmp/passwd && mosquitto_passwd -b -c /tmp/passwd datacore s3cret && chown mosquitto:mosquitto /tmp/passwd && chmod 0700 /tmp/passwd && exec mosquitto -c /mosquitto/config/mosquitto.conf"
+          for i in $(seq 1 30); do
+            if docker logs mosquitto 2>&1 | grep -q "running"; then break; fi
+            sleep 1
+          done
+          docker logs mosquitto
+
       - name: Run tests
+        env:
+          DATACORE_TEST_MQTT_TCP: mqtt://localhost:1883
+          DATACORE_TEST_MQTT_WS: mqtt+ws://localhost:9001
+          DATACORE_TEST_MQTT_AUTH: mqtt://localhost:1884
+          DATACORE_TEST_MQTT_USER: datacore
+          DATACORE_TEST_MQTT_PASSWORD: s3cret
+          DATACORE_TEST_MQTT_CONTAINER: mosquitto
         run: dotnet test DataCore.Tests~/DataCore.Tests.csproj --no-build --configuration Release --verbosity normal
+
+      - name: Mosquitto log
+        if: always()
+        run: docker logs mosquitto 2>&1 | tail -n 100 || true
