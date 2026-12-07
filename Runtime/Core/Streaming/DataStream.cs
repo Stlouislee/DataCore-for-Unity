@@ -380,8 +380,49 @@ namespace AroAro.DataCore.Streaming
             Rejected = s.Rejected, Invalid = s.Invalid, Superseded = s.Superseded, Expired = s.Expired, Pending = s.Pending, Watermark = s.Watermark, LatestEventTime = s.LatestEventTime, LastProcessed = s.LastProcessed
         };
 
+        // ── Live sources ───────────────────────────────────────────
+
+        private readonly List<StreamFeed> _feeds = new List<StreamFeed>();
+
+        /// <summary>The live sources feeding this stream.</summary>
+        public IReadOnlyList<StreamFeed> Feeds { get { lock (_feeds) return _feeds.ToList(); } }
+
+        /// <summary>
+        /// Feeds the stream from a topic (SPEC §6 IoT, §10): JSON messages become events with this
+        /// stream's fields, event-time field and key; everything then goes through the stream's
+        /// de-duplication, lateness and <see cref="StreamOptions.Overflow"/> rules. The endpoint picks
+        /// the transport (<c>mqtt://</c>, <c>mqtts://</c>, <c>mqtt+wss://</c>, <c>wss://</c>, <c>memory://</c> …).
+        /// </summary>
+        public async Task<StreamFeed> ConnectAsync(StreamFeedOptions options, CancellationToken ct = default)
+        {
+            if (options == null) throw new ArgumentNullException(nameof(options));
+            if (string.IsNullOrEmpty(options.Topic)) throw new ArgumentException("A stream feed needs a topic.", nameof(options));
+            // The source sees the stream's own fields (not the processing-time columns DataCore adds).
+            var b = Schema.Builder();
+            foreach (var f in Table.Schema.Fields)
+                if (f.Name != ReceivedAtField && !(f.Name == "_event_time" && Options.EventTimeField == "_event_time")) b.Add(new Field(f.Name, f.Type));
+            var schema = b.Build();
+            var conn = new Connectivity.ConnectionOptions { CredentialKey = options.Connection?.CredentialKey, Timeout = options.Connection?.Timeout, Retry = options.Connection?.Retry ?? Connectivity.RetryPolicy.Default };
+            if (options.Connection != null) foreach (var kv in options.Connection.Properties) conn[kv.Key] = kv.Value;
+            if (conn["schema"] == null) conn["schema"] = schema.ToJson().ToJson();
+            var connector = options.Connector ?? new Connectivity.MessageConnector(_context.Transports);
+            if (connector is Connectivity.DataConnectorBase cb) cb.Attach(_context.Platform);
+            var feed = new StreamFeed(_context, this, connector, new StreamFeedOptions
+            {
+                Connection = conn, Topic = options.Topic, PublishTopic = options.PublishTopic, AllowPublish = options.AllowPublish, Connector = connector
+            }, schema);
+            lock (_sync) if (_disposed) throw new ObjectDisposedException("stream " + Name);
+            lock (_feeds) _feeds.Add(feed);
+            try { await feed.StartAsync(ct).ConfigureAwait(false); }
+            catch { feed.Dispose(); throw; }
+            return feed;
+        }
+
+        internal void Detach(StreamFeed feed) { lock (_feeds) _feeds.Remove(feed); }
+
         public void Dispose()
         {
+            foreach (var f in Feeds) f.Dispose();
             List<TaskCompletionSource<bool>> release;
             lock (_sync) { _disposed = true; release = _waiting.ToList(); _waiting.Clear(); }
             foreach (var w in release) w.TrySetCanceled();
