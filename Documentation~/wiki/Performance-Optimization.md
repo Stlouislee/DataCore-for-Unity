@@ -12,6 +12,31 @@ shape (bounded, flat), not exact times.
 | 100,000 stream events in 40 batches, 20,000-row retention | Cost per batch flat (does not grow with history); state stays at 20,000 rows |
 | 2,000 main-thread callbacks with a 4 ms frame budget | Spread over ~350 frames; p95 frame ~4.8 ms |
 | 300 rapid selection changes on a 50,000-row view | ~11 ms in total; 1 recompute (lazy, coalesced) |
+| 1,000,000-row filter + group-by, columnar vs row-by-row | ~50 ms vs ~210 ms; ~24 MB vs ~141 MB allocated |
+| 5,000,000 rows from a columnar source, filter + group-by | ~4× faster than row by row |
+| Sorting 500,000 rows with `MemoryBudgetMB = 16` | Peak ~19 MB (in memory: ~76 MB); same order |
+
+## Columnar execution
+
+Queries run on column chunks (4,096 rows, typed arrays) wherever the operators support it: scans,
+filters, projections, aggregation, joins, sorts, distinct. Expressions are evaluated a chunk at a time,
+and sums, counts, means, min and max add unboxed numbers. Results are identical to the row-by-row
+reference engine (`QueryOptions.Columnar = false`), which CI also runs.
+
+- **Repeated queries on unchanged data** reuse cached column vectors (`Queries.ColumnCacheBytes`, default
+  256 MB). A write to the dataset invalidates them.
+- **Bring columns, not rows.** A source that implements `IColumnarQuerySource` and returns
+  `ColumnBatch.FromColumns(schema, n, arrays)` skips row building entirely. Parquet files are read that way.
+- **Below a `LIMIT`** the pipeline runs row by row, so the query stops as early as before.
+- `EXPLAIN` marks columnar operators (`[managed, columnar]`); `QueryProfile.Columnar` says the same.
+
+## Bigger than memory
+
+Set `QueryOptions.MemoryBudgetMB` and the operators that must hold their input (sort, group-by, the
+build side of a hash join) stay within it by spilling to temporary files through the platform file
+system, with the same results in the same order. On WebGL, which has no file system, going over the
+budget fails with `capability_not_supported` instead of using more memory. Joins without an equality
+condition can't be partitioned and fail the same way.
 
 ## Make queries cheap
 

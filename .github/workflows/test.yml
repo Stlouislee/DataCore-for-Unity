@@ -102,6 +102,11 @@ jobs:
           DATACORE_TEST_MQTT_CONTAINER: mosquitto
         run: dotnet test DataCore.Tests~/DataCore.Tests.csproj --no-build --configuration Release --verbosity normal | tee test.log
 
+      - name: Run tests on the row-at-a-time reference engine
+        env:
+          DATACORE_TEST_ENGINE: row
+        run: dotnet test DataCore.Tests~/DataCore.Tests.csproj --no-build --configuration Release
+
       - name: Mosquitto log
         if: always()
         run: docker logs mosquitto 2>&1 | tail -n 100 || true

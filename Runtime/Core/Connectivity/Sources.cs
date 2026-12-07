@@ -350,8 +350,28 @@ namespace AroAro.DataCore.Connectivity
         }
 
         /// <summary>Reads a remote dataset for queries: pages lazily (data larger than memory is never copied whole), pushes filters and limits down.</summary>
-        internal sealed class ConnectorQuerySource : IPushdownSource
+        internal sealed class ConnectorQuerySource : IPushdownSource, IColumnarQuerySource
         {
+            /// <summary>Pages as column batches: columnar connectors' batches as they are, row pages cut into batches.</summary>
+            public IEnumerable<ColumnBatch> ScanColumns(CancellationToken ct)
+            {
+                if (Cached)
+                {
+                    var c = Fill();
+                    foreach (var b in ColumnBatch.Slices(c.Schema, c.Rows)) yield return b;
+                    yield break;
+                }
+                var page = Async.Wait(_src.Connector.ReadAsync(new ReadRequest(_src.Ref), ct));
+                while (true)
+                {
+                    if (page.Batches != null) foreach (var b in page.Batches) yield return b;
+                    else foreach (var b in ColumnBatch.Slices(page.Schema, page.Rows)) yield return b;
+                    if (!Paging || page.NextPageToken == null) yield break;
+                    ct.ThrowIfCancellationRequested();
+                    page = Async.Wait(_src.Connector.ReadAsync(new ReadRequest(_src.Ref) { PageToken = page.NextPageToken }, ct));
+                }
+            }
+
             private readonly DataSource _src;
             private Schema _schema;
             private (DateTimeOffset At, List<object[]> Rows, Schema Schema) _cache;

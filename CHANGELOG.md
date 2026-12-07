@@ -1,5 +1,45 @@
 ## Unreleased
 
+### Columnar execution (P9 A)
+- The query engine runs on column chunks of 4,096 rows: typed vectors (`long`, `double`, `decimal`, `bool`,
+  timestamps; boxed for other types) with a selection vector. Scans, filters, projections, distinct,
+  hash aggregation (unboxed sums, counts, means, min/max, variance), hash joins and sorts use them;
+  other operators run row by row through an adapter. Results are the same, value for value and type for
+  type: the row-at-a-time engine stays as the reference, `QueryOptions.Columnar = false` selects it, and CI
+  runs the whole suite on both.
+- Semantics kept exactly: `AND`/`OR`/comparisons only evaluate their right side where the row engine
+  would, and pipelines below a `LIMIT` or inside `EXISTS` run row by row, so rows past the stopping point
+  are never evaluated. `EXPLAIN` and `QueryProfile.Columnar` say which operators ran in columns.
+- Column vectors of unchanged datasets are cached per snapshot (`Queries.ColumnCacheBytes`, default
+  256 MB; writes invalidate). Never used for masked or in-transaction reads.
+- Sources can hand over columns: `IColumnarQuerySource`, `ColumnBatch.FromColumns` (typed arrays are taken
+  over, not copied). Parquet files read into column batches (`FormatResult.Batches`, `DataResult.Batches`;
+  rows are built only when asked for), so Reference-mode Parquet sources are scanned in columns.
+- `QueryStream.ColumnBatches()` comes straight from the engine's chunks.
+- With `QueryOptions.MemoryBudgetMB` set, sorts (external merge), hash aggregation (partitioned by key)
+  and hash-join build sides (grace partitioning) spill to temporary files through the platform file
+  system and keep the in-memory order. Without a file system (WebGL), exceeding the budget is
+  `capability_not_supported`; joins without equality keys cannot partition and say so.
+- Measured (`ResourceBenchmarks`): a 1,000,000-row filter + aggregate is ~4× faster and allocates ~6× less;
+  5,000,000 rows from a columnar source ~4× faster; a 500,000-row sort under a 16 MB budget peaks at ~19 MB
+  instead of ~76 MB.
+
+- When a chunk fails, it is replayed row by row with the row engine's own expressions: rows before the
+  failing one are delivered first and the error is the row engine's first error. So result caps, streams
+  stopped early and multiple failing rows behave exactly as before.
+
+### Behaviour changes
+- `QueryOptions.MemoryBudgetMB`, which until now only bounded compute operators, also bounds sorts,
+  group-bys and hash-join build sides: past it they spill to disk, or fail with `capability_not_supported`
+  where there is no file system (WebGL) or the join has no equality condition.
+- In RIGHT and FULL joins with `USING`, the shared field has the common type of both sides and its values are
+  normalized to it (before: the left type, holding right-side values of another type).
+- `ColumnBatch` typed accessors copy each column once per batch (previously the batch's own arrays).
+- Columnar connectors build results with `DataResult.FromBatches(...)`; setting `FormatResult.Rows` replaces
+  any batches a format read.
+- Streams and cooperative (WebGL) view refreshes read ahead one chunk (4,096 rows) when the pipeline runs in
+  columns, so a slice of work is coarser than before.
+
 ### New Features
 - **Real databases** (`SqlConnector`, P9 9B): tested against PostgreSQL 16, MySQL 8 and SQL Server 2022
   as CI service containers, and against SQLite.

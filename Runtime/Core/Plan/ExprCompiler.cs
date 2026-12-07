@@ -147,6 +147,28 @@ namespace AroAro.DataCore.Plan
         public DataType Type { get; }
         public Func<object[], object> Eval { get; }
         public bool IsConstant { get; }
+
+        /// <summary>Vectorized form over a chunk's selected rows, or null (then <see cref="Columnar.Fallback"/> runs <see cref="Eval"/> per row).</summary>
+        public Func<Chunk, int[], int, ColumnVector> Vec { get; set; }
+
+        /// <summary>Input columns the expression reads, or null when unknown (all).</summary>
+        public int[] Refs { get; set; }
+
+        internal Compiled With(Func<Chunk, int[], int, ColumnVector> vec, int[] refs) { Vec = vec; Refs = refs; return this; }
+
+        internal static int[] RefsOf(params Compiled[] parts)
+        {
+            var set = new SortedSet<int>();
+            foreach (var p in parts)
+            {
+                if (p == null) continue;
+                if (p.Refs == null && !p.IsConstant) return null;
+                if (p.Refs != null) set.UnionWith(p.Refs);
+            }
+            var a = new int[set.Count];
+            set.CopyTo(a);
+            return a;
+        }
     }
 
     /// <summary>
@@ -165,16 +187,16 @@ namespace AroAro.DataCore.Plan
             switch (e)
             {
                 case LiteralExpr l:
-                    { var v = l.Value; return new Compiled(l.Type, _ => v, true); }
+                    { var v = l.Value; return new Compiled(l.Type, _ => v, true) { Refs = Array.Empty<int>() }; }
                 case ColumnExpr c:
                     {
                         int i = scope.Resolve(c.Name, path);
-                        return new Compiled(scope.Fields[i].Type, row => row[i]);
+                        return new Compiled(scope.Fields[i].Type, row => row[i]).With((ch, sel, n) => ch.Columns[i], new[] { i });
                     }
                 case ParameterExpr p:
                     {
                         var (value, type) = _env.Parameter(p.Name, path);
-                        return new Compiled(type, _ => value, true);
+                        return new Compiled(type, _ => value, true) { Refs = Array.Empty<int>() };
                     }
                 case UnaryExpr u: return Unary(u, scope, path);
                 case BinaryExpr b: return Binary(b, scope, path);
@@ -185,7 +207,7 @@ namespace AroAro.DataCore.Plan
                         var sub = _env.CompileSubplan(x.Query, path + "/exists");
                         bool neg = x.Negated;
                         bool? cached = null;
-                        return new Compiled(DataType.Bool, _ => (cached ??= sub.Run(_env).Any()) != neg);
+                        return new Compiled(DataType.Bool, _ => (cached ??= sub.Run(_env).Any()) != neg) { Refs = Array.Empty<int>() };
                     }
                 case CallExpr call: return Call(call, scope, path);
                 case SelectionExpr sel: return Selection(sel, scope, path);
@@ -200,7 +222,7 @@ namespace AroAro.DataCore.Plan
                             if (!DataValues.TryCast(v, target, out var r, out var err, _env.Types))
                                 throw new QueryExecutionException($"{path}: cast failed: {err}");
                             return r;
-                        }, inner.IsConstant);
+                        }, inner.IsConstant) { Refs = inner.Refs };
                     }
                 default:
                     throw new QueryValidationException($"Unsupported expression '{e.Kind}'.", path);
@@ -219,11 +241,27 @@ namespace AroAro.DataCore.Plan
             var a = Compile(u.Operand, scope, path);
             switch (u.Operator)
             {
-                case UnaryOperator.IsNull: return new Compiled(DataType.Bool, r => a.Eval(r) == null);
-                case UnaryOperator.IsNotNull: return new Compiled(DataType.Bool, r => a.Eval(r) != null);
+                case UnaryOperator.IsNull:
+                case UnaryOperator.IsNotNull:
+                    {
+                        bool isNull = u.Operator == UnaryOperator.IsNull;
+                        return new Compiled(DataType.Bool, r => (a.Eval(r) == null) == isNull).With((ch, sel, n) =>
+                        {
+                            var v = Columnar.Eval(a, ch, sel, n);
+                            var o = new BoolVec(ch.Count);
+                            for (int k = 0; k < n; k++) { int i = sel == null ? k : sel[k]; o.Values[i] = v.IsNull(i) == isNull; }
+                            return o;
+                        }, a.Refs);
+                    }
                 case UnaryOperator.Not:
                     if (a.Type.Kind != DataTypeKind.Bool && a.Type.Kind != DataTypeKind.Null) throw new QueryValidationException($"NOT needs a boolean, not {a.Type}.", path);
-                    return new Compiled(DataType.Bool, r => a.Eval(r) is bool b ? (object)!b : null);
+                    return new Compiled(DataType.Bool, r => a.Eval(r) is bool b ? (object)!b : null).With((ch, sel, n) =>
+                    {
+                        var v = Columnar.Eval(a, ch, sel, n);
+                        var o = new BoolVec(ch.Count);
+                        for (int k = 0; k < n; k++) { int i = sel == null ? k : sel[k]; o.Set(i, v.Get(i) is bool b ? (object)!b : null); }
+                        return o;
+                    }, a.Refs);
                 case UnaryOperator.Negate:
                     if (!a.Type.IsNumeric && a.Type.Kind != DataTypeKind.Duration) throw new QueryValidationException($"Cannot negate {a.Type}.", path);
                     var t = a.Type.IsInteger ? DataType.Int64 : a.Type;
@@ -235,7 +273,7 @@ namespace AroAro.DataCore.Plan
                         decimal m => -m,
                         TimeSpan s => s.Negate(),
                         object o => (object)checked(-TypeRules.ToInt64(o))
-                    });
+                    }) { Refs = a.Refs };
             }
             throw new QueryValidationException($"Unknown unary operator {u.Operator}.", path);
         }
@@ -250,23 +288,48 @@ namespace AroAro.DataCore.Plan
                 case BinaryOperator.Or:
                     if ((l.Type.Kind != DataTypeKind.Bool && l.Type.Kind != DataTypeKind.Null) || (r.Type.Kind != DataTypeKind.Bool && r.Type.Kind != DataTypeKind.Null))
                         throw new QueryValidationException($"{b.Operator} needs booleans, not {l.Type} and {r.Type}.", path);
-                    if (b.Operator == BinaryOperator.And)
-                        return new Compiled(DataType.Bool, row =>
-                        {
-                            var x = l.Eval(row);
-                            if (x is bool xb && !xb) return false;
-                            var y = r.Eval(row);
-                            if (y is bool yb && !yb) return false;
-                            return x == null || y == null ? null : (object)true;
-                        });
-                    return new Compiled(DataType.Bool, row =>
                     {
-                        var x = l.Eval(row);
-                        if (x is bool xb && xb) return true;
-                        var y = r.Eval(row);
-                        if (y is bool yb && yb) return true;
-                        return x == null || y == null ? null : (object)false;
-                    });
+                        bool and = b.Operator == BinaryOperator.And;
+                        // AND stops at false, OR at true: the right side runs only where the left did not decide.
+                        Func<object, bool> undecided = x => !(x is bool xb && xb != and);
+                        Func<object[], object> eval = and
+                            ? (Func<object[], object>)(row =>
+                            {
+                                var x = l.Eval(row);
+                                if (x is bool xb && !xb) return false;
+                                var y = r.Eval(row);
+                                if (y is bool yb && !yb) return false;
+                                return x == null || y == null ? null : (object)true;
+                            })
+                            : row =>
+                            {
+                                var x = l.Eval(row);
+                                if (x is bool xb && xb) return true;
+                                var y = r.Eval(row);
+                                if (y is bool yb && yb) return true;
+                                return x == null || y == null ? null : (object)false;
+                            };
+                        return new Compiled(DataType.Bool, eval).With((ch, sel, n) =>
+                        {
+                            var o = new BoolVec(ch.Count);
+                            var x = Columnar.Eval(l, ch, sel, n);
+                            int m = n;
+                            var rest = Columnar.Where(x, sel, ref m, undecided);
+                            var y = Columnar.Eval(r, ch, rest, m);
+                            var open = Arena.Bools(ch.Count);
+                            for (int k = 0; k < m; k++) open[rest[k]] = true;
+                            for (int k = 0; k < n; k++)
+                            {
+                                int i = sel == null ? k : sel[k];
+                                var xv = x.Get(i);
+                                if (!open[i]) { o.Set(i, !and); continue; }
+                                var yv = y.Get(i);
+                                if (yv is bool yb && yb != and) { o.Set(i, !and); continue; }
+                                o.Set(i, xv == null || yv == null ? null : (object)and);
+                            }
+                            return o;
+                        }, Compiled.RefsOf(l, r));
+                    }
 
                 case BinaryOperator.Equal:
                 case BinaryOperator.NotEqual:
@@ -283,7 +346,7 @@ namespace AroAro.DataCore.Plan
                         if (!equality && !(l.Type.IsOrderable && r.Type.IsOrderable))
                             throw new QueryValidationException($"{l.Type} values have no order.", path);
                         var op = b.Operator;
-                        return new Compiled(DataType.Bool, row =>
+                        var cmp = new Compiled(DataType.Bool, row =>
                         {
                             var x = l.Eval(row);
                             if (x == null) return null;
@@ -303,6 +366,16 @@ namespace AroAro.DataCore.Plan
                                 _ => c >= 0
                             };
                         });
+                        return cmp.With((ch, sel, n) =>
+                        {
+                            // The right side runs only where the left is present, as in the row engine.
+                            var x = Columnar.Eval(l, ch, sel, n);
+                            int m = n;
+                            var s1 = Columnar.NonNull(x, sel, ref m);
+                            var y = Columnar.Eval(r, ch, s1, m);
+                            var s2 = Columnar.NonNull(y, s1, ref m);
+                            return Columnar.Compare(op, x, y, ch.Count, s2, m);
+                        }, Compiled.RefsOf(l, r));
                     }
 
                 case BinaryOperator.Like:
@@ -323,7 +396,7 @@ namespace AroAro.DataCore.Plan
                                 BinaryOperator.Contains => s.IndexOf(p, StringComparison.Ordinal) >= 0,
                                 _ => Like(s, 0, p, 0)
                             };
-                        });
+                        }) { Refs = Compiled.RefsOf(l, r) };
                     }
 
                 default:
@@ -343,18 +416,19 @@ namespace AroAro.DataCore.Plan
             if (l.Type.IsNumeric && r.Type.IsNumeric)
             {
                 var t = op == BinaryOperator.Divide && l.Type.IsInteger && r.Type.IsInteger ? DataType.Float64 : TypeRules.Arithmetic(l.Type, r.Type);
-                return new Compiled(t, row => TypeRules.Apply(op, l.Eval(row), r.Eval(row), t), l.IsConstant && r.IsConstant);
+                return new Compiled(t, row => TypeRules.Apply(op, l.Eval(row), r.Eval(row), t), l.IsConstant && r.IsConstant)
+                    .With((ch, sel, n) => Columnar.Arithmetic(op, Columnar.Eval(l, ch, sel, n), Columnar.Eval(r, ch, sel, n), t, ch.Count, sel, n), Compiled.RefsOf(l, r));
             }
             if (op == BinaryOperator.Add && l.Type.IsText && r.Type.IsText)
-                return new Compiled(DataType.String, row => l.Eval(row) is string a && r.Eval(row) is string c ? a + c : null);
+                return new Compiled(DataType.String, row => l.Eval(row) is string a && r.Eval(row) is string c ? a + c : null) { Refs = Compiled.RefsOf(l, r) };
             if (l.Type.Kind == DataTypeKind.Timestamp && r.Type.Kind == DataTypeKind.Timestamp && op == BinaryOperator.Subtract)
-                return new Compiled(DataType.Duration, row => l.Eval(row) is DateTimeOffset a && r.Eval(row) is DateTimeOffset c ? (object)(a - c) : null);
+                return new Compiled(DataType.Duration, row => l.Eval(row) is DateTimeOffset a && r.Eval(row) is DateTimeOffset c ? (object)(a - c) : null) { Refs = Compiled.RefsOf(l, r) };
             if (l.Type.Kind == DataTypeKind.Timestamp && r.Type.Kind == DataTypeKind.Duration && (op == BinaryOperator.Add || op == BinaryOperator.Subtract))
-                return new Compiled(DataType.Timestamp, row => l.Eval(row) is DateTimeOffset a && r.Eval(row) is TimeSpan s ? (object)(op == BinaryOperator.Add ? a + s : a - s) : null);
+                return new Compiled(DataType.Timestamp, row => l.Eval(row) is DateTimeOffset a && r.Eval(row) is TimeSpan s ? (object)(op == BinaryOperator.Add ? a + s : a - s) : null) { Refs = Compiled.RefsOf(l, r) };
             if (l.Type.Kind == DataTypeKind.Duration && r.Type.Kind == DataTypeKind.Duration && (op == BinaryOperator.Add || op == BinaryOperator.Subtract))
-                return new Compiled(DataType.Duration, row => l.Eval(row) is TimeSpan a && r.Eval(row) is TimeSpan s ? (object)(op == BinaryOperator.Add ? a + s : a - s) : null);
+                return new Compiled(DataType.Duration, row => l.Eval(row) is TimeSpan a && r.Eval(row) is TimeSpan s ? (object)(op == BinaryOperator.Add ? a + s : a - s) : null) { Refs = Compiled.RefsOf(l, r) };
             if (l.Type.Kind == DataTypeKind.Date && r.Type.Kind == DataTypeKind.Date && op == BinaryOperator.Subtract)
-                return new Compiled(DataType.Int64, row => l.Eval(row) is DcDate a && r.Eval(row) is DcDate c ? (object)(long)(a.DaysSinceEpoch - c.DaysSinceEpoch) : null);
+                return new Compiled(DataType.Int64, row => l.Eval(row) is DcDate a && r.Eval(row) is DcDate c ? (object)(long)(a.DaysSinceEpoch - c.DaysSinceEpoch) : null) { Refs = Compiled.RefsOf(l, r) };
             throw new QueryValidationException($"Operator {op} does not apply to {l.Type} and {r.Type}.", path);
         }
 
@@ -408,13 +482,30 @@ namespace AroAro.DataCore.Plan
             {
                 var set = new HashSet<object>(constants.Where(c => c != null), ValueEqualityComparer.Instance);
                 bool hasNull = constants.Any(c => c == null);
+                // For int64 columns: the same set as longs, built once (null when a constant is not an integer).
+                var longSet = new Lazy<HashSet<long>>(() => constants.All(c => c == null || c is long || c is int)
+                    ? new HashSet<long>(constants.Where(c => c != null).Select(c => c is long cl ? cl : (int)c)) : null);
                 return new Compiled(DataType.Bool, row =>
                 {
                     var v = operand.Eval(row);
                     if (v == null) return null;
                     if (set.Contains(v)) return !neg;
                     return hasNull ? null : (object)neg;
-                });
+                }).With((ch, sel, n) =>
+                {
+                    var x = Columnar.Eval(operand, ch, sel, n);
+                    var o = new BoolVec(ch.Count);
+                    var lx = Columnar.Longs(x, sel, n);
+                    var longs = lx != null ? longSet.Value : null;
+                    for (int k = 0; k < n; k++)
+                    {
+                        int i = sel == null ? k : sel[k];
+                        if (x.IsNull(i)) { o.Set(i, null); continue; }
+                        bool hit = longs != null ? longs.Contains(lx[i]) : set.Contains(x.Get(i));
+                        o.Set(i, hit ? !neg : hasNull ? null : (object)neg);
+                    }
+                    return o;
+                }, operand.Refs);
             }
             return new Compiled(DataType.Bool, row =>
             {
@@ -428,7 +519,7 @@ namespace AroAro.DataCore.Plan
                     if (DataValues.Compare(v, x) == 0) return !neg;
                 }
                 return sawNull ? null : (object)neg;
-            });
+            }) { Refs = Compiled.RefsOf(new[] { operand }.Concat(dynamic).ToArray()) };
         }
 
         private Compiled InSubquery(InSubqueryExpr e, Scope scope, string path)
@@ -451,7 +542,7 @@ namespace AroAro.DataCore.Plan
                 if (v == null) return null;
                 if (set.Contains(v)) return !neg;
                 return hasNull ? null : (object)neg;
-            });
+            }) { Refs = operand.Refs };
         }
 
         private Compiled Selection(SelectionExpr e, Scope scope, string path)
@@ -475,7 +566,7 @@ namespace AroAro.DataCore.Plan
             }
             var dataset = field != null ? scope.Fields.Where(f => f.Name == field || f.BaseName == field).Select(f => f.Dataset ?? f.Qualifier).FirstOrDefault() : null;
             var predicate = selection.ToPredicate(field, dataset);
-            if (predicate == null) return new Compiled(DataType.Bool, _ => e.EmptyMatches, true);
+            if (predicate == null) return new Compiled(DataType.Bool, _ => e.EmptyMatches, true) { Refs = Array.Empty<int>() };
             return CompilePredicate(predicate, scope, path + "/selection:" + selection.Name);
         }
 
@@ -497,7 +588,7 @@ namespace AroAro.DataCore.Plan
                 try { return DataValues.Normalize(fn.Invoke(values), type, _env.Types); }
                 catch (DataCoreException) { throw; }
                 catch (Exception ex) { throw new QueryExecutionException($"{path}: {call.Function} failed: {ex.Message}", ex); }
-            }, fn.IsDeterministic && args.All(a => a.IsConstant));
+            }, fn.IsDeterministic && args.All(a => a.IsConstant)) { Refs = Compiled.RefsOf(args.ToArray()) };
         }
 
         private Compiled Case(CaseExpr c, Scope scope, string path)
@@ -513,7 +604,7 @@ namespace AroAro.DataCore.Plan
                 foreach (var (w, t) in whens)
                     if (w.Eval(row) is bool b && b) return DataValues.Normalize(t.Eval(row), result);
                 return otherwise != null ? DataValues.Normalize(otherwise.Eval(row), result) : null;
-            });
+            }) { Refs = Compiled.RefsOf(whens.SelectMany(w => new[] { w.When, w.Then }).Concat(new[] { otherwise }).ToArray()) };
         }
     }
 }
