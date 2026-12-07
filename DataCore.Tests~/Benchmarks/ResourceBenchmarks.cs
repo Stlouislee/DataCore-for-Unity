@@ -132,12 +132,19 @@ public class ResourceBenchmarks
         using var ctx = DataContext.Create();
         ctx.Queries.RegisterSource(new GeneratedColumns());
         var plan = Query.From("bigcols").Where(Query.Col("v") < 500.0).GroupBy("tag").Aggregate(Agg.Count("id", "n"), Agg.Mean("v", "mean"), Agg.Max("id", "max")).Plan;
-        var sw = Stopwatch.StartNew();
-        var row = ctx.Queries.Execute(plan, options: new QueryOptions { Columnar = false });
-        double rowMs = sw.Elapsed.TotalMilliseconds;
-        sw.Restart();
-        var col = ctx.Queries.Execute(plan, options: new QueryOptions { Columnar = true });
-        double colMs = sw.Elapsed.TotalMilliseconds;
+        (QueryResult R, double Ms) Best(bool columnar)
+        {
+            QueryResult r = null; double best = double.MaxValue;
+            for (int i = 0; i < 2; i++) // best of two: the first run also pays for JIT compilation
+            {
+                var sw = Stopwatch.StartNew();
+                r = ctx.Queries.Execute(plan, options: new QueryOptions { Columnar = columnar });
+                best = Math.Min(best, sw.Elapsed.TotalMilliseconds);
+            }
+            return (r, best);
+        }
+        var (row, rowMs) = Best(false);
+        var (col, colMs) = Best(true);
         _out.WriteLine($"5,000,000 rows filter + aggregate: row engine {rowMs:0} ms, columnar {colMs:0} ms ({rowMs / colMs:0.0}x)");
         Assert.Equal(7, col.Count);
         for (int i = 0; i < 7; i++) Assert.Equal(row.Rows[i], col.Rows[i]);
