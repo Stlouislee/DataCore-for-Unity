@@ -62,7 +62,7 @@ namespace AroAro.DataCore.Connectivity
         public static readonly SqlDialect PostgreSql = new SqlDialect
         {
             Name = "postgresql", QuoteOpen = "\"", QuoteClose = "\"", CaseSensitiveStrings = true, UnboundedLimit = "ALL",
-            JsonParameterCast = "CAST({0} AS {1})", TextCast = "CAST({0} AS text)", ReadAsTextTypes = new[] { "enum" },
+            JsonParameterCast = "CAST({0} AS {1})", TextCast = "CAST({0} AS text)", ReadAsTextTypes = new[] { "enum", "citext" },
             // Only these compare exactly like DataCore (ordinal, no padding): char(n) pads, citext ignores case, enums are not text.
             StringPushdownTypes = new[] { "text", "character varying", "varchar" },
             TablesQuery = string.Format(StdTables, "current_schema()"),
@@ -201,7 +201,7 @@ namespace AroAro.DataCore.Connectivity
         /// </summary>
         public string TextCast { get; set; }
 
-        /// <summary>Native types the driver cannot read by itself but whose text form is the value (PostgreSQL enums).</summary>
+        /// <summary>Native types the driver may not read by itself (it depends on its type cache) but whose text form is the value (PostgreSQL enums, citext).</summary>
         public IReadOnlyCollection<string> ReadAsTextTypes { get; set; }
 
         /// <summary>The native column type used for each DataCore type (see <see cref="ColumnType"/>).</summary>
