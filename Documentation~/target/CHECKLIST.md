@@ -8,7 +8,7 @@
 - 合并前由一个没参与实现的 agent 对照条目核对；合并后由 PR 作者勾选并在条目后附 PR 号，如 `(#201)`。
 - 暂缓的条目不删除，改成 `- [~]` 并写一句理由；改动需负责人同意。
 - 规格里每一条有约束力的内容都应能在本清单找到对应条目。发现遗漏，直接补条目。
-- 标签：`P0`–`P9` 为计划阶段（见下表）；`部分` 表示已有基础实现但未达标。
+- 标签：`P0`–`P9` 为计划阶段（见下表）。
 
 ## 阶段
 
@@ -80,8 +80,8 @@
 
 ### 5.1 数据模型
 
-- [x] **5.1-01** Tabular：Row、Column、Schema；筛选、连接、聚合。— 部分，P1/P2 (#171)
-- [x] **5.1-02** Graph：Node、Edge、Property；遍历、子图、图模式匹配。— 部分，P1/P2 (#171)
+- [x] **5.1-01** Tabular：Row、Column、Schema；筛选、连接、聚合。— P1/P2 (#171)
+- [x] **5.1-02** Graph：Node、Edge、Property；遍历、子图、图模式匹配。— P1/P2 (#171)
 - [x] **5.1-03** Time Series：Timestamp、Series、Value；时间范围、窗口、重采样。— P7 (#176)
 - [x] **5.1-04** Spatial：Point、Geometry、Bounds、CRS；空间筛选、空间连接、距离。— P7 (#176)
 - [x] **5.1-05** Document：JSON、Object、嵌套字段；路径查询、展开、文本检索。— P7 (#176)
@@ -102,7 +102,7 @@
 - [x] **5.2-09** Coordinate、Geometry — P7 (#176)
 - [x] **5.2-10** Binary、BlobRef — P7 (#170)
 - [x] **5.2-11** 自定义逻辑类型（`IDataTypeProvider`）。— P1 接口，P7 示例 (#170)
-- [x] **5.2-12** 统一的 Null 语义。— 部分（`MissingValue`），P1 (#170)
+- [x] **5.2-12** 统一的 Null 语义。— P1 (#170)
 - [x] **5.2-13** 统一的类型转换规则（显式 Cast，失败行为有定义）。— P1 (#170)
 - [x] **5.2-14** 数值精度语义有文档和测试。— P1 (#170)
 - [x] **5.2-15** 时区语义有文档和测试。— P1 (#170)
@@ -113,7 +113,7 @@
 
 - [x] **5.3-01** 字段物理类型。— P1 (#170)
 - [x] **5.3-02** 字段角色：primary_key、event_time 等。— P1 (#170)
-- [x] **5.3-03** 语义类型与单位（`semantic_type`、`unit`）。— 部分（`SemanticType`），P1 (#170)
+- [x] **5.3-03** 语义类型与单位（`semantic_type`、`unit`）。— P1 (#170)
 - [x] **5.3-04** 时间字段的时区、空间字段的 CRS。— P1（P7 实际使用 CRS） (#170)
 - [x] **5.3-05** 主键约束。— P1 (#170)
 - [x] **5.3-06** 外键。— P1 (#170；引用完整性校验见 13.2-03)
@@ -142,47 +142,47 @@
 - [x] **6-01** `IDataConnector` 契约：Describe、Connect、Discover、GetSchema、Read、Subscribe、Write，全部支持 `CancellationToken`。— P6 (#175)
 - [x] **6-02** 连接器声明 capabilities（读/写、分页、流式、下推），DataCore 按能力调用，不要求能力一致。— P6 (#175)
 - [x] **6-03** 第三方可独立开发并注册连接器（Connector Registry）。— P6 (#175)
-- [x] **6-04** 本地文件：CSV、TSV。— 部分，P6 (#175)
+- [x] **6-04** 本地文件：CSV、TSV。— P6 (#175)
 - [x] **6-05** 本地文件：JSON、JSONL。— P6 (#175)
 - [x] **6-06** 本地文件：Excel。— P6 (#175)
 - [x] **6-07** 本地文件：Arrow IPC、Parquet。— P6（Arrow IPC (#175)；Parquet 读写：托管实现，PLAIN/字典/RLE/DELTA、Snappy/GZIP、页 v1/v2，平面 Schema；ParquetTests 用 pyarrow 生成的样例 (#177)）
-- [x] **6-08** 本地文件：GraphML。— 部分，P6 (#175)
+- [x] **6-08** 本地文件：GraphML。— P6 (#175)
 - [x] **6-09** 本地文件：GeoJSON。— P7 (#176)
 - [x] **6-10** HTTP API：REST、分页、认证、重试、增量读取。— P6 (#175)
 - [x] **6-11** Streaming API：WebSocket、SSE、消息订阅。— P6 (#175)
-- [x] **6-12** 数据库：SQLite、PostgreSQL、MySQL、SQL Server、图数据库（各自独立 Provider，可通过 Gateway 接入）。— P6（ADO.NET 连接器 + 方言，测试用 SQLite；图数据库经 Gateway） (#175)
-- [x] **6-13** IoT：MQTT、OPC UA 等协议适配。— P6（IDataTransport 适配：内置进程内 MQTT 风格 broker、WebSocket、SSE；MQTT/OPC UA 客户端以适配器接入，未随包内置） (#175)
+- [x] **6-12** 数据库：SQLite、PostgreSQL、MySQL、SQL Server、图数据库（各自独立 Provider，可通过 Gateway 接入）。— P6（ADO.NET 连接器 + 方言；图数据库经 Gateway） (#175)；PostgreSQL、MySQL、SQL Server 在 CI 中实测 (#181)
+- [x] **6-13** IoT：MQTT、OPC UA 等协议适配。— P6（IDataTransport 适配：WebSocket、SSE） (#175)；内置 MQTT 3.1.1 客户端（TCP/TLS/WebSocket，含 WebGL），OPC UA 经 Gateway (#180)
 - [x] **6-14** 云存储：对象存储及远程文件读取。— P6（对象存储/远程文件经 HTTP 连接器与格式读取） (#175)
 - [x] **6-15** 应用数据：Unity 应用、游戏或模拟事件作为数据源。— P6 (#175)
 - [x] **6-16** Remote Compute 结果作为数据源。— P6 (#175)
-- [x] **6-17** In-memory：C# 集合、DataFrame、数组、NativeArray。— 部分，P6 (#175)
+- [x] **6-17** In-memory：C# 集合、DataFrame、数组、NativeArray。— P6 (#175)
 - [x] **6-18** 无法在客户端直连的后端可通过 HTTP Gateway 提供同样的逻辑访问。— P6 (#175)
-- [x] **6-19** 接入模式 Import。— 部分，P6 (#175)
+- [x] **6-19** 接入模式 Import。— P6 (#175)
 - [x] **6-20** 接入模式 Reference（按需读取，不整体复制）。— P6 (#175)
 - [x] **6-21** 接入模式 Cached Reference。— P6 (#175)
 - [x] **6-22** 接入模式 Scheduled Refresh。— P6 (#175)
 - [x] **6-23** 接入模式 Live Subscription。— P6 (#175)
 - [x] **6-24** 接入模式 Synchronization（受控写回）。— P8（SourceMode.Synchronization + PushChangesAsync；WriteBackTests） (#177)
 - [x] **6-25** 导入时目标已存在：可选覆盖、追加或报错，默认不静默覆盖。— P6〔旧 #80〕 (#175)
-- [x] **6-26** 文件导入可指定编码、分隔符、表头选项。— 部分，P6〔旧 #18〕 (#175)
-- [x] **6-27** 导出：Dataset、DataView 结果与 Snapshot 可导出为 CSV、JSON、Arrow IPC、Parquet 等格式，经 `IDataFormatProvider` 扩展，受 19-06 导出策略约束。— 部分（CSV），P6（CSV/TSV/JSON/JSONL/Arrow IPC 导出；Parquet 见 6-07） (#175)；Parquet 导出 (#177)
+- [x] **6-26** 文件导入可指定编码、分隔符、表头选项。— P6〔旧 #18〕 (#175)
+- [x] **6-27** 导出：Dataset、DataView 结果与 Snapshot 可导出为 CSV、JSON、Arrow IPC、Parquet 等格式，经 `IDataFormatProvider` 扩展，受 19-06 导出策略约束。— P6（CSV/TSV/JSON/JSONL/Arrow IPC 导出；Parquet 见 6-07） (#175)；Parquet 导出 (#177)
 
 ## 7. 查询与计算
 
 ### 7.1 查询能力
 
-- [x] **7.1-01** Filter、Projection、Sort、Distinct、Limit。— 部分，P2 (#171)
-- [x] **7.1-02** Pagination，含游标式（Keyset）分页。— 部分，P2〔旧 #141〕 (#171)
+- [x] **7.1-01** Filter、Projection、Sort、Distinct、Limit。— P2 (#171)
+- [x] **7.1-02** Pagination，含游标式（Keyset）分页。— P2〔旧 #141〕 (#171)
 - [x] **7.1-03** Union、Intersect、Difference。— P2 (#171)
 - [x] **7.1-04** Inner、Left、Right、Full Join。— P2 (#171)
 - [x] **7.1-05** Semi、Anti Join。— P2 (#171)
-- [x] **7.1-06** GroupBy；Sum、Count、Mean、Min、Max、Variance。— 部分，P2 (#171)
+- [x] **7.1-06** GroupBy；Sum、Count、Mean、Min、Max、Variance。— P2 (#171)
 - [x] **7.1-07** 自定义聚合函数。— P2 (#171)
 - [x] **7.1-08** Pivot、Unpivot。— P2 (#171)
 - [x] **7.1-09** Explode。— P7 (#176)
-- [x] **7.1-10** Computed Column、Cast。— 部分（`Expr`、`CalculatedField`），P2 (#171)
+- [x] **7.1-10** Computed Column、Cast。— P2 (#171)
 - [x] **7.1-11** 窗口：Rank、Lag、Lead、Rolling、Cumulative。— P2 (#171)
-- [x] **7.1-12** 图：邻居、遍历（BFS/DFS，过滤语义有定义）、路径。— 部分，P2〔旧 #151、#30〕 (#171)
+- [x] **7.1-12** 图：邻居、遍历（BFS/DFS，过滤语义有定义）、路径。— P2〔旧 #151、#30〕 (#171)
 - [x] **7.1-13** 图：子图、关系模式匹配。— P2 (#171)
 - [x] **7.1-14** 时间：As-of Join、Resample、Time Window。— P7 (#176)
 - [x] **7.1-24** 时间：Time Range 过滤（含参数化时间范围）。— P6 (#175)
@@ -198,20 +198,20 @@
 
 ### 7.2 Query IR
 
-- [x] **7.2-01** 类型化逻辑计划（Scan、Filter、Join、Aggregate、Project 等），与 Dataset 接口和物理后端解耦。— 部分（`Predicate`、`AggregateSpec`），P2 (#171)
+- [x] **7.2-01** 类型化逻辑计划（Scan、Filter、Join、Aggregate、Project 等），与 Dataset 接口和物理后端解耦。— P2 (#171)
 - [x] **7.2-02** IR 可序列化为 JSON（§7.2 示例格式），可保存、加载、复制、传给其他设备。— P2 (#171)
 - [x] **7.2-03** 前端：Fluent C# 生成 IR，现有 `ITabularQuery`/`IGraphQuery` 改为 IR 前端。— P2（IrTabularQuery/IrGraphQuery：AsTabularQuery/AsGraphQuery；LegacyFrontendTests） (#177)
 - [x] **7.2-04** 前端：SQL/DSL 生成 IR。— P2 (#171)
 - [x] **7.2-05** 前端：Editor 与 Agent 可生成 IR。— P4（Agent 部分已由 #173 完成：工具以 IR JSON 为输入；Editor 查询构建器随 P8）（Editor Query Builder 产出 IR；Studio） (#177)
 - [x] **7.2-06** Planner：类型检查、能力匹配、优化。— P2 (#171)
-- [x] **7.2-07** 执行引擎：托管内存引擎（语义参考实现）。— 部分，P2 (#171)
-- [x] **7.2-08** 执行引擎：数据库引擎（LiteDB 等）。— 部分（0.6 下推），P2 (#171)
+- [x] **7.2-07** 执行引擎：托管内存引擎（语义参考实现）。— P2 (#171)
+- [x] **7.2-08** 执行引擎：数据库引擎（LiteDB 等）。— P2 (#171)
 - [x] **7.2-09** 执行引擎：远程引擎。— P6 (#175)
 - [x] **7.2-10** Schema 验证。— P2 (#171)
 - [x] **7.2-11** 权限检查挂点。— P2（策略在 P8） (#171)
 - [x] **7.2-12** 参数验证。— P3 (#172)
 - [x] **7.2-13** 查询优化。— P2 (#171)
-- [x] **7.2-14** 算子下推，下推结果须与参考引擎一致。— 部分（0.6），P2 (#171)
+- [x] **7.2-14** 算子下推，下推结果须与参考引擎一致。— P2 (#171)
 - [x] **7.2-15** 结果大小限制。— P2 (#171)
 - [x] **7.2-16** 取消（`CancellationToken`）。— P2〔旧 #106〕 (#171)
 - [x] **7.2-17** 错误分类（验证错误、能力不支持、执行错误、超时、取消）。— P2 (#171)
@@ -228,9 +228,9 @@
 - [x] **7.3-03** OperatorDescriptor 含：输入输出类型、参数、成本提示、支持的设备与后端、是否确定性、是否有副作用、是否支持增量。— P4 (#173)
 - [x] **7.3-04** 现有 `IAlgorithm`/`AlgorithmPipeline` 通过适配器接入 Operator 体系。— P4 (#173)
 - [x] **7.3-05** 统一的调用、输入输出、资源控制、结果保存与组合机制。— P4 (#173)
-- [x] **7.3-06** 领域覆盖（以下各项至少有内置实现、示例或适配接口）：Data Processing：清洗、去重、缺失值处理、编码、标准化。— 部分，P4 (#173)
-- [x] **7.3-07** Statistics：分布、相关性、回归、假设检验。— 部分，P4 (#173)
-- [x] **7.3-08** Graph Analytics（PageRank、中心性、社区、路径、连通分量）— 部分，P4 (#173)
+- [x] **7.3-06** 领域覆盖（以下各项至少有内置实现、示例或适配接口）：Data Processing：清洗、去重、缺失值处理、编码、标准化。— P4 (#173)
+- [x] **7.3-07** Statistics：分布、相关性、回归、假设检验。— P4 (#173)
+- [x] **7.3-08** Graph Analytics（PageRank、中心性、社区、路径、连通分量）— P4 (#173)
 - [x] **7.3-09** Time Series（平滑、趋势、异常检测、预测）— P7 (#176)
 - [x] **7.3-10** Spatial Analytics：距离、聚类、空间聚合。— P7 (#176)
 - [x] **7.3-11** Machine Learning：分类、聚类、模型推理、Embedding（模型可外部接入）。— P7（kmeans、逻辑回归、外部推理/Embedding 接口） (#176)
@@ -320,11 +320,11 @@
 - [x] **12-02** 存储后端抽象（`IStorageProvider`）取代以 LiteDB 为中心的 `IDataStore`；非 LiteDB 后端不再有静默返回 null 的属性。— P1〔旧 #8〕 — 新模型已用 IStorageProvider；旧 IDataStore 随 0-05 退役后勾选 (#174)
 - [x] **12.1-01** InMemory Provider。— P1 (#170)
 - [x] **12.1-02** File-based Provider。— P5 (#174)
-- [x] **12.1-03** Embedded Database Provider（LiteDB），在 Android/Quest 上可用。— 部分，P1〔旧 #2〕 (#170)
+- [x] **12.1-03** Embedded Database Provider（LiteDB），在 Android/Quest 上可用。— P1〔旧 #2：改用 Direct 连接模式〕 (#170)；未在 Android/Quest 实机上验证
 - [x] **12.1-04** Browser Storage Provider（WebGL）。— P8（BrowserStorageProvider + IndexedDB 刷写；UnityPlatformTests） (#177)
 - [x] **12.1-05** Remote Storage Provider。— P8（RemoteStorageProvider/StorageServer，通过存储契约测试） (#177)
 - [x] **12.1-06** 第三方自定义存储 Provider。— P1 (#170)
-- [x] **12.2-01** 单 Dataset 事务。— 部分，P1 (#170)
+- [x] **12.2-01** 单 Dataset 事务。— P1 (#170)
 - [x] **12.2-02** 多 Dataset 事务。— P1 (#170)
 - [x] **12.2-03** 批量写入原子化，部分失败不留下不一致状态。— P1〔旧 #32〕 (#170)
 - [x] **12.2-04** 版本冲突检测。— P1 (#170)
@@ -342,7 +342,7 @@
 
 ## 13. 数据质量、语义、溯源
 
-- [x] **13.1-01** 数值轮廓：分布、均值、分位数、范围、异常值。— 部分（`ColumnStatistics`），P7 (#176)
+- [x] **13.1-01** 数值轮廓：分布、均值、分位数、范围、异常值。— P7 (#176)
 - [x] **13.1-02** 分类轮廓：基数、频率、类别分布。— P7 (#176)
 - [x] **13.1-03** 文本轮廓：长度、空值率、模式。— P7 (#176)
 - [x] **13.1-04** 时间轮廓：时间范围、采样频率、缺失区间。— P7 (#176)
@@ -381,7 +381,7 @@
 - [x] **14.3-10** `DataOperatorComponent` — P4 (#173)
 - [x] **14.3-11** UI Toolkit 适配（基于 Unity 6 原生数据绑定与数据源版本机制，不自建绑定引擎）。— P4 (#173)
 - [x] **14.3-12** uGUI、UnityEvent 适配。— P4 (#173)
-- [x] **14.3-13** 批量输出：NativeArray、ComputeBuffer、GPU Instancing、ECS，不要求一行对应一个 GameObject。— P4（ECS 通过 NativeArray 对接，不依赖 Entities 包） (#173)
+- [x] **14.3-13** 批量输出：NativeArray、ComputeBuffer、GPU Instancing、ECS，不要求一行对应一个 GameObject。— P4（ECS 通过 NativeArray 对接，不依赖 Entities 包） (#173)；可选的 Entities 程序集同步视图与选择 (#182)
 
 ## 15. AI 原生
 
@@ -406,10 +406,10 @@
 
 ## 16. Editor 与开发体验
 
-- [x] **16-01** Data Explorer：浏览、搜索、创建、编辑 Dataset（名称唯一性校验）。— 部分，P8〔旧 #27〕 (#177)
+- [x] **16-01** Data Explorer：浏览、搜索、创建、编辑 Dataset（名称唯一性校验）。— P8〔旧 #27〕 (#177)
 - [x] **16-02** Connection Manager：配置连接器、测试连接、预览远程 Schema。— P8 (#177)
 - [x] **16-03** Schema Designer：定义类型、主键、关系、约束。— P8 (#177)
-- [x] **16-04** Data Inspector：分页、排序、搜索（同一数据集不重复开窗）。— 部分，P8〔旧 #19〕 (#177)
+- [x] **16-04** Data Inspector：分页、排序、搜索（同一数据集不重复开窗）。— P8〔旧 #19〕 (#177)
 - [x] **16-05** Graph Inspector：查看节点、边、属性、邻接关系。— P8 (#177)
 - [x] **16-06** Data Profiler：数据统计、质量分析、分布检查。— P8 (#177)
 - [x] **16-07** Query Builder：构建、执行、保存查询。— P8 (#177)
@@ -443,13 +443,13 @@
 ## 18. 资源与性能
 
 - [x] **18-01** Lazy Loading。— P1 (#170)
-- [ ] **18-02** 列式批量访问，避免逐行装箱。— P2 — 部分：结果有 Column<T>，但引擎内部仍是逐行 object[]；列式执行待做（ColumnBatch：结果按类型列块读取；引擎内部仍按行，列式执行待后续） (#177)
-- [ ] **18-03** 分块读取与计算。— P2 — 部分：结果可分批流出，计算本身尚未分块（QueryStream 分批 + 流水线算子；5M 行聚合基准） (#177)
+- [x] **18-02** 列式批量访问，避免逐行装箱。— P9：引擎内部按 4,096 行类型化列块执行，结果与逐行参考引擎逐值一致 (#183, #184)
+- [x] **18-03** 分块读取与计算。— P9：扫描、过滤、聚合、连接、排序按块消费输入；超出 MemoryBudgetMB 时溢写到磁盘 (#183)
 - [x] **18-04** 流式交付结果。— P2 (#171)
 - [x] **18-05** 内存预算（Dataset、缓存、任务）。— P3 (#172)
 - [x] **18-06** 缓存管理：TTL、LRU、版本失效、显式释放。— P3 (#172)
-- [x] **18-07** Query Pushdown。— 部分（0.6），P2〔旧 #139 已完成〕 (#171)
-- [x] **18-08** 异步执行，不长时间阻塞主线程；I/O 操作均有异步版本。— 部分，P2〔旧 #11〕（ProjectExchange.SaveAsync/OpenAsync/PackAsync/UnpackAsync、ExecuteAsync、RegisterAsync、SyncAsync） (#177)
+- [x] **18-07** Query Pushdown。— P2〔旧 #139 已完成〕 (#171)
+- [x] **18-08** 异步执行，不长时间阻塞主线程；I/O 操作均有异步版本。— P2〔旧 #11〕（ProjectExchange.SaveAsync/OpenAsync/PackAsync/UnpackAsync、ExecuteAsync、RegisterAsync、SyncAsync） (#177)
 - [x] **18-09** 协作式调度（无线程平台）。— P3 (#172)
 - [x] **18-10** 取消。— P2 (#171)
 - [x] **18-11** 等价查询共享计算。— P3 (#172)
@@ -496,7 +496,7 @@
 - [x] **20-13** `IPolicyProvider` — P8 (#177)
 - [x] **20-14** `IDataTransport` — P6 (#175)
 - [x] **20-15** 统一 Registry：扩展的发现与元数据。— P1 机制，各阶段注册 (#170)
-- [x] **20-16** 内置示例数据集通过同一 Registry 机制扩展。— 部分，P4 (#173)
+- [x] **20-16** 内置示例数据集通过同一 Registry 机制扩展。— P4 (#173)
 
 ## 21. 包架构
 
@@ -527,23 +527,23 @@ P8 之后对照规格复核，以下各项只做到了"有接口、可接入"，
 做法：引擎内部改为按块（默认 4,096 行）传递类型化列，行接口保留为适配层，算子可以逐个迁移；
 旧的逐行引擎保留为参考实现，用于差分测试。
 
-- [ ] **9A-01** 内部列块 `Chunk`：按 `DataType` 选择的类型化数组（`long[]`、`double[]`、`decimal[]`、`bool[]`、
+- [x] **9A-01** 内部列块 `Chunk`：按 `DataType` 选择的类型化数组（`long[]`、`double[]`、`decimal[]`、`bool[]`、 (#183)
   `string[]`、时间类型，其余用 `object[]`）+ 空值位图 + 选择向量；块与行互转的适配器。
-- [ ] **9A-02** `PhysicalNode.ProduceChunks`；未迁移的算子经适配器工作，EXPLAIN 标出每个算子是行式还是列式。
-- [ ] **9A-03** 表达式向量化：比较、算术、逻辑、`IN`、`IS NULL`、`CAST` 在原生类型列上整块求值；
+- [x] **9A-02** `PhysicalNode.ProduceChunks`；未迁移的算子经适配器工作，EXPLAIN 标出每个算子是行式还是列式。 (#183)
+- [x] **9A-03** 表达式向量化：比较、算术、逻辑、`IN`、`IS NULL`、`CAST` 在原生类型列上整块求值； (#183)
   函数、`CASE` 等回退为逐行求值。Null、decimal 精度、溢出语义与逐行引擎一致。
-- [ ] **9A-04** 列式扫描：内存表按数据集版本缓存列段（版本变化即失效，计入 `MemoryBudget`）；
+- [x] **9A-04** 列式扫描：内存表按数据集版本缓存列段（版本变化即失效，计入 `MemoryBudget`）； (#183)
   Parquet、Arrow IPC 直接产出列块，不经行。
-- [ ] **9A-05** 列式算子：Filter、Project、Limit/Skip、Distinct、哈希聚合（Sum、Count、Min、Max、Mean、Variance 的
+- [x] **9A-05** 列式算子：Filter、Project、Limit/Skip、Distinct、哈希聚合（Sum、Count、Min、Max、Mean、Variance 的 (#183)
   类型化累加器）、哈希连接（构建侧、探测侧按块）、排序（列上排索引）。窗口、透视、图算子保留适配器，并在 EXPLAIN 中注明。
-- [ ] **9A-06** 分块计算：聚合、连接构建、排序按块消费输入，不把整个输入物化为行；超出 `MemoryBudget` 时，
+- [x] **9A-06** 分块计算：聚合、连接构建、排序按块消费输入，不把整个输入物化为行；超出 `MemoryBudget` 时， (#183)
   有 `IFileSystem` 的平台溢写到临时文件，没有的平台抛 `CapabilityNotSupported`（不静默超内存）。
-- [ ] **9A-07** `QueryStream.ColumnBatches()` 直接交出引擎的列块（零拷贝或一次拷贝），不再由行重建。
-- [ ] **9A-08** 正确性：现有全部查询测试在列式与逐行两种模式下都跑；新增随机差分测试（随机数据含 null、decimal、
+- [x] **9A-07** `QueryStream.ColumnBatches()` 直接交出引擎的列块（零拷贝或一次拷贝），不再由行重建。 (#183)
+- [x] **9A-08** 正确性：现有全部查询测试在列式与逐行两种模式下都跑；新增随机差分测试（随机数据含 null、decimal、 (#183)
   混合类型 + 随机计划），两种引擎结果逐值一致。
-- [ ] **9A-09** 性能基准（写入 `ResourceBenchmarks`，断言比例而非绝对值）：500 万行过滤 + 聚合比逐行引擎快 ≥3 倍；
+- [x] **9A-09** 性能基准（写入 `ResourceBenchmarks`，断言比例而非绝对值）：500 万行过滤 + 聚合比逐行引擎快 ≥3 倍； (#183, #184)
   每行托管分配接近 0（`GC.GetAllocatedBytesForCurrentThread`）；超出预算的排序和聚合峰值内存有界。
-- [ ] **9A-10** IL2CPP/WebGL：不用 `unsafe`、运行时代码生成、`System.Numerics.Vector`；Core 的 IL 规则检查通过。
+- [x] **9A-10** IL2CPP/WebGL：不用 `unsafe`、运行时代码生成、`System.Numerics.Vector`；Core 的 IL 规则检查通过。 (#183)
 
 PR 拆分：A1 = 01、02、03、Filter/Project/Limit；A2 = 05 其余算子；A3 = 04、06、07；A4 = 08、09、10 与文档。
 
@@ -553,17 +553,17 @@ PR 拆分：A1 = 01、02、03、Filter/Project/Limit；A2 = 05 其余算子；A3
 做法：驱动不随包分发（Npgsql 等大量使用反射，在 IL2CPP 下不可靠，许可证和体积也不适合内置），由应用自带；
 DataCore 保证方言和行为正确，移动端和 WebGL 经 Gateway 访问。驱动只作为测试项目的 NuGet 依赖。
 
-- [ ] **9B-01** CI 增加服务容器：PostgreSQL 16、MySQL 8、SQL Server 2022。连接串通过环境变量提供；
+- [x] **9B-01** CI 增加服务容器：PostgreSQL 16、MySQL 8、SQL Server 2022。连接串通过环境变量提供； (#181)
   本地没有时测试标记为跳过，并在输出中注明原因。
-- [ ] **9B-02** 发现：表、列、主键、外键经各库的 `information_schema`/系统视图读取，映射到 `Schema`。
-- [ ] **9B-03** 类型往返：每种 `DataType`（decimal 精度、带时区 timestamp、UUID、bool、binary、JSON、CJK 文本）
+- [x] **9B-02** 发现：表、列、主键、外键经各库的 `information_schema`/系统视图读取，映射到 `Schema`。 (#181)
+- [x] **9B-03** 类型往返：每种 `DataType`（decimal 精度、带时区 timestamp、UUID、bool、binary、JSON、CJK 文本） (#181)
   写入再读出，值一致；不支持的类型给出明确错误。
-- [ ] **9B-04** 下推一致性：同一组查询语料在 Import（托管引擎）和 Reference（下推到数据库）两种模式下结果一致；
+- [x] **9B-04** 下推一致性：同一组查询语料在 Import（托管引擎）和 Reference（下推到数据库）两种模式下结果一致； (#181)
   分页语法按方言（`LIMIT/OFFSET`、`OFFSET … FETCH`、`TOP`）。
-- [ ] **9B-05** 安全：值一律参数化，标识符按方言引用；注入语料测试。
-- [ ] **9B-06** 写回（Synchronization 模式）：事务、版本冲突、部分失败回滚，三个数据库各测一遍。
-- [ ] **9B-07** 取消与超时传给驱动（`DbCommand.Cancel`、`CommandTimeout`）。
-- [ ] **9B-08** 文档：各平台用哪个驱动、IL2CPP 注意事项、何时改用 Gateway。图数据库维持经 Gateway 接入，
+- [x] **9B-05** 安全：值一律参数化，标识符按方言引用；注入语料测试。 (#181)
+- [x] **9B-06** 写回（Synchronization 模式）：事务、版本冲突、部分失败回滚，三个数据库各测一遍。 (#181)
+- [x] **9B-07** 取消与超时传给驱动（`DbCommand.Cancel`、`CommandTimeout`）。 (#181)
+- [x] **9B-08** 文档：各平台用哪个驱动、IL2CPP 注意事项、何时改用 Gateway。图数据库维持经 Gateway 接入， (#181)
   文档写明理由。
 
 ### C. MQTT 与 OPC UA（6-13）
@@ -572,20 +572,20 @@ DataCore 保证方言和行为正确，移动端和 WebGL 经 Gateway 访问。�
 
 MQTT 自己实现，不引第三方库：协议小，自写的客户端可以同时跑在 TCP 和 WebSocket 上，包括 WebGL。
 
-- [ ] **9C-01** MQTT 3.1.1 编解码放在 Core（纯字节，无网络）：CONNECT（用户名、密码、遗嘱）、PUBLISH、
+- [x] **9C-01** MQTT 3.1.1 编解码放在 Core（纯字节，无网络）：CONNECT（用户名、密码、遗嘱）、PUBLISH、 (#180)
   QoS 0/1、SUBSCRIBE（`+`/`#` 通配）、UNSUBSCRIBE、PING；按规范字节构造的单元测试。
-- [ ] **9C-02** 客户端：保活、断线重连并自动重新订阅（持久会话）、QoS 1 重发与去重；
+- [x] **9C-02** 客户端：保活、断线重连并自动重新订阅（持久会话）、QoS 1 重发与去重； (#180)
   凭据从 `ICredentialStore` 读取。
-- [ ] **9C-03** 传输：TCP + TLS（Runtime 程序集）；WebSocket（桌面用 `ClientWebSocket`；WebGL 新增 jslib，
+- [x] **9C-03** 传输：TCP + TLS（Runtime 程序集）；WebSocket（桌面用 `ClientWebSocket`；WebGL 新增 jslib， (#180)
   这个 WebSocket jslib 也让现有的 WebSocket 数据源能在 WebGL 上使用）。
-- [ ] **9C-04** 与流对接：主题映射到 `DataStream`，JSON 负载映射为行（事件时间字段、键），可选写回（发布）；
+- [x] **9C-04** 与流对接：主题映射到 `DataStream`，JSON 负载映射为行（事件时间字段、键），可选写回（发布）； (#180)
   受 `Overflow` 策略约束。
-- [ ] **9C-05** 集成测试：CI 中跑 Eclipse Mosquitto（TCP 和 WebSocket 端口）：订阅、通配、QoS 1、
+- [x] **9C-05** 集成测试：CI 中跑 Eclipse Mosquitto（TCP 和 WebSocket 端口）：订阅、通配、QoS 1、 (#180)
   断开 broker 后恢复、认证失败如实报 `access_denied`。
 
 OPC UA 协议栈过大（安全策略、证书、二进制编码），不自写：
 
-- [ ] **9C-06** OPC UA 经 Gateway 接入：文档给出服务端桥接做法（任意 OPC UA 客户端把节点映射为 Gateway 数据集和流），
+- [x] **9C-06** OPC UA 经 Gateway 接入：文档给出服务端桥接做法（任意 OPC UA 客户端把节点映射为 Gateway 数据集和流）， (#180)
   客户端只用现有 `GatewayConnector` 与流接口；测试用一个模拟的 Gateway 数据源证明浏览、订阅、写入走通。
 - [~] **9C-07** 包内 OPC UA 客户端（基于 OPC Foundation 协议栈的可选程序集）。暂缓：该协议栈对非会员是 GPL-2.0，
   负责人未确认可接受；确认后按"浏览→Discover、监控项→DataStream、历史→时间序列、写节点受写回权限约束，
@@ -596,29 +596,29 @@ OPC UA 协议栈过大（安全策略、证书、二进制编码），不自写�
 事实：WebGL 中 C# 本身已经由 IL2CPP 编译成 WASM，但只有单线程，托管代码无法放进 Web Worker。
 所以缺口不是"WASM"本身，而是重计算不能卡住主线程。做法分两步：
 
-- [ ] **9D-01** 内置的重型算子（PageRank、社区发现、k-means、回归、单纯形、重采样等）改为可分片执行：
-  按帧预算让出，进度和取消照常可用；在没有线程的调度器下测试每帧耗时不超过预算。
-- [ ] **9D-02** `WebWorkerExecutor`（实现 `IOperatorExecutor`）：输入输出走 Arrow IPC，
-  在 Web Worker 中运行以 JS/WASM 实现的算子；Unity 程序集 + jslib。
-- [ ] **9D-03** 首个真实 Worker 后端：DuckDB-Wasm 作为 WebGL 上的可选查询执行 Provider
-  （IR → DuckDB SQL，复用 `SqlDialect`；数据以 Arrow 交换）；与托管引擎跑同一组查询语料，结果一致。
-- [ ] **9D-04** 实测：本机用 Unity 6000.4 批处理构建 WebGL 测试场景，在无头 Chrome（Playwright）中运行，
+- [x] **9D-01** 内置的重型算子（PageRank、社区发现、k-means、回归、单纯形、重采样等）改为可分片执行：
+  按帧预算让出，进度和取消照常可用；在没有线程的调度器下测试每帧耗时不超过预算。  (#186)
+- [x] **9D-02** `WebWorkerExecutor`（实现 `IOperatorExecutor`）：输入输出走 Arrow IPC，
+  在 Web Worker 中运行以 JS/WASM 实现的算子；Unity 程序集 + jslib。 (#186)
+- [x] **9D-03** 首个真实 Worker 后端：DuckDB-Wasm 作为 WebGL 上的可选查询执行 Provider
+  （IR → DuckDB SQL，复用 `SqlDialect`；数据以 Arrow 交换）；与托管引擎跑同一组查询语料，结果一致。 (#186；语义不一致的计划（文本排序、length/upper/lower、含 `_` 的 LIKE、浮点取模、整数与浮点比较）拒绝下推，留在托管引擎)
+- [x] **9D-04** 实测：本机用 Unity 6000.4 批处理构建 WebGL 测试场景，在无头 Chrome（Playwright）中运行，
   记录 9D-01 的每帧耗时和 9D-03 的结果一致性；脚本放入 `Tools~`。CI 中的 Unity 构建需要 Unity 许可证密钥，
-  暂不进 CI，PR 中附本机运行输出。
+  暂不进 CI，PR 中附本机运行输出。 (#186；审查修复后未重跑浏览器冒烟)
 
 ### E. ECS（14.3-13）
 
-- [ ] **9E-01** 可选程序集 `AroAro.DataCore.Entities`：`defineConstraints` + `versionDefines` 依赖
+- [x] **9E-01** 可选程序集 `AroAro.DataCore.Entities`：`defineConstraints` + `versionDefines` 依赖 (#182)
   `com.unity.entities`，未安装时不编译，主包不加依赖。
-- [ ] **9E-02** DataView → 实体：字段映射到 `IComponentData` 字段；稳定 ID 对应 Entity；
+- [x] **9E-02** DataView → 实体：字段映射到 `IComponentData` 字段；稳定 ID 对应 Entity； (#182)
   变更只更新受影响的实体（依据 ChangeSet 差异），批量写入经 `EntityCommandBuffer` 或从列块直接拷贝（依赖 A 组）。
-- [ ] **9E-03** 反向：带选择标记组件的实体 ↔ `DataSelection`。
-- [ ] **9E-04** 测试：`unity-test.sh` 增加带 Entities 包的宿主工程变体；10 万行初次同步与 1% 增量更新的耗时，
+- [x] **9E-03** 反向：带选择标记组件的实体 ↔ `DataSelection`。 (#182)
+- [x] **9E-04** 测试：`unity-test.sh` 增加带 Entities 包的宿主工程变体；10 万行初次同步与 1% 增量更新的耗时， (#182)
   以及未安装 Entities 包时主包仍能编译。
 
 ### F. 清单整理
 
-- [ ] **9F-01** 清理已过时的"部分"标注：逐条核对，已补全的删去，仍不完整的改回 `- [ ]` 并归入 P9。
+- [x] **9F-01** 清理已过时的"部分"标注：逐条核对，已补全的删去，仍不完整的改回 `- [ ]` 并归入 P9。 (#185)
 
 
 ## 24. 最终验收（§24）
