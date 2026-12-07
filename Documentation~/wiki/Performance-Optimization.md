@@ -12,7 +12,7 @@ shape (bounded, flat), not exact times.
 | 100,000 stream events in 40 batches, 20,000-row retention | Cost per batch flat (does not grow with history); state stays at 20,000 rows |
 | 2,000 main-thread callbacks with a 4 ms frame budget | Spread over ~350 frames; p95 frame ~4.8 ms |
 | 300 rapid selection changes on a 50,000-row view | ~11 ms in total; 1 recompute (lazy, coalesced) |
-| 1,000,000-row filter + group-by, columnar vs row-by-row | ~50 ms vs ~210 ms; ~24 MB vs ~141 MB allocated |
+| 1,000,000-row filter + group-by, columnar vs row-by-row | ~50 ms vs ~210 ms; ~2 MB vs ~141 MB allocated |
 | 5,000,000 rows from a columnar source, filter + group-by | ~4× faster than row by row |
 | Sorting 500,000 rows with `MemoryBudgetMB = 16` | Peak ~19 MB (in memory: ~76 MB); same order |
 

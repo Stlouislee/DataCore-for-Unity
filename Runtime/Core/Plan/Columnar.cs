@@ -50,6 +50,9 @@ namespace AroAro.DataCore.Plan
         public BoolVec(int length) : base(length) { Values = Arena.Bools(length); Nulls = Arena.Bools(length); }
         public readonly bool[] Values;
         public readonly bool[] Nulls;
+        public void Set(int i, bool v) { Values[i] = v; Nulls[i] = false; }
+        public void SetNull(int i) { Values[i] = false; Nulls[i] = true; }
+
         public void Set(int i, object v)
         {
             if (v is bool b) { Values[i] = b; Nulls[i] = false; }

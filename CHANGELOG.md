@@ -20,7 +20,8 @@
   and hash-join build sides (grace partitioning) spill to temporary files through the platform file
   system and keep the in-memory order. Without a file system (WebGL), exceeding the budget is
   `capability_not_supported`; joins without equality keys cannot partition and say so.
-- Measured (`ResourceBenchmarks`): a 1,000,000-row filter + aggregate is ~4× faster and allocates ~6× less;
+- Measured (`ResourceBenchmarks`): a 1,000,000-row filter + aggregate is ~4× faster and allocates ~2 bytes per
+  row (the row engine ~141);
   5,000,000 rows from a columnar source ~4× faster; a 500,000-row sort under a 16 MB budget peaks at ~19 MB
   instead of ~76 MB.
 

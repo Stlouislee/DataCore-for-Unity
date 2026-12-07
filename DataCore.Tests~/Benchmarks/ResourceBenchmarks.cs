@@ -101,6 +101,7 @@ public class ResourceBenchmarks
         for (int i = 0; i < row.Result.Count; i++) Assert.Equal(row.Result.Rows[i], col.Result.Rows[i]);
         Assert.True(row.Ms / col.Ms >= 3, $"columnar only {row.Ms / col.Ms:0.0}x faster");
         Assert.True(col.Bytes * 2 < row.Bytes, "columnar should allocate well under half as much");
+        Assert.True(col.Bytes < 5L * 1_000_000, $"columnar allocated {col.Bytes / 1_000_000.0:0.0} bytes per row; it should be close to none"); // 9A-09
     }
 
     private sealed class GeneratedColumns : IColumnarQuerySource
