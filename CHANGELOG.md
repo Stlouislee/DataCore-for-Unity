@@ -5,10 +5,13 @@
   compiles only when `com.unity.entities` 1.0+ is installed — the package gains no dependency):
   - `DataViewEntitySync<T>`: one entity per view row, keyed by a field; typed field → component mapping
     (`EntityFieldMap<T>`); creates, writes only changed values, destroys removed rows; follows the
-    dataset's change sets for row-by-row views, compares results by key otherwise.
+    table's change sets for row-by-row views of a table keyed by its unique key, compares results by
+    key otherwise; never applies a result older than what it applied; re-creates entities destroyed
+    outside it.
   - `EntitySelectionSync<TTag>` (default tag `DataSelected`): selection ↔ tagged entities, both ways,
-    without feedback loops.
-  - `DataCoreEntitySyncSystem` updates registered syncs each frame.
+    without feedback loops; graph selections stay graph selections, predicate/range/composite
+    selections are not converted to id lists.
+  - `DataCoreEntitySyncSystem` updates the syncs registered for its world each frame.
 
 ### Tooling
 - `Tools~/unity-test.sh` honours `DATACORE_UNITY_HOST` (host project directory) and

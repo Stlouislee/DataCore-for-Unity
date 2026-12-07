@@ -38,7 +38,7 @@ To pin a version, append a tag or commit: `…DataCore-for-Unity.git#<tag-or-sha
 | `AroAro.DataCore.LiteDb` | The LiteDB storage provider | none |
 | `AroAro.DataCore.Runtime` | Managed file system, HTTP client transport, WebSocket/SSE, Arrow IPC, DataFrame interop | none |
 | `AroAro.DataCore.Unity` | Components, bindings, the Unity host (logging, paths, main thread, frame pump, network), browser storage | UnityEngine |
-| `AroAro.DataCore.Entities` | Optional ECS integration: views → entities, selections ↔ tag components. Compiles only when `com.unity.entities` (1.0 or newer) is installed; the package does not depend on it | Unity.Entities, Unity.Collections |
+| `AroAro.DataCore.Entities` | Optional ECS integration: views → entities, selections ↔ tag components. Compiles only when `com.unity.entities` (1.0 or newer) is installed; the package does not depend on it | Unity.Entities, Unity.Collections, Unity.Mathematics |
 | `AroAro.DataCore.AgentAdapters` | MCP server and HTTP API for agents (opt-in, not auto-referenced) | none |
 | `AroAro.DataCore.Editor` | DataCore Studio and inspectors | UnityEditor |
 

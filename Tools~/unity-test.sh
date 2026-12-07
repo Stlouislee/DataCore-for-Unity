@@ -4,7 +4,8 @@
 # env:   DATACORE_UNITY_HOST      host project dir (default $TMPDIR/datacore-unity-host); use your own when
 #                                 several Unity runs may happen at once
 #        DATACORE_UNITY_PACKAGES  extra host dependencies, space-separated name@version
-#                                 (e.g. "com.unity.entities@1.4.2" to compile the optional ECS assembly)
+#                                 (e.g. "com.unity.entities@1.5.0" on 6000.2, "com.unity.entities@6.4.0" on 6000.4,
+#                                 to compile the optional ECS assembly)
 set -e
 PLATFORM=${1:-PlayMode}
 VER=${2:-6000.4.0f1}

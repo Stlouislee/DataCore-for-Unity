@@ -132,7 +132,7 @@ your IDE shows them.
 - ECS (`AroAro.DataCore.Ecs`, assembly `AroAro.DataCore.Entities`, only with `com.unity.entities`):
   - `EntityFieldMap<T>` (typed field → `IComponentData` setters: `Float`, `Double`, `Int`, `Long`, `Bool`; `Template`);
   - `DataViewEntitySync<T>` (`Update()` → `EntitySyncStats`, `TryGetEntity`, `TryGetKey`, `Entities`,
-    `FollowsChangeSets`, `Resync`), `EntitySyncOptions` (`ExtraComponents`, `UseChangeSets`,
-    `DestroyEntitiesOnDispose`);
-  - `EntitySelectionSync<TTag>` with the `DataSelected` tag; `DataCoreEntitySyncSystem.Register(sync)`.
+    `FollowsChangeSets`, `Resync`, `MembershipVersion`, `ContentVersion`), `EntitySyncOptions`
+    (`ExtraComponents`, `UseChangeSets`, `MaxPendingChangeSets`, `DestroyEntitiesOnDispose`);
+  - `EntitySelectionSync<TTag>` with the `DataSelected` tag; `DataCoreEntitySyncSystem.Register(sync)` / `Unregister` / `RegisteredCount(world)`.
 - Editor (`AroAro.DataCore.Editor.Studio`): `DataCoreStudio` (`Open(tool)`, `ToolNames`), `DataInspectorWindow`.
