@@ -1051,7 +1051,30 @@ namespace AroAro.DataCore.Plan
         /// </summary>
         public IEnumerable<ColumnBatch> ColumnBatches()
         {
-            foreach (var rows in Batches()) yield return ColumnBatch.From(Schema, rows);
+            if (!_plan.Columnar)
+            {
+                foreach (var rows in Batches()) yield return ColumnBatch.From(Schema, rows);
+                yield break;
+            }
+            // Straight from the engine's chunks: active rows gathered into batches of the requested size.
+            var segments = new List<(Chunk, int, int)>();
+            int count = 0;
+            long total = 0;
+            foreach (var ch in _plan.RunChunks(_env))
+            {
+                int k = 0;
+                while (k < ch.Active)
+                {
+                    int take = Math.Min(ch.Active - k, _batchSize - count);
+                    if ((total += take) > _env.Options.MaxResultRows)
+                        throw new QueryLimitException("max_result_rows", _env.Options.MaxResultRows, $"The result has more than {_env.Options.MaxResultRows} rows.");
+                    segments.Add((ch, k, k + take));
+                    count += take;
+                    k += take;
+                    if (count == _batchSize) { yield return ColumnBatch.Gather(Schema, segments, count); segments = new List<(Chunk, int, int)>(); count = 0; }
+                }
+            }
+            if (count > 0) yield return ColumnBatch.Gather(Schema, segments, count);
         }
 
         public IEnumerable<IReadOnlyList<object[]>> Batches()
@@ -1085,74 +1108,267 @@ namespace AroAro.DataCore.Plan
         public IReadOnlyList<QueryProfile> Hotspots(int n = 3) => Profile == null ? new List<QueryProfile>() : Profile.All().OrderByDescending(p => p.SelfTime).Take(n).ToList();
     }
 
-    /// <summary>A chunk of a result in columns (see <see cref="QueryStream.ColumnBatches"/>).</summary>
+    /// <summary>
+    /// A chunk of rows in columns (SPEC §18 列式批量访问): what <see cref="QueryStream.ColumnBatches"/> delivers,
+    /// and what an <see cref="IColumnarQuerySource"/> hands the engine. Accessors return fresh typed arrays
+    /// (one copy, no boxing per value).
+    /// </summary>
     public sealed class ColumnBatch
     {
-        private readonly Array[] _columns;
-        private readonly bool[][] _nulls;
-        private readonly IReadOnlyList<object[]> _rows;
-        private ColumnBatch(Schema schema, int count, Array[] columns, bool[][] nulls, IReadOnlyList<object[]> rows) { Schema = schema; Count = count; _columns = columns; _nulls = nulls; _rows = rows; }
+        private readonly ColumnVector[] _vectors;
+        private readonly Array[] _views;
+
+        internal ColumnBatch(Schema schema, int count, ColumnVector[] vectors)
+        {
+            Schema = schema;
+            Count = count;
+            _vectors = vectors;
+            _views = new Array[vectors.Length];
+        }
 
         public Schema Schema { get; }
         public int Count { get; }
 
-        /// <summary>Float64/Float32/Decimal columns as doubles.</summary>
-        public double[] Doubles(string field) => _columns[Index(field)] as double[] ?? throw new InvalidOperationException($"'{field}' is not a floating-point column.");
+        /// <summary>
+        /// A batch from typed arrays, one per field, at least <paramref name="count"/> long: <c>int[]</c> for int32,
+        /// <c>long[]</c> int64, <c>double[]</c> float64 (NaN is missing), <c>decimal[]</c>, <c>bool[]</c>,
+        /// <c>DateTimeOffset[]</c> timestamps, <c>string[]</c> text; <c>object[]</c> works for any type.
+        /// <paramref name="nulls"/> (optional, per field, may hold nulls) marks missing values.
+        /// Typed arrays are taken over, not copied: don't change them after handing them in.
+        /// </summary>
+        public static ColumnBatch FromColumns(Schema schema, int count, IReadOnlyList<Array> columns, IReadOnlyList<bool[]> nulls = null)
+        {
+            if (schema == null) throw new ArgumentNullException(nameof(schema));
+            if (columns == null || columns.Count != schema.Fields.Count) throw new ArgumentException($"Give one array per field ({schema.Fields.Count}).", nameof(columns));
+            if (count < 0) throw new ArgumentOutOfRangeException(nameof(count));
+            var vectors = new ColumnVector[columns.Count];
+            for (int c = 0; c < columns.Count; c++)
+            {
+                var f = schema.Fields[c];
+                var a = columns[c] ?? throw new ArgumentException($"No array for field '{f.Name}'.", nameof(columns));
+                if (a.Length < count) throw new ArgumentException($"Field '{f.Name}' has {a.Length} values; the batch has {count}.", nameof(columns));
+                var mask = nulls != null && c < nulls.Count ? nulls[c] : null;
+                var typed = TypedColumn(a, f.Type, count, mask);
+                if (typed != null) { vectors[c] = typed; continue; }
+                var boxes = new object[count];
+                for (int i = 0; i < count; i++)
+                {
+                    if (mask != null && i < mask.Length && mask[i]) continue;
+                    var v = a.GetValue(i);
+                    boxes[i] = v is double d && double.IsNaN(d) ? null : DataValues.Normalize(v, f.Type);
+                }
+                vectors[c] = Columnar.FromBoxes(boxes, f.Type);
+            }
+            return new ColumnBatch(schema, count, vectors);
+        }
+
+        /// <summary>Arrays already in the type's representation become vectors without boxing.</summary>
+        private static ColumnVector TypedColumn(Array a, DataType type, int count, bool[] mask)
+        {
+            bool[] Nulls(Func<int, bool> missing)
+            {
+                bool[] n = null;
+                for (int i = 0; i < count; i++)
+                    if ((mask != null && i < mask.Length && mask[i]) || missing(i)) (n ??= new bool[count])[i] = true;
+                return n;
+            }
+            // The batch takes the arrays as they are (no copy), like an Arrow record batch.
+            switch (type.Kind)
+            {
+                case DataTypeKind.Int64 when a is long[] l: return new Vec<long>(count, l, Nulls(_ => false), null);
+                case DataTypeKind.Int32 when a is int[] iv: return new Vec<int>(count, iv, Nulls(_ => false), null);
+                case DataTypeKind.Float64 when a is double[] d: return new Vec<double>(count, d, Nulls(i => double.IsNaN(d[i]) || double.IsInfinity(d[i])), null);
+                case DataTypeKind.Decimal when a is decimal[] m: return new Vec<decimal>(count, m, Nulls(_ => false), null);
+                case DataTypeKind.Bool when a is bool[] b: return new Vec<bool>(count, b, Nulls(_ => false), null);
+                case DataTypeKind.String when a is string[] s:
+                case DataTypeKind.Categorical when a is string[] s2:
+                    {
+                        var src = (string[])a;
+                        var o = new object[count];
+                        for (int i = 0; i < count; i++)
+                        {
+                            if (mask != null && i < mask.Length && mask[i]) continue;
+                            var x = src[i];
+                            if (x != null && !DataValues.IsWellFormed(x)) throw new DataTypeMismatchException($"Text in row {i} contains an unpaired surrogate (not valid Unicode).");
+                            o[i] = x;
+                        }
+                        return new ObjVec(o);
+                    }
+            }
+            return null;
+        }
+
+        /// <summary>Float64/Float32/Decimal columns as doubles (missing: NaN).</summary>
+        public double[] Doubles(string field)
+        {
+            int c = Index(field);
+            var k = Schema.Fields[c].Type.Kind;
+            if (k != DataTypeKind.Float64 && k != DataTypeKind.Float32 && k != DataTypeKind.Decimal) throw new InvalidOperationException($"'{field}' is not a floating-point column.");
+            return (double[])(_views[c] ??= MakeDoubles(_vectors[c]));
+        }
+
         /// <summary>Integer columns as longs.</summary>
-        public long[] Longs(string field) => _columns[Index(field)] as long[] ?? throw new InvalidOperationException($"'{field}' is not an integer column.");
-        public bool[] Bools(string field) => _columns[Index(field)] as bool[] ?? throw new InvalidOperationException($"'{field}' is not a bool column.");
+        public long[] Longs(string field)
+        {
+            int c = Index(field);
+            var k = Schema.Fields[c].Type.Kind;
+            if (k != DataTypeKind.Int32 && k != DataTypeKind.Int64 && k != DataTypeKind.UInt32) throw new InvalidOperationException($"'{field}' is not an integer column.");
+            return (long[])(_views[c] ??= MakeLongs(_vectors[c]));
+        }
+
+        public bool[] Bools(string field)
+        {
+            int c = Index(field);
+            if (Schema.Fields[c].Type.Kind != DataTypeKind.Bool) throw new InvalidOperationException($"'{field}' is not a bool column.");
+            return (bool[])(_views[c] ??= Make(_vectors[c], v => v is bool b && b));
+        }
+
         /// <summary>Decimal columns exactly (no rounding through double).</summary>
         public decimal[] Decimals(string field)
         {
             int c = Index(field);
             if (Schema.Fields[c].Type.Kind != DataTypeKind.Decimal) throw new InvalidOperationException($"'{field}' is not a decimal column.");
-            return _rows.Select(r => r[c] is decimal d ? d : 0m).ToArray();
+            var v = _vectors[c];
+            var a = new decimal[Count];
+            if (v is Vec<decimal> m) Array.Copy(m.Values, a, Count);
+            else for (int i = 0; i < Count; i++) a[i] = v.Get(i) is decimal d ? d : 0m;
+            if (v is Vec<decimal> mv && mv.Nulls != null) for (int i = 0; i < Count; i++) if (mv.Nulls[i]) a[i] = 0m;
+            return a;
         }
 
         /// <summary>Any column, values exactly as the result holds them (type and precision kept).</summary>
-        public object[] Values(string field) { int c = Index(field); return _rows.Select(r => r[c]).ToArray(); }
-        public bool IsNull(string field, int row) => _nulls[Index(field)][row];
+        public object[] Values(string field) { var v = _vectors[Index(field)]; var a = new object[Count]; for (int i = 0; i < Count; i++) a[i] = v.Get(i); return a; }
+        public bool IsNull(string field, int row) => _vectors[Index(field)].IsNull(row);
+
+        internal Chunk ToChunk() => new Chunk(Count, _vectors, null, Count);
+
+        /// <summary>The batch as rows (for consumers that need rows).</summary>
+        public List<object[]> ToRows()
+        {
+            var rows = new List<object[]>(Count);
+            var ch = ToChunk();
+            for (int i = 0; i < Count; i++) rows.Add(ch.RowAt(i));
+            return rows;
+        }
+
+        /// <summary>Rows cut into batches of at most <paramref name="size"/> rows.</summary>
+        public static IEnumerable<ColumnBatch> Slices(Schema schema, IReadOnlyList<object[]> rows, int size = Chunk.Size)
+        {
+            for (int i = 0; i < rows.Count; i += size)
+            {
+                int n = Math.Min(size, rows.Count - i);
+                var part = new object[n][];
+                for (int k = 0; k < n; k++) part[k] = rows[i + k];
+                yield return From(schema, part);
+            }
+        }
+
+        /// <summary>A batch over boxed per-column values (each array holds the column's values for every row).</summary>
+        internal static ColumnBatch FromBoxedColumns(Schema schema, int count, object[][] columns)
+        {
+            var vectors = new ColumnVector[columns.Length];
+            for (int c = 0; c < vectors.Length; c++) vectors[c] = Columnar.FromBoxes(columns[c], schema.Fields[c].Type);
+            return new ColumnBatch(schema, count, vectors);
+        }
 
         private int Index(string field) { int i = Schema.IndexOf(field); return i >= 0 ? i : throw new KeyNotFoundException($"No field '{field}'."); }
+
+        private double[] MakeDoubles(ColumnVector v)
+        {
+            var a = new double[Count];
+            if (v is Vec<double> d && d.Nulls == null) { Array.Copy(d.Values, a, Count); return a; }
+            for (int i = 0; i < Count; i++) { var x = v.Get(i); a[i] = x == null ? double.NaN : TypeRules.ToDouble(x); }
+            return a;
+        }
+
+        private long[] MakeLongs(ColumnVector v)
+        {
+            var a = new long[Count];
+            if (v is Vec<long> l && l.Nulls == null) { Array.Copy(l.Values, a, Count); return a; }
+            for (int i = 0; i < Count; i++) { var x = v.Get(i); if (x != null) a[i] = Convert.ToInt64(x, System.Globalization.CultureInfo.InvariantCulture); }
+            return a;
+        }
+
+        private T[] Make<T>(ColumnVector v, Func<object, T> f)
+        {
+            var a = new T[Count];
+            for (int i = 0; i < Count; i++) a[i] = f(v.Get(i));
+            return a;
+        }
 
         internal static ColumnBatch From(Schema schema, IReadOnlyList<object[]> rows)
         {
             int n = rows.Count, w = schema.Fields.Count;
-            var cols = new Array[w];
-            var nulls = new bool[w][];
+            var vectors = new ColumnVector[w];
             for (int c = 0; c < w; c++)
             {
-                var k = schema.Fields[c].Type.Kind;
-                var mask = nulls[c] = new bool[n];
-                switch (k)
+                var boxes = new object[n];
+                for (int i = 0; i < n; i++) boxes[i] = rows[i][c];
+                vectors[c] = Columnar.FromBoxes(boxes, schema.Fields[c].Type);
+            }
+            return new ColumnBatch(schema, n, vectors);
+        }
+
+        /// <summary>The active rows of consecutive chunk segments, gathered into one compact batch.</summary>
+        internal static ColumnBatch Gather(Schema schema, IReadOnlyList<(Chunk Chunk, int From, int To)> segments, int count)
+        {
+            var vectors = new ColumnVector[schema.Fields.Count];
+            for (int c = 0; c < vectors.Length; c++)
+            {
+                var first = segments.Count > 0 ? segments[0].Chunk.Columns[c] : null;
+                vectors[c] = first switch
                 {
-                    case DataTypeKind.Float64: case DataTypeKind.Float32: case DataTypeKind.Decimal:
-                    {
-                        var a = new double[n];
-                        for (int i = 0; i < n; i++) { var v = rows[i][c]; if (v == null) { mask[i] = true; a[i] = double.NaN; } else a[i] = TypeRules.ToDouble(v); }
-                        cols[c] = a; break;
-                    }
-                    case DataTypeKind.Int32: case DataTypeKind.Int64: case DataTypeKind.UInt32:
-                    {
-                        var a = new long[n];
-                        for (int i = 0; i < n; i++) { var v = rows[i][c]; if (v == null) mask[i] = true; else a[i] = Convert.ToInt64(v, System.Globalization.CultureInfo.InvariantCulture); }
-                        cols[c] = a; break;
-                    }
-                    case DataTypeKind.Bool:
-                    {
-                        var a = new bool[n];
-                        for (int i = 0; i < n; i++) { var v = rows[i][c]; if (v == null) mask[i] = true; else a[i] = (bool)v; }
-                        cols[c] = a; break;
-                    }
-                    default:
-                    {
-                        var a = new object[n];
-                        for (int i = 0; i < n; i++) { a[i] = rows[i][c]; mask[i] = a[i] == null; }
-                        cols[c] = a; break;
-                    }
+                    Vec<long> _ => GatherTyped<long>(segments, c, count),
+                    Vec<int> _ => GatherTyped<int>(segments, c, count),
+                    Vec<double> _ => GatherTyped<double>(segments, c, count),
+                    Vec<decimal> _ => GatherTyped<decimal>(segments, c, count),
+                    Vec<bool> _ => GatherTyped<bool>(segments, c, count),
+                    Vec<DateTimeOffset> _ => GatherTyped<DateTimeOffset>(segments, c, count),
+                    _ => null
+                } ?? GatherBoxed(segments, c, count, schema.Fields[c].Type);
+            }
+            return new ColumnBatch(schema, count, vectors);
+        }
+
+        private static ColumnVector GatherTyped<T>(IReadOnlyList<(Chunk Chunk, int From, int To)> segments, int c, int count) where T : struct
+        {
+            var values = new T[count];
+            bool[] nulls = null;
+            object[] boxes = new object[count];
+            bool keepBoxes = true;
+            int o = 0;
+            foreach (var (ch, from, to) in segments)
+            {
+                if (!(ch.Columns[c] is Vec<T> v)) return null; // mixed representations: gather boxed
+                if (v.Boxes == null) keepBoxes = false;
+                for (int k = from; k < to; k++, o++)
+                {
+                    int i = ch.Row(k);
+                    if (v.Nulls != null && v.Nulls[i]) { (nulls ??= new bool[count])[o] = true; continue; }
+                    values[o] = v.Values[i];
+                    if (keepBoxes) boxes[o] = v.Boxes[i];
                 }
             }
-            return new ColumnBatch(schema, n, cols, nulls, rows);
+            return new Vec<T>(values, nulls, keepBoxes ? boxes : null);
         }
+
+        private static ColumnVector GatherBoxed(IReadOnlyList<(Chunk Chunk, int From, int To)> segments, int c, int count, DataType type)
+        {
+            var boxes = new object[count];
+            int o = 0;
+            foreach (var (ch, from, to) in segments)
+                for (int k = from; k < to; k++) boxes[o++] = ch.Columns[c].Get(ch.Row(k));
+            return Columnar.FromBoxes(boxes, type);
+        }
+    }
+
+    /// <summary>
+    /// A source that can hand the engine its data in columns (SPEC §18, CHECKLIST 9A-04): Parquet, Arrow,
+    /// columnar stores. The engine reads the batches straight into its column chunks, without building rows.
+    /// </summary>
+    public interface IColumnarQuerySource : IQuerySource
+    {
+        /// <summary>The data in batches (each at most a few thousand rows works best), in the source's row order.</summary>
+        IEnumerable<ColumnBatch> ScanColumns(CancellationToken ct);
     }
 }

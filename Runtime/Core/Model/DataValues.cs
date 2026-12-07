@@ -215,7 +215,7 @@ namespace AroAro.DataCore.Model
             return false;
         }
 
-        private static bool IsWellFormed(string s)
+        internal static bool IsWellFormed(string s)
         {
             for (int i = 0; i < s.Length; i++)
             {

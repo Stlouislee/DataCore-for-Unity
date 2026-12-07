@@ -67,7 +67,8 @@ namespace AroAro.DataCore.Connectivity
             foreach (var c in columns) b.Add(new Field(c.Name, c.Type, c.Optional));
             var schema = b.Build();
 
-            var rows = new List<object[]>();
+            // Parquet is columnar: each row group becomes column batches directly; rows are only built if asked for.
+            var batches = new List<Plan.ColumnBatch>();
             foreach (Dictionary<short, object> rg in (List<object>)(meta.TryGetValue(4, out var rgs) ? rgs : new List<object>()))
             {
                 long n = L(rg[3]);
@@ -78,9 +79,15 @@ namespace AroAro.DataCore.Connectivity
                     var md = (Dictionary<short, object>)chunks[ci][3];
                     values[ci] = ReadChunk(file, columns[ci], md, (int)n);
                 }
-                for (int r = 0; r < n; r++) rows.Add(values.Select(v => v[r]).ToArray());
+                for (int start = 0; start < n; start += 4096)
+                {
+                    int m = (int)Math.Min(4096, n - start);
+                    var slice = new object[columns.Count][];
+                    for (int ci = 0; ci < columns.Count; ci++) { slice[ci] = new object[m]; Array.Copy(values[ci], start, slice[ci], 0, m); }
+                    batches.Add(Plan.ColumnBatch.FromBoxedColumns(schema, m, slice));
+                }
             }
-            return new FormatResult { Schema = schema, Rows = rows };
+            return new FormatResult { Schema = schema, Batches = batches };
         }
 
         private static DataType MapType(Column c)

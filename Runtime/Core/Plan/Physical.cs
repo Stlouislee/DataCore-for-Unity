@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using AroAro.DataCore.Model;
+using AroAro.DataCore.Serialization;
 
 namespace AroAro.DataCore.Plan
 {
@@ -387,6 +388,21 @@ namespace AroAro.DataCore.Plan
 
         public override string Engine => _source is IPushdownSource p && (_pushedFilter != null || _pushedLimit != null) && !_declined ? p.EngineName : "managed";
 
+        /// <summary>Columnar sources are read in columns unless the scan pushes work to the source.</summary>
+        internal override bool SupportsChunks => _source is IColumnarQuerySource && _pushedFilter == null && _pushedLimit == null && _fallbackFilter == null;
+
+        private protected override IEnumerable<Chunk> ProduceChunks(QueryEnvironment env)
+        {
+            foreach (var batch in ((IColumnarQuerySource)_source).ScanColumns(env.Options.Cancellation))
+            {
+                if (batch.Count == 0) continue;
+                if (batch.Schema.Fields.Count != Fields.Count)
+                    throw new QueryExecutionException($"Source '{_source.Name}' returned {batch.Schema.Fields.Count} columns; its schema has {Fields.Count}.");
+                env.Scanned(batch.Count);
+                yield return batch.ToChunk();
+            }
+        }
+
         public override string Detail => _source.Name
             + (_pushedFilter != null ? " where " + QueryEngine.Describe(_pushedFilter) : "")
             + (_pushedLimit != null ? " limit " + _pushedLimit : "")
@@ -661,7 +677,20 @@ namespace AroAro.DataCore.Plan
 
         public SortOp(PhysicalNode input, (Compiled, bool, bool)[] keys, string text) : base("sort", input.Fields, input) { _keys = keys; _text = text; }
 
-        public override string Detail => _text;
+        private int _runs;
+        public override string Detail => _text + (_runs > 0 ? $" (spilled {_runs} sorted runs to disk)" : "");
+
+        /// <summary>Past the query's memory budget: sorted runs on disk, merged (9A-06).</summary>
+        private IEnumerable<object[]> ProduceSpilling(QueryEnvironment env, long budget)
+        {
+            var keyFns = _keys.Select(k => k.Key).ToArray();
+            using (var sorter = new ExternalSorter(env, budget, Fields.Select(f => f.Type).ToList(), keyFns.Select(k => k.Type).ToList(), (a, b) => CompareKeys(a, b, _keys), "sort"))
+            {
+                foreach (var (row, keys) in JoinOp.Keyed(Children[0], keyFns, env)) sorter.Add(row, keys);
+                _runs = sorter.Runs;
+                foreach (var item in sorter.Sorted()) yield return item.Row;
+            }
+        }
 
         internal static int CompareKeys(object[] a, object[] b, (Compiled Key, bool Desc, bool NullsFirst)[] keys)
         {
@@ -685,6 +714,8 @@ namespace AroAro.DataCore.Plan
 
         private protected override IEnumerable<object[]> Produce(QueryEnvironment env)
         {
+            var budget = Spill.Budget(env);
+            if (budget.HasValue) return ProduceSpilling(env, budget.Value);
             if (!Children[0].Columnar) return ProduceFromRows(env);
             return ProduceFromChunks(env);
         }
@@ -780,7 +811,6 @@ namespace AroAro.DataCore.Plan
             _aggs = aggs;
         }
 
-        public override string Detail => $"{_groups.Length} key(s), {_aggs.Length} aggregate(s)";
 
         private sealed class Group
         {
@@ -800,6 +830,90 @@ namespace AroAro.DataCore.Plan
                 if (_aggs[i].Distinct) g.Seen[i] = new HashSet<object>(ValueEqualityComparer.Instance);
             }
             return g;
+        }
+
+        private int _spilled;
+
+        public override string Detail => $"{_groups.Length} key(s), {_aggs.Length} aggregate(s)" + (_spilled > 0 ? $" (spilled groups to {_spilled} partition(s) on disk)" : "");
+
+        /// <summary>
+        /// Hash aggregation within a memory budget (9A-06): groups that fit stay in memory; rows of groups
+        /// first seen after the budget is reached go to partition files by key hash, and each partition is
+        /// aggregated on its own (again partitioned if it does not fit). Groups come out in order of first
+        /// appearance, as in memory.
+        /// </summary>
+        private IEnumerable<object[]> ProduceSpilling(QueryEnvironment env, long budget)
+        {
+            var results = new List<(long First, object[] Row)>();
+            var input = JoinOp.Keyed(Children[0], _groups, env).Select((x, i) => (Seq: (long)i, Keys: x.Key, Args: Args(x.Row)));
+            AggregateWithin(env, budget, input, 0, results);
+            results.Sort((a, b) => a.First.CompareTo(b.First));
+            foreach (var r in results) yield return r.Row;
+        }
+
+        private object[] Args(object[] row)
+        {
+            var a = new object[_aggs.Length];
+            for (int j = 0; j < a.Length; j++) a[j] = _aggs[j].Arg != null ? _aggs[j].Arg.Eval(row) : null;
+            return a;
+        }
+
+        private void AggregateWithin(QueryEnvironment env, long budget, IEnumerable<(long Seq, object[] Keys, object[] Args)> input, int level, List<(long First, object[] Row)> results)
+        {
+            var groups = new Dictionary<ValuesKey, (Group G, long First)>();
+            var order = new List<ValuesKey>();
+            long bytes = 0;
+            Partitions parts = null;
+            var keyTypes = _groups.Select(g => g.Type).ToList();
+            var argTypes = _aggs.Select(a => a.Arg?.Type ?? DataType.Null).ToList();
+            try
+            {
+                foreach (var (seq, keys, args) in input)
+                {
+                    var key = new ValuesKey(keys);
+                    if (!groups.TryGetValue(key, out var e))
+                    {
+                        if (parts != null || (bytes > budget && level < 4))
+                        {
+                            parts ??= new Partitions(Spill.FileSystem(env, "aggregation"));
+                            parts.Write(Partitions.Of(keys, level), JsonNode.Array(new[] { JsonNode.From(seq), Spill.Encode(keys, keyTypes, env.Types), Spill.Encode(args, argTypes, env.Types) }));
+                            continue;
+                        }
+                        e = (NewGroup(keys), seq);
+                        groups[key] = e;
+                        order.Add(key);
+                        bytes += Spill.Estimate(keys) + 96 + 64L * _aggs.Length;
+                    }
+                    for (int j = 0; j < args.Length; j++)
+                    {
+                        var v = _aggs[j].Arg == null ? CountRows.Marker : args[j];
+                        if (e.G.Seen[j] != null)
+                        {
+                            if (v == null || !e.G.Seen[j].Add(v)) continue;
+                            bytes += Spill.Estimate(new[] { v }) + 16;
+                        }
+                        e.G.Accs[j].Add(v);
+                    }
+                }
+                foreach (var k in order)
+                {
+                    var (g, first) = groups[k];
+                    var o = new object[_groups.Length + _aggs.Length];
+                    Array.Copy(g.Key, o, g.Key.Length);
+                    for (int i = 0; i < _aggs.Length; i++) o[_groups.Length + i] = DataValues.Normalize(g.Accs[i].Result(), Fields[_groups.Length + i].Type);
+                    results.Add((first, o));
+                }
+                groups = null; order = null;
+                if (parts == null) return;
+                _spilled = Math.Max(_spilled, Partitions.Count);
+                for (int p = 0; p < Partitions.Count; p++)
+                {
+                    if (parts.Rows(p) == 0) continue;
+                    var lines = parts.Read(p).Select(n => (n.Items[0].AsInt64(), Spill.Decode(n.Items[1], keyTypes, env.Types), Spill.Decode(n.Items[2], argTypes, env.Types)));
+                    AggregateWithin(env, budget, lines, level + 1, results);
+                }
+            }
+            finally { parts?.Dispose(); }
         }
 
         /// <summary>Hash aggregation over column chunks: group keys and arguments evaluated per chunk, numbers added unboxed.</summary>
@@ -891,6 +1005,8 @@ namespace AroAro.DataCore.Plan
 
         private protected override IEnumerable<object[]> Produce(QueryEnvironment env)
         {
+            var budget = Spill.Budget(env);
+            if (budget.HasValue && _groups.Length > 0) return ProduceSpilling(env, budget.Value);
             if (Children[0].Columnar) return ProduceFromChunks(env);
             return ProduceFromRows(env);
         }
@@ -957,7 +1073,6 @@ namespace AroAro.DataCore.Plan
             _coalesce = coalesce;
         }
 
-        public override string Detail => ScalarExpr.Snake(_kind.ToString()) + (_leftKeys.Length > 0 ? $" hash({_leftKeys.Length} key(s))" : " nested-loop") + (_residual != null ? " + condition" : "");
 
         private object[] Combine(object[] l, object[] r)
         {
@@ -982,7 +1097,7 @@ namespace AroAro.DataCore.Plan
         private bool Matches(object[] combined) => _residual == null || _residual.Eval(combined) is bool b && b;
 
         /// <summary>Rows with their join keys, the keys evaluated per chunk when the input runs columnar.</summary>
-        private static IEnumerable<(object[] Row, object[] Key)> Keyed(PhysicalNode input, Compiled[] keys, QueryEnvironment env)
+        internal static IEnumerable<(object[] Row, object[] Key)> Keyed(PhysicalNode input, Compiled[] keys, QueryEnvironment env)
         {
             if (!input.Columnar)
             {
@@ -1006,14 +1121,42 @@ namespace AroAro.DataCore.Plan
             }
         }
 
+        private bool _spilled;
+        public override string Detail => ScalarExpr.Snake(_kind.ToString()) + (_leftKeys.Length > 0 ? $" hash({_leftKeys.Length} key(s))" : " nested-loop") + (_residual != null ? " + condition" : "")
+            + (_spilled ? $" (build side over budget: {Partitions.Count} partitions on disk)" : "");
+
         private protected override IEnumerable<object[]> Produce(QueryEnvironment env)
         {
+            var budget = Spill.Budget(env);
             var right = new List<object[]>();
-            Dictionary<ValuesKey, List<int>> index = _leftKeys.Length > 0 ? new Dictionary<ValuesKey, List<int>>() : null;
-            foreach (var (r, k) in Keyed(Children[1], _rightKeys, env))
+            var rightKeys = new List<object[]>();
+            long bytes = 0;
+            bool spill = false;
+            using (var re = Keyed(Children[1], _rightKeys, env).GetEnumerator())
             {
-                int i = right.Count;
-                right.Add(r);
+                while (re.MoveNext())
+                {
+                    right.Add(re.Current.Row);
+                    rightKeys.Add(re.Current.Key);
+                    if (budget.HasValue && (bytes += Spill.Estimate(re.Current.Row) + 48) > budget.Value)
+                    {
+                        if (_leftKeys.Length == 0)
+                            throw new CapabilityNotSupportedException("spill-to-disk", $"the join's build side needs more than the query's memory budget ({env.Options.MemoryBudgetMB} MB) and a join without equality keys cannot be partitioned; add an equality condition or raise MemoryBudgetMB.");
+                        spill = true;
+                        break;
+                    }
+                }
+                if (spill)
+                {
+                    _spilled = true;
+                    foreach (var o in Grace(env, budget.Value, right, rightKeys, re)) yield return o;
+                    yield break;
+                }
+            }
+            Dictionary<ValuesKey, List<int>> index = _leftKeys.Length > 0 ? new Dictionary<ValuesKey, List<int>>() : null;
+            for (int i = 0; i < right.Count; i++)
+            {
+                var k = rightKeys[i];
                 if (index == null || k.Any(v => v == null)) continue; // missing never equals anything
                 var key = new ValuesKey(k);
                 if (!index.TryGetValue(key, out var list)) index[key] = list = new List<int>();
@@ -1049,6 +1192,91 @@ namespace AroAro.DataCore.Plan
             if (_kind == JoinKind.Right || _kind == JoinKind.Full)
                 for (int i = 0; i < right.Count; i++)
                     if (!rightMatched[i]) yield return Output(Combine(null, right[i]));
+        }
+
+        /// <summary>
+        /// Grace hash join (9A-06): both sides partitioned to disk by key hash, joined partition by partition,
+        /// and the output put back in the in-memory join's order (left row order, then unmatched right rows).
+        /// </summary>
+        private IEnumerable<object[]> Grace(QueryEnvironment env, long budget, List<object[]> right, List<object[]> rightKeys, IEnumerator<(object[] Row, object[] Key)> rest)
+        {
+            var fs = Spill.FileSystem(env, "join");
+            var types = env.Types;
+            var leftTypes = Children[0].Fields.Select(f => f.Type).ToList();
+            var rightTypes = Children[1].Fields.Select(f => f.Type).ToList();
+            var lkTypes = _leftKeys.Select(k => k.Type).ToList();
+            var rkTypes = _rightKeys.Select(k => k.Type).ToList();
+            var orderTypes = new[] { DataType.Int64, DataType.Int64 };
+            bool keepUnmatchedRight = _kind == JoinKind.Right || _kind == JoinKind.Full;
+            bool keepUnmatchedLeft = _kind == JoinKind.Left || _kind == JoinKind.Full || _kind == JoinKind.Anti;
+            using (var rp = new Partitions(fs))
+            using (var lp = new Partitions(fs))
+            using (var output = new ExternalSorter(env, budget, Fields.Select(f => f.Type).ToList(), orderTypes,
+                (a, b) => { int c = ((long)a[0]).CompareTo((long)b[0]); return c != 0 ? c : ((long)a[1]).CompareTo((long)b[1]); }, "join"))
+            {
+                long rseq = 0;
+                void PutRight(object[] r, object[] k)
+                {
+                    long seq = rseq++;
+                    if (k.Any(v => v == null))
+                    {
+                        if (keepUnmatchedRight) output.Add(Output(Combine(null, r)), new object[] { long.MaxValue, seq }); // matches nothing
+                        return;
+                    }
+                    rp.Write(Partitions.Of(k, 0), JsonNode.Array(new[] { JsonNode.From(seq), Spill.Encode(r, rightTypes, types), Spill.Encode(k, rkTypes, types) }));
+                }
+                for (int i = 0; i < right.Count; i++) PutRight(right[i], rightKeys[i]);
+                right.Clear(); rightKeys.Clear();
+                while (rest.MoveNext()) PutRight(rest.Current.Row, rest.Current.Key);
+
+                long lseq = 0;
+                foreach (var (l, lk) in Keyed(Children[0], _leftKeys, env))
+                {
+                    long seq = lseq++;
+                    if (lk.Any(v => v == null))
+                    {
+                        if (keepUnmatchedLeft) output.Add(Output(Combine(l, null)), new object[] { seq, -1L });
+                        continue;
+                    }
+                    lp.Write(Partitions.Of(lk, 0), JsonNode.Array(new[] { JsonNode.From(seq), Spill.Encode(l, leftTypes, types), Spill.Encode(lk, lkTypes, types) }));
+                }
+
+                for (int p = 0; p < Partitions.Count; p++)
+                {
+                    var rows = rp.Read(p).Select(n => (Seq: n.Items[0].AsInt64(), Row: Spill.Decode(n.Items[1], rightTypes, types), Key: Spill.Decode(n.Items[2], rkTypes, types))).ToList();
+                    var index = new Dictionary<ValuesKey, List<int>>();
+                    for (int i = 0; i < rows.Count; i++)
+                    {
+                        var key = new ValuesKey(rows[i].Key);
+                        if (!index.TryGetValue(key, out var list)) index[key] = list = new List<int>();
+                        list.Add(i);
+                    }
+                    var matchedRight = new bool[rows.Count];
+                    foreach (var n in lp.Read(p))
+                    {
+                        env.Tick();
+                        long ls = n.Items[0].AsInt64();
+                        var l = Spill.Decode(n.Items[1], leftTypes, types);
+                        var lk = Spill.Decode(n.Items[2], lkTypes, types);
+                        bool matched = false;
+                        if (index.TryGetValue(new ValuesKey(lk), out var candidates))
+                            foreach (int ri in candidates)
+                            {
+                                var combined = Combine(l, rows[ri].Row);
+                                if (!Matches(combined)) continue;
+                                matched = true;
+                                matchedRight[ri] = true;
+                                if (_kind == JoinKind.Semi || _kind == JoinKind.Anti) break;
+                                output.Add(Output(combined), new object[] { ls, rows[ri].Seq });
+                            }
+                        if ((_kind == JoinKind.Semi && matched) || (keepUnmatchedLeft && !matched)) output.Add(Output(Combine(l, null)), new object[] { ls, -1L });
+                    }
+                    if (keepUnmatchedRight)
+                        for (int i = 0; i < rows.Count; i++)
+                            if (!matchedRight[i]) output.Add(Output(Combine(null, rows[i].Row)), new object[] { long.MaxValue, rows[i].Seq });
+                }
+                foreach (var item in output.Sorted()) yield return item.Row;
+            }
         }
     }
 

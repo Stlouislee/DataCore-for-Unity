@@ -584,7 +584,15 @@ namespace AroAro.DataCore.Plan
         /// </summary>
         public static void Mark(PhysicalNode node, bool consumedFully)
         {
-            node.Columnar = consumedFully && node.SupportsChunks;
+            MarkChildren(node, consumedFully);
+            // Streaming operators only run on chunks when their input already comes in columns:
+            // turning rows into chunks just to filter them and back into rows costs more than it saves.
+            bool streaming = node is FilterOp || node is ProjectOp || node is DistinctOp;
+            node.Columnar = consumedFully && node.SupportsChunks && (!streaming || node.Children[0].Columnar);
+        }
+
+        private static void MarkChildren(PhysicalNode node, bool consumedFully)
+        {
             switch (node)
             {
                 case FilterOp _:

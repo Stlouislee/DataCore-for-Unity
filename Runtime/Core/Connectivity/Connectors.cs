@@ -86,6 +86,7 @@ namespace AroAro.DataCore.Connectivity
         public override Task<DataResult> ReadAsync(ReadRequest request, CancellationToken ct)
         {
             var r = ReadFile(request.Dataset);
+            if (!request.Limit.HasValue && r.Batches != null) return Task.FromResult(new DataResult(r.Schema, r.Batches)); // columnar files stay columnar
             IReadOnlyList<object[]> rows = request.Limit.HasValue ? r.Rows.Take((int)Math.Min(int.MaxValue, request.Limit.Value)).ToList() : r.Rows;
             return Task.FromResult(new DataResult(r.Schema, rows));
         }

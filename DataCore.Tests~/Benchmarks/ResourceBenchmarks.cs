@@ -103,6 +103,66 @@ public class ResourceBenchmarks
         Assert.True(col.Bytes * 2 < row.Bytes, "columnar should allocate well under half as much");
     }
 
+    private sealed class GeneratedColumns : IColumnarQuerySource
+    {
+        public string Name => "bigcols";
+        public Schema Schema { get; } = Schema.Builder().Add("id", DataType.Int64).Add("v", DataType.Float64).Add("tag", DataType.String).Build();
+        public bool IsRemote => false;
+        private static readonly string[] Tags = Enumerable.Range(0, 7).Select(i => i.ToString()).ToArray();
+        public IEnumerable<ColumnBatch> ScanColumns(CancellationToken ct)
+        {
+            const int n = 4096;
+            for (long start = 0; start < 5_000_000; start += n)
+            {
+                int m = (int)Math.Min(n, 5_000_000 - start);
+                var ids = new long[m]; var vs = new double[m]; var tags = new string[m];
+                for (int i = 0; i < m; i++) { long id = start + i; ids[i] = id; vs[i] = id % 1000; tags[i] = Tags[id % 7]; }
+                yield return ColumnBatch.FromColumns(Schema, m, new Array[] { ids, vs, tags });
+            }
+        }
+        public IEnumerable<object[]> Scan(CancellationToken ct)
+        {
+            for (long i = 0; i < 5_000_000; i++) yield return new object[] { i, (double)(i % 1000), Tags[i % 7] };
+        }
+    }
+
+    [Fact]
+    public void Five_Million_Rows_Filter_And_Aggregate_Faster_In_Columns()
+    {
+        using var ctx = DataContext.Create();
+        ctx.Queries.RegisterSource(new GeneratedColumns());
+        var plan = Query.From("bigcols").Where(Query.Col("v") < 500.0).GroupBy("tag").Aggregate(Agg.Count("id", "n"), Agg.Mean("v", "mean"), Agg.Max("id", "max")).Plan;
+        var sw = Stopwatch.StartNew();
+        var row = ctx.Queries.Execute(plan, options: new QueryOptions { Columnar = false });
+        double rowMs = sw.Elapsed.TotalMilliseconds;
+        sw.Restart();
+        var col = ctx.Queries.Execute(plan, options: new QueryOptions { Columnar = true });
+        double colMs = sw.Elapsed.TotalMilliseconds;
+        _out.WriteLine($"5,000,000 rows filter + aggregate: row engine {rowMs:0} ms, columnar {colMs:0} ms ({rowMs / colMs:0.0}x)");
+        Assert.Equal(7, col.Count);
+        for (int i = 0; i < 7; i++) Assert.Equal(row.Rows[i], col.Rows[i]);
+        Assert.True(rowMs / colMs >= 3, $"columnar only {rowMs / colMs:0.0}x faster");
+    }
+
+    [Fact]
+    public void Sorting_Past_The_Budget_Keeps_Peak_Memory_Bounded()
+    {
+        long Peak(QueryOptions options)
+        {
+            using var ctx = DataContext.Create(new DataContextOptions { Platform = new AroAro.DataCore.Platform.DataPlatform(fileSystem: new AroAro.DataCore.Workspaces.InMemoryFileSystem()) });
+            ctx.Queries.RegisterSource(new Generated());
+            long before = Managed(), peak = 0, n = 0;
+            foreach (var batch in ctx.Queries.Stream(Query.From("big").Where("v", Less, 100.0).OrderBy(new SortKey(Query.Col("tag")), new SortKey(Query.Col("id"), descending: true)).Plan, options: options, batchSize: 4096).Batches())
+                if ((n += batch.Count) % (4096 * 25) == 0) peak = Math.Max(peak, Managed() - before);
+            Assert.Equal(500_000, n);
+            return peak;
+        }
+        long memory = Peak(new QueryOptions { MaxResultRows = long.MaxValue });
+        long spilled = Peak(new QueryOptions { MaxResultRows = long.MaxValue, MemoryBudgetMB = 16 });
+        _out.WriteLine($"sorting 500,000 of 5,000,000 rows: peak +{memory / 1024 / 1024} MB in memory, +{spilled / 1024 / 1024} MB with a 16 MB budget");
+        Assert.True(spilled * 2 < memory, "spilling should hold well under half of what an in-memory sort holds");
+    }
+
     [Fact]
     public void Continuous_Streams_Keep_Bounded_State_And_Constant_Cost_Per_Batch()
     {

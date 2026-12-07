@@ -37,8 +37,19 @@ namespace AroAro.DataCore.Connectivity
     /// <summary>Rows read from a file: a table, or a graph's nodes and edges.</summary>
     public sealed class FormatResult
     {
+        private List<object[]> _rows;
+
         public Schema Schema { get; set; }
-        public List<object[]> Rows { get; set; } = new List<object[]>();
+
+        /// <summary>The rows (built from <see cref="Batches"/> on first use when the format read columns).</summary>
+        public List<object[]> Rows
+        {
+            get => _rows ??= Batches != null ? Batches.SelectMany(b => b.ToRows()).ToList() : new List<object[]>();
+            set => _rows = value;
+        }
+
+        /// <summary>Columnar formats (Parquet) read into column batches; queries scan them without building rows.</summary>
+        public IReadOnlyList<Plan.ColumnBatch> Batches { get; set; }
         public bool IsGraph => Edges != null;
         public Schema EdgeSchema { get; set; }
         public List<object[]> Edges { get; set; }

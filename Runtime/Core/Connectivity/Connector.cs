@@ -140,12 +140,24 @@ namespace AroAro.DataCore.Connectivity
     /// <summary>A page of rows.</summary>
     public sealed class DataResult
     {
+        private IReadOnlyList<object[]> _rows;
+
         public DataResult(Schema schema, IReadOnlyList<object[]> rows, string nextPageToken = null, string cursor = null, bool filterApplied = false)
         {
-            Schema = schema; Rows = rows; NextPageToken = nextPageToken; Cursor = cursor; FilterApplied = filterApplied;
+            Schema = schema; _rows = rows; NextPageToken = nextPageToken; Cursor = cursor; FilterApplied = filterApplied;
         }
+
+        /// <summary>A result in columns (rows are built only if someone asks for <see cref="Rows"/>).</summary>
+        public DataResult(Schema schema, IReadOnlyList<Plan.ColumnBatch> batches, string nextPageToken = null, string cursor = null, bool filterApplied = false)
+        {
+            Schema = schema; Batches = batches ?? throw new ArgumentNullException(nameof(batches)); NextPageToken = nextPageToken; Cursor = cursor; FilterApplied = filterApplied;
+        }
+
         public Schema Schema { get; }
-        public IReadOnlyList<object[]> Rows { get; }
+        public IReadOnlyList<object[]> Rows => _rows ??= Batches.SelectMany(b => b.ToRows()).ToList();
+
+        /// <summary>The result in columns, when the connector read it that way; otherwise null.</summary>
+        public IReadOnlyList<Plan.ColumnBatch> Batches { get; }
 
         /// <summary>Set when more pages follow.</summary>
         public string NextPageToken { get; }
