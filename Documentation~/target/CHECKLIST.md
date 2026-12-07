@@ -8,7 +8,7 @@
 - 合并前由一个没参与实现的 agent 对照条目核对；合并后由 PR 作者勾选并在条目后附 PR 号，如 `(#201)`。
 - 暂缓的条目不删除，改成 `- [~]` 并写一句理由；改动需负责人同意。
 - 规格里每一条有约束力的内容都应能在本清单找到对应条目。发现遗漏，直接补条目。
-- 标签：`P0`–`P8` 为计划阶段（见下表）；`部分` 表示已有基础实现但未达标。
+- 标签：`P0`–`P9` 为计划阶段（见下表）；`部分` 表示已有基础实现但未达标。
 
 ## 阶段
 
@@ -23,6 +23,7 @@
 | P6 | 连接器与实时数据 | 本地与远程数据源跑同一查询；流式数据在预算内更新视图 |
 | P7 | 更多数据模型、Profiling、Validation | 时间序列、空间数据与跨模型实体关联可用 |
 | P8 | 同步、安全、完整 Editor 工具、平台加固 | §24 全部 16 项验收通过 |
+| P9 | 收尾：列式执行、真实数据库、MQTT/OPC UA、WebGL 重计算、ECS | 下方「P9 收尾」各条目通过；18-02、18-03 重新勾选 |
 
 ---
 
@@ -442,8 +443,8 @@
 ## 18. 资源与性能
 
 - [x] **18-01** Lazy Loading。— P1 (#170)
-- [x] **18-02** 列式批量访问，避免逐行装箱。— P2 — 部分：结果有 Column<T>，但引擎内部仍是逐行 object[]；列式执行待做（ColumnBatch：结果按类型列块读取；引擎内部仍按行，列式执行待后续） (#177)
-- [x] **18-03** 分块读取与计算。— P2 — 部分：结果可分批流出，计算本身尚未分块（QueryStream 分批 + 流水线算子；5M 行聚合基准） (#177)
+- [ ] **18-02** 列式批量访问，避免逐行装箱。— P2 — 部分：结果有 Column<T>，但引擎内部仍是逐行 object[]；列式执行待做（ColumnBatch：结果按类型列块读取；引擎内部仍按行，列式执行待后续） (#177)
+- [ ] **18-03** 分块读取与计算。— P2 — 部分：结果可分批流出，计算本身尚未分块（QueryStream 分批 + 流水线算子；5M 行聚合基准） (#177)
 - [x] **18-04** 流式交付结果。— P2 (#171)
 - [x] **18-05** 内存预算（Dataset、缓存、任务）。— P3 (#172)
 - [x] **18-06** 缓存管理：TTL、LRU、版本失效、显式释放。— P3 (#172)
@@ -512,6 +513,113 @@
 ## 23. 现有差距
 
 §23 中每一行差距都已由上面的条目覆盖：Row Index → 5.4-01；Edge ID → 5.4-02；静态事件 → 8-02；`PersistDataset` → 11-05。
+
+## P9 收尾（规格缺口）
+
+P8 之后对照规格复核，以下各项只做到了"有接口、可接入"，没有内置实现或没有实测。每组一个 PR（A 组拆成四个），
+沿用原流程：PR 写条目与测试对照，独立 agent 审查，CI 通过后合并。
+
+顺序与并行：A1 先行；B、C、E1 与 A 并行（互不改同一文件）；E2 等 A2（要用列块）；D 最后（要真实 WebGL 构建）。
+
+### A. 列式与分块执行（18-02、18-03）
+
+现状：`PhysicalNode.Produce` 逐行产出 `object[]`；`ColumnBatch` 只在结果出口把行转成列。
+做法：引擎内部改为按块（默认 4,096 行）传递类型化列，行接口保留为适配层，算子可以逐个迁移；
+旧的逐行引擎保留为参考实现，用于差分测试。
+
+- [ ] **9A-01** 内部列块 `Chunk`：按 `DataType` 选择的类型化数组（`long[]`、`double[]`、`decimal[]`、`bool[]`、
+  `string[]`、时间类型，其余用 `object[]`）+ 空值位图 + 选择向量；块与行互转的适配器。
+- [ ] **9A-02** `PhysicalNode.ProduceChunks`；未迁移的算子经适配器工作，EXPLAIN 标出每个算子是行式还是列式。
+- [ ] **9A-03** 表达式向量化：比较、算术、逻辑、`IN`、`IS NULL`、`CAST` 在原生类型列上整块求值；
+  函数、`CASE` 等回退为逐行求值。Null、decimal 精度、溢出语义与逐行引擎一致。
+- [ ] **9A-04** 列式扫描：内存表按数据集版本缓存列段（版本变化即失效，计入 `MemoryBudget`）；
+  Parquet、Arrow IPC 直接产出列块，不经行。
+- [ ] **9A-05** 列式算子：Filter、Project、Limit/Skip、Distinct、哈希聚合（Sum、Count、Min、Max、Mean、Variance 的
+  类型化累加器）、哈希连接（构建侧、探测侧按块）、排序（列上排索引）。窗口、透视、图算子保留适配器，并在 EXPLAIN 中注明。
+- [ ] **9A-06** 分块计算：聚合、连接构建、排序按块消费输入，不把整个输入物化为行；超出 `MemoryBudget` 时，
+  有 `IFileSystem` 的平台溢写到临时文件，没有的平台抛 `CapabilityNotSupported`（不静默超内存）。
+- [ ] **9A-07** `QueryStream.ColumnBatches()` 直接交出引擎的列块（零拷贝或一次拷贝），不再由行重建。
+- [ ] **9A-08** 正确性：现有全部查询测试在列式与逐行两种模式下都跑；新增随机差分测试（随机数据含 null、decimal、
+  混合类型 + 随机计划），两种引擎结果逐值一致。
+- [ ] **9A-09** 性能基准（写入 `ResourceBenchmarks`，断言比例而非绝对值）：500 万行过滤 + 聚合比逐行引擎快 ≥3 倍；
+  每行托管分配接近 0（`GC.GetAllocatedBytesForCurrentThread`）；超出预算的排序和聚合峰值内存有界。
+- [ ] **9A-10** IL2CPP/WebGL：不用 `unsafe`、运行时代码生成、`System.Numerics.Vector`；Core 的 IL 规则检查通过。
+
+PR 拆分：A1 = 01、02、03、Filter/Project/Limit；A2 = 05 其余算子；A3 = 04、06、07；A4 = 08、09、10 与文档。
+
+### B. 真实数据库（6-12）
+
+现状：`SqlConnector(Func<DbConnection>, SqlDialect)` 只对 SQLite 实测过。
+做法：驱动不随包分发（Npgsql 等大量使用反射，在 IL2CPP 下不可靠，许可证和体积也不适合内置），由应用自带；
+DataCore 保证方言和行为正确，移动端和 WebGL 经 Gateway 访问。驱动只作为测试项目的 NuGet 依赖。
+
+- [ ] **9B-01** CI 增加服务容器：PostgreSQL 16、MySQL 8、SQL Server 2022。连接串通过环境变量提供；
+  本地没有时测试标记为跳过，并在输出中注明原因。
+- [ ] **9B-02** 发现：表、列、主键、外键经各库的 `information_schema`/系统视图读取，映射到 `Schema`。
+- [ ] **9B-03** 类型往返：每种 `DataType`（decimal 精度、带时区 timestamp、UUID、bool、binary、JSON、CJK 文本）
+  写入再读出，值一致；不支持的类型给出明确错误。
+- [ ] **9B-04** 下推一致性：同一组查询语料在 Import（托管引擎）和 Reference（下推到数据库）两种模式下结果一致；
+  分页语法按方言（`LIMIT/OFFSET`、`OFFSET … FETCH`、`TOP`）。
+- [ ] **9B-05** 安全：值一律参数化，标识符按方言引用；注入语料测试。
+- [ ] **9B-06** 写回（Synchronization 模式）：事务、版本冲突、部分失败回滚，三个数据库各测一遍。
+- [ ] **9B-07** 取消与超时传给驱动（`DbCommand.Cancel`、`CommandTimeout`）。
+- [ ] **9B-08** 文档：各平台用哪个驱动、IL2CPP 注意事项、何时改用 Gateway。图数据库维持经 Gateway 接入，
+  文档写明理由。
+
+### C. MQTT 与 OPC UA（6-13）
+
+现状：只有进程内的 MQTT 风格 broker；`IDataTransport` 可以接外部客户端，但包里没有。
+
+MQTT 自己实现，不引第三方库：协议小，自写的客户端可以同时跑在 TCP 和 WebSocket 上，包括 WebGL。
+
+- [ ] **9C-01** MQTT 3.1.1 编解码放在 Core（纯字节，无网络）：CONNECT（用户名、密码、遗嘱）、PUBLISH、
+  QoS 0/1、SUBSCRIBE（`+`/`#` 通配）、UNSUBSCRIBE、PING；按规范字节构造的单元测试。
+- [ ] **9C-02** 客户端：保活、断线重连并自动重新订阅（持久会话）、QoS 1 重发与去重；
+  凭据从 `ICredentialStore` 读取。
+- [ ] **9C-03** 传输：TCP + TLS（Runtime 程序集）；WebSocket（桌面用 `ClientWebSocket`；WebGL 新增 jslib，
+  这个 WebSocket jslib 也让现有的 WebSocket 数据源能在 WebGL 上使用）。
+- [ ] **9C-04** 与流对接：主题映射到 `DataStream`，JSON 负载映射为行（事件时间字段、键），可选写回（发布）；
+  受 `Overflow` 策略约束。
+- [ ] **9C-05** 集成测试：CI 中跑 Eclipse Mosquitto（TCP 和 WebSocket 端口）：订阅、通配、QoS 1、
+  断开 broker 后恢复、认证失败如实报 `access_denied`。
+
+OPC UA 协议栈过大（安全策略、证书、二进制编码），不自写：
+
+- [ ] **9C-06** OPC UA 经 Gateway 接入：文档给出服务端桥接做法（任意 OPC UA 客户端把节点映射为 Gateway 数据集和流），
+  客户端只用现有 `GatewayConnector` 与流接口；测试用一个模拟的 Gateway 数据源证明浏览、订阅、写入走通。
+- [~] **9C-07** 包内 OPC UA 客户端（基于 OPC Foundation 协议栈的可选程序集）。暂缓：该协议栈对非会员是 GPL-2.0，
+  负责人未确认可接受；确认后按"浏览→Discover、监控项→DataStream、历史→时间序列、写节点受写回权限约束，
+  CI 对 `opc-plc` 容器测试"实施。
+
+### D. WebGL 上的重型计算（17.2-03）
+
+事实：WebGL 中 C# 本身已经由 IL2CPP 编译成 WASM，但只有单线程，托管代码无法放进 Web Worker。
+所以缺口不是"WASM"本身，而是重计算不能卡住主线程。做法分两步：
+
+- [ ] **9D-01** 内置的重型算子（PageRank、社区发现、k-means、回归、单纯形、重采样等）改为可分片执行：
+  按帧预算让出，进度和取消照常可用；在没有线程的调度器下测试每帧耗时不超过预算。
+- [ ] **9D-02** `WebWorkerExecutor`（实现 `IOperatorExecutor`）：输入输出走 Arrow IPC，
+  在 Web Worker 中运行以 JS/WASM 实现的算子；Unity 程序集 + jslib。
+- [ ] **9D-03** 首个真实 Worker 后端：DuckDB-Wasm 作为 WebGL 上的可选查询执行 Provider
+  （IR → DuckDB SQL，复用 `SqlDialect`；数据以 Arrow 交换）；与托管引擎跑同一组查询语料，结果一致。
+- [ ] **9D-04** 实测：本机用 Unity 6000.4 批处理构建 WebGL 测试场景，在无头 Chrome（Playwright）中运行，
+  记录 9D-01 的每帧耗时和 9D-03 的结果一致性；脚本放入 `Tools~`。CI 中的 Unity 构建需要 Unity 许可证密钥，
+  暂不进 CI，PR 中附本机运行输出。
+
+### E. ECS（14.3-13）
+
+- [ ] **9E-01** 可选程序集 `AroAro.DataCore.Entities`：`defineConstraints` + `versionDefines` 依赖
+  `com.unity.entities`，未安装时不编译，主包不加依赖。
+- [ ] **9E-02** DataView → 实体：字段映射到 `IComponentData` 字段；稳定 ID 对应 Entity；
+  变更只更新受影响的实体（依据 ChangeSet 差异），批量写入经 `EntityCommandBuffer` 或从列块直接拷贝（依赖 A 组）。
+- [ ] **9E-03** 反向：带选择标记组件的实体 ↔ `DataSelection`。
+- [ ] **9E-04** 测试：`unity-test.sh` 增加带 Entities 包的宿主工程变体；10 万行初次同步与 1% 增量更新的耗时，
+  以及未安装 Entities 包时主包仍能编译。
+
+### F. 清单整理
+
+- [ ] **9F-01** 清理已过时的"部分"标注：逐条核对，已补全的删去，仍不完整的改回 `- [ ]` 并归入 P9。
+
 
 ## 24. 最终验收（§24）
 
