@@ -1,49 +1,45 @@
 # Troubleshooting
 
-If you encounter issues while using DataCore, please check the common solutions below.
+DataCore errors are `DataCoreException`s with a stable `Code`, which agents and tools can rely on. The
+message says what to do.
 
-## 1. Common Errors & Solutions
+| Code | Exception | Usual cause | What to do |
+| --- | --- | --- | --- |
+| `validation_error` | `QueryValidationException` | Unknown field, dataset or function, or wrong types. `Path` says where in the plan | Check names with `context.Queries.Validate(plan)` or the Query Debugger |
+| `execution_error` | `QueryExecutionException` | A value failed at run time, e.g. mixing CRSs | Read the inner exception; transform or cast first |
+| `limit_exceeded`, `timeout` | `QueryLimitException` | The result or scan was larger than `QueryOptions` allows, or the query took too long | Add a filter or limit, stream it, or raise the limit deliberately |
+| `not_found` | `ResourceNotFoundException` | A dataset, view, operator, record or workspace doesn't exist (in this context or workspace) | Check `context.Datasets.All`, or the workspace's own context |
+| `constraint_violation` | `ConstraintViolationException` | Key, unique, not-null or foreign-key rule | Fix the data. Sensitive values are never repeated in the message |
+| `version_conflict` | `DataConflictException` | Another writer committed the dataset while a transaction worked on it | Retry the transaction |
+| `storage_conflict` | `StorageConflictException` | A shared remote store changed since this context loaded it | Reopen the context and retry |
+| `storage_error` | `StorageException` | The storage provider failed. Nothing was changed | Check the disk, path, lock (one context per store) or service |
+| `capability_not_supported` | `CapabilityNotSupportedException` | The platform, connector or backend can't do this: no file system on WebGL, a connector that can't write, no isolated executor, no suitable backend | Run `PlatformValidator.Validate(context, target)`; use the suggested alternative (browser storage, gateway, remote executor) |
+| `connector_error` | `ConnectorException` | A source failed: HTTP status, parsing, network | `source.LastError` and `Status`; retries are automatic for transient failures |
+| `access_denied` | `AccessDeniedException` | A policy, or a remote service, refused this principal | `context.Security.AuditLog` shows who was refused what. Grant the role, or act as the right principal |
+| `operator_error` | `OperatorException` | An operator failed or rejected its inputs | The message names the parameter or input; `describe_operator` lists what it expects |
 
-### Error: `Collection was modified; enumeration operation may not execute`
-- **Cause**: This occurs when iterating over `store.Names` while a dataset is being auto-loaded or metadata is being updated.
-- **Solution**: 
-  - When iterating over dataset names manually, always create a copy first: `var names = new List<string>(store.Names);`.
-  - Ensure you are using the latest version of the package, as many of these scenarios are handled internally in the core API.
+## Common situations
 
-### Error: `Database file is locked`
-- **Cause**: The LiteDB database file is being accessed by another process or another instance of Unity.
-- **Solution**: 
-  - Close any external database viewers (like LiteDB Studio) that might have the file open.
-  - Ensure you are not instantiating multiple `DataCoreStore` objects pointing to the same file. Use `DataCoreEditorComponent.Instance` for a shared singleton.
+- **A view didn't update.**
+  - Is its refresh policy `Manual` or `OnDemand`?
+  - Is a `Views.Batch()` still open?
+  - Read `view.State` and `view.Error`; the Runtime Monitor shows the same.
+- **Sensitive columns come back null.** That's masking. The current principal lacks `ReadSensitive` on
+  the dataset.
+- **Inside a workspace, writes are refused.** Workspaces use the same policies as their base. Writing
+  needs the Write permission there too.
+- **Sync says `offline`.** The service couldn't be reached. Local edits are kept and sent next time.
+  Errors and refusals are thrown, not reported as offline.
+- **`'…' is open for writing` / `already open by another context`.** A file store or in-memory file is
+  held by another context. Dispose it first.
+- **WebGL: data gone after a reload.** Use `BrowserStorageProvider`; the plain file provider is not
+  persistent in browsers.
+- **`TypeLoadException` at startup.** A bundled DLL in `Runtime/Plugins` was removed. Restore all five.
+- **Obsolete warnings (`DataCoreStore`, `ITabularDataset`, …).** These are the 0.11 API. See the README's
+  migration section and the CHANGELOG 0.12.0 notes.
 
-### Error: CSV data appears incorrect (Garbage characters/Misalignment)
-- **Cause**: Usually due to an incorrect delimiter setting or encoding mismatch (DataCore expects UTF-8).
-- **Solution**: 
-  - Verify the `Delimiter` setting in the Inspector matches your CSV file.
-  - Check if your CSV contains complex fields (like quoted multiline strings) that might require standard parser settings instead of fast/manual parsing.
+## Getting more detail
 
----
-
-## 2. Editor-Specific Issues
-
-### Issue: Inspector buttons are unresponsive
-- **Check**: 
-  - Ensure the `DataCoreEditorComponent` is correctly attached to an active GameObject in your scene.
-  - Check the Unity Console for any "GUI Error" or "NullReferenceException" that might be breaking the Inspector's repaint loop.
-
-### Issue: Dataset loaded but "Preview" is empty
-- **Check**: 
-  - Is the dataset in a "Not Loaded" state (Lazy Loading enabled)? Click "Preview" or "Load Now" to populate the data.
-  - Check if the dataset actually contains rows/nodes. An empty dataset will show empty headers.
-
----
-
-## 3. Reporting New Issues
-
-If the steps above don't resolve your problem, please submit an issue on [GitHub Issues](https://github.com/Stlouislee/DataCore-for-Unity/issues) with the following information:
-
-1. **Unity Version**: (e.g., 2022.3.x LSP)
-2. **Platform**: (Windows, macOS, Linux, etc.)
-3. **DataCore Version**: (Found in `package.json`)
-4. **Reproduction Steps**: A clear description of how to trigger the issue.
-5. **Console Logs**: Copy and paste the full stack trace of any error messages.
+- `context.Diagnostics.Events` holds recent structured events: queries, sources, streams, views.
+- `context.Queries.Diagnose(plan)` shows the plan, per-operator timings and errors with their path.
+- The DataCore Studio's Runtime Monitor and Query Debugger show the same information live.

@@ -1,0 +1,160 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using AroAro.DataCore;
+using AroAro.DataCore.Compute;
+using AroAro.DataCore.Connectivity;
+using AroAro.DataCore.Model;
+using AroAro.DataCore.Plan;
+using AroAro.DataCore.Platform;
+using AroAro.DataCore.Quality;
+using AroAro.DataCore.Security;
+using AroAro.DataCore.Serialization;
+using AroAro.DataCore.Streaming;
+using AroAro.DataCore.Sync;
+using AroAro.DataCore.Workspaces;
+using Xunit;
+
+namespace DataCore.Tests.Docs;
+
+/// <summary>The recipes in Documentation~/wiki/Usage-Guides.md, kept compiling and running.</summary>
+public class WikiSnippetTests : IDisposable
+{
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "dc-wiki-" + Guid.NewGuid().ToString("N"));
+    public WikiSnippetTests() { Directory.CreateDirectory(_dir); File.WriteAllText(Path.Combine(_dir, "sales.csv"), "id,region,amount\n1,North,120\n2,South,80\n3,North,45\n"); }
+    public void Dispose() { try { Directory.Delete(_dir, true); } catch (IOException) { } }
+
+    [Fact]
+    public void Importing_And_Connecting_Data()
+    {
+        var folder = _dir;
+        // ── wiki: Import a file / keep a reference ──
+        using var dc = DataContext.Create(new DataContextOptions { Platform = new DataPlatform(fileSystem: new ManagedFileSystem(folder)) });
+        dc.Sources.Register("sales", new FileConnector(), new SourceOptions { Mode = SourceMode.Import, Dataset = "sales.csv", Key = new[] { "id" } });
+        dc.Sources.Register("sales_live", new FileConnector(), new SourceOptions { Mode = SourceMode.Reference, Dataset = "sales.csv" });
+        // ────
+        Assert.Equal(3, dc.Datasets.GetTable("sales").Count);
+        Assert.Equal(3, dc.Queries.Execute(Query.From("sales_live").Plan).Count);
+    }
+
+    [Fact]
+    public void Querying_Three_Ways()
+    {
+        using var dc = DataContext.Create(new DataContextOptions { Platform = new DataPlatform(fileSystem: new ManagedFileSystem(_dir)) });
+        dc.Sources.Register("sales", new FileConnector(), new SourceOptions { Mode = SourceMode.Import, Dataset = "sales.csv", Key = new[] { "id" } });
+        // ── wiki: Query ──
+        var byRegion = Query.From("sales").GroupBy("region").Aggregate(Agg.Sum("amount", "total")).OrderBy("region");
+        var a = dc.Queries.Execute(byRegion.Plan);
+        var b = dc.Queries.ExecuteSql("SELECT region, SUM(amount) AS total FROM sales GROUP BY region ORDER BY region");
+        var c = dc.Queries.Execute(PlanNode.FromJson(JsonNode.Parse(byRegion.Plan.ToJsonText())));
+        Console.WriteLine(dc.Queries.Explain(byRegion.Plan));
+        var diagnosis = dc.Queries.Diagnose(byRegion.Plan);       // plan, per-operator timings, or the error and where
+        // ────
+        Assert.Equal(a.Column("total"), b.Column("total"));
+        Assert.Equal(a.Column("total"), c.Column("total"));
+        Assert.True(diagnosis.Succeeded);
+    }
+
+    private sealed class Doubler : OperatorBase
+    {
+        // ── wiki: Write an operator ──
+        public override OperatorDescriptor Descriptor { get; } = new OperatorDescriptor
+        {
+            Name = "double_values", Domain = "example", Description = "Doubles a numeric field.",
+            Inputs = new[] { new PortDescriptor("input", PortKind.Table) },
+            Outputs = new[] { new PortDescriptor("output", PortKind.Table) },
+            Parameters = new[] { new OperatorParameter("field", DataType.String, "Numeric field", true) }
+        };
+
+        public override Schema OutputSchema(string port, IReadOnlyDictionary<string, Schema> inputs, IReadOnlyDictionary<string, object> p) => inputs["input"];
+
+        protected override OperatorResult Execute(OperatorContext c, CancellationToken ct)
+        {
+            var t = c.Table("input");
+            int i = t.Index(c.Param<string>("field"));
+            var rows = t.Rows.Select(r => { var x = (object[])r.Clone(); if (x[i] != null) x[i] = TypeRules.ToDouble(x[i]) * 2; return x; }).ToList();
+            return OperatorResult.Single("output", new RowSet(t.Schema, rows));
+        }
+        // ────
+    }
+
+    [Fact]
+    public async Task Operators_Jobs_And_Dataflows()
+    {
+        using var dc = DataContext.Create();
+        var t = dc.Datasets.CreateTable("m", Schema.Builder().Key("id", DataType.Int32).Add("v", DataType.Float64).Build());
+        t.Insert(new Dictionary<string, object> { ["id"] = 1, ["v"] = 2.0 });
+        // ── wiki: Run operators ──
+        dc.Operators.Register(new Doubler());
+        var job = dc.Jobs.Run("double_values", new Dictionary<string, OperatorInput> { ["input"] = "m" },
+            new Dictionary<string, object> { ["field"] = "v" });
+        job.Changed += j => Console.WriteLine($"{j.Status} {j.Progress:P0}");
+        var output = (await job.Task).Table("output");
+        var doubled = dc.Views.Define("doubled", new ComputeNode("double_values",
+            new Dictionary<string, PlanNode> { ["input"] = new ScanNode("m") }, JsonNode.Parse("{\"field\":\"v\"}")));
+        // ────
+        Assert.Equal(4.0, output[0, "v"]);
+        Assert.Equal(4.0, doubled.Result[0, "v"]);
+    }
+
+    [Fact]
+    public void Workspaces_Projects_Streams_Sync_Security_Quality()
+    {
+        using var dc = DataContext.Create();
+        var t = dc.Datasets.CreateTable("people", Schema.Builder().Key("id", DataType.Int32).Add("name", DataType.String)
+            .Add(new Field("salary", DataType.Decimal).WithRole(FieldRoles.Sensitive)).Build());
+        t.Insert(new Dictionary<string, object> { ["id"] = 1, ["name"] = "Ada", ["salary"] = 100m });
+
+        // ── wiki: Workspaces ──
+        var ws = dc.Workspaces.Fork("raise");
+        ws.Checkpoint("before");
+        ws.Context.Datasets.GetTable("people").Patch(1, new Dictionary<string, object> { ["salary"] = 110m });
+        Console.WriteLine(ws.CompareToBase().Summary);
+        ws.Rollback("before");
+        // ────
+
+        // ── wiki: Projects across devices ──
+        byte[] archive = ProjectExchange.Pack(dc);
+        using (var elsewhere = ProjectExchange.Unpack(archive)) Assert.Equal(1, elsewhere.Datasets.GetTable("people").Count);
+        // ────
+
+        // ── wiki: Streams ──
+        var ticks = dc.Streams.Create("ticks", Schema.Builder().Add("sensor", DataType.String).Add("at", DataType.Timestamp).Add("v", DataType.Float64).Build(),
+            new StreamOptions { EventTimeField = "at", Retention = TimeSpan.FromHours(1) });
+        ticks.TryAppend(new Dictionary<string, object> { ["sensor"] = "s1", ["at"] = DateTimeOffset.UtcNow, ["v"] = 1.5 });
+        ticks.Process();                                     // also runs by itself on the scheduler
+        // ────
+        Assert.Equal(1, dc.Datasets.GetTable("ticks").Count);
+
+        // ── wiki: Sync ──
+        var service = new SyncServer();                      // or new HttpSyncProvider(options, network)
+        dc.Sync.Track("people", service, new SyncOptions { Conflicts = AroAro.DataCore.Sync.ConflictPolicy.Merge });
+        SyncResult r = dc.Sync.SyncAsync("people").GetAwaiter().GetResult();   // Status "offline" when the service is unreachable
+        // ────
+        Assert.Equal(1, r.Pushed);
+
+        // ── wiki: Security ──
+        dc.Security.AddPolicy(new RolePolicy()
+            .Grant("analyst", DataAction.Read)
+            .Grant("hr", DataAction.Read).Grant("hr", DataAction.ReadSensitive)
+            .GrantAll("application"));
+        using (dc.Security.As(new DataPrincipal("ana", new[] { "analyst" })))
+        {
+            var rows = dc.Queries.Execute(Query.From("people").Plan);   // salary is null for analysts
+            Assert.Null(rows[0, "salary"]);
+        }
+        Console.WriteLine(dc.Security.AuditLog.Count);
+        // ────
+
+        // ── wiki: Profiles and validation ──
+        var profile = dc.Profiles.Get("people");
+        dc.Validation.Add(ValidationRule.Range("people", "salary", min: 0m));
+        var report = dc.Validation.Run();                    // issues also land in the "_validation" table
+        // ────
+        Assert.Equal(1, profile.TotalRows);
+        Assert.True(report.IsValid);
+    }
+}

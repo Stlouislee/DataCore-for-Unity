@@ -1,123 +1,63 @@
 # Examples & Tutorials
 
-This page contains a series of tutorials from beginner to advanced to help you master DataCore's features.
+Every example here is a test you can read, run and copy from.
 
-## 1. Basic CRUD Operations (Tabular)
+## Tutorial: a city traffic app (SPEC §22)
 
-This tutorial shows how to add, update, delete, and query data in a tabular dataset.
+`DataCore.Tests~/Connectivity/CityTrafficExampleTests.cs` builds the app the spec describes:
 
-```csharp
-using AroAro.DataCore;
-using System.Collections.Generic;
+1. **Sources.** Roads, live traffic and incidents are registered as sources (connectors fed with sample data).
+2. **Interaction state.** The `time-range` parameter and the `selected-roads` selection hold what the user picked.
+3. **Views:**
+   - `current-traffic`: the traffic in the time range, joined to roads;
+   - `congestion`: computed from it by an operator (`trafficView.Compute(...)`);
+   - `selected-incidents`: follows the selection.
+4. **Subscriptions.** The road visuals, the congestion chart and the incident panel each subscribe to a view.
+5. **Interaction.** Selecting roads updates the linked incident view. Moving the time range recomputes
+   traffic and congestion, and nothing else.
+6. **What-if.** `dc.Workspaces.Fork("current-city")` creates a workspace. `ComputeAsync("TrafficSimulation",
+   new { ClosedRoad = "road-001" })` runs a simulation in it, and `SaveAsync()` saves it, without
+   touching the live data.
 
-public class BasicTabularUsage
-{
-    public void Execute()
-    {
-        var store = new DataCoreStore();
-        
-        // 1. Create/Get dataset
-        var table = store.GetOrCreateTabular("inventory");
-        
-        // 2. Add column data (Batch)
-        table.AddStringColumn("item_id", new[] { "A01", "B02", "C03" });
-        table.AddNumericColumn("count", new double[] { 50, 20, 100 });
-        
-        // 3. Add single row
-        table.AddRow(new Dictionary<string, object> {
-            { "item_id", "D04" },
-            { "count", 5.0 }
-        });
-        
-        // 4. Query (Using QueryOp)
-        var lowStockIndices = table.Query()
-            .Where("count", QueryOp.Lt, 20)
-            .ToRowIndices();
-            
-        // 5. Update
-        if (lowStockIndices.Count > 0)
-        {
-            table.UpdateRow(lowStockIndices[0], new Dictionary<string, object> { { "count", 15.0 } });
-        }
-        
-        // Save changes to disk
-        store.Checkpoint();
-    }
-}
+Run it with:
+
+```
+DOTNET_ROLL_FORWARD=Major dotnet test DataCore.Tests~/DataCore.Tests.csproj -c Release --filter CityTrafficExample
 ```
 
----
+## Scenarios (SPEC §22 table)
 
-## 2. Social Network Modeling (Graph)
+`DataCore.Tests~/Scenarios/ScenarioTests.cs` has one end-to-end test per application type:
 
-Shows how to establish relationships between nodes and edges using a Graph dataset.
+| Scenario | Shows |
+| --- | --- |
+| Business analytics | A file source joined with a table, metrics, drill-down, CSV export through the agent tools |
+| Industrial digital twin | A plant graph, machine state, a telemetry stream, history replay |
+| Financial risk | Exact decimals, a guarantee network, stress scenarios in a workspace, report lineage |
+| Scientific research | Tensors, a parameterized pipeline of views and k-means, reproducible runs |
+| Geographic | `st_within`, EPSG:4326 to 3857, entity locations, grid aggregation |
+| Education | A slider parameter driving an experiment view, a record of the learner's selections |
+| Simulation | Checkpoints, SIR scenarios as a job, scenario comparison, rollback |
+| AI data app | Agent discovery and queries, an agent-created workspace, an agent's selection driving the user's view |
+| Mobile | A local copy, offline queries, incremental sync |
+| Immersive analytics | Spatial brushing, entity selection, linked table and chart views |
 
-```csharp
-using AroAro.DataCore;
-using System.Collections.Generic;
+## Smaller examples, by topic
 
-public void SocialGraphExample()
-{
-    var store = new DataCoreStore();
-    var graph = store.GetOrCreateGraph("my_social_net");
-    
-    // Add nodes
-    graph.AddNode("alice", new Dictionary<string, object> { { "role", "admin" } });
-    graph.AddNode("bob", new Dictionary<string, object> { { "role", "user" } });
-    
-    // Add relationship (edge) with properties
-    graph.AddEdge("alice", "bob", new Dictionary<string, object> { { "type", "friends" } });
-    
-    // Get neighbors
-    var aliceFriends = graph.GetNeighbors("alice");
-    
-    store.Checkpoint();
-}
-```
+| Topic | Test file |
+| --- | --- |
+| The README quick start, and every recipe in the Usage Guides | `Docs/ReadmeSnippetTests.cs`, `Docs/WikiSnippetTests.cs` |
+| Queries (joins, windows, graph traversal, SQL) | `Plan/QueryTests.cs` |
+| Reactive views, incremental updates, selections | `Reactive/*` |
+| Operators and jobs | `Compute/*` |
+| Connectors, write-back, Parquet | `Connectivity/*` |
+| Spatial, documents, tensors, entities, profiles, validation | `Models/*` |
+| Workspaces, projects, lineage | `Workspaces/*` |
+| Sync, security | `Sync/SyncTests.cs`, `Security/*` |
+| Third-party extensions; cross-platform projects | `Acceptance/AcceptanceTests.cs` |
+| Unity components (PlayMode); editor tools (EditMode) | `Tests/Runtime/*`, `Tests/Editor/*` |
 
----
+## Sample data
 
-## 3. CSV Data Bulk Import
-
-If you have existing CSV data, you can easily import it.
-
-```csharp
-public void CsvImport()
-{
-    // Access the singleton component
-    var component = DataCoreEditorComponent.Instance;
-    
-    // Import CSV file
-    // Signature: (path, datasetName, hasHeader, delimiter)
-    component.ImportCsvToTabular("Assets/Data/items.csv", "InventoryData", true, ',');
-    
-    UnityEngine.Debug.Log("CSV Imported successfully!");
-}
-```
-
----
-
-## 4. Analysis Workflow (Advanced)
-
-Use `Session` to manage complex data processing pipelines without affecting the stability of the main store.
-
-1. **Create Session**: Use `var session = store.SessionManager.CreateSession("Analysis")`.
-2. **Load Data Copy**: Use `session.OpenDataset("SourceData")` to load a copy.
-3. **Data Processing**: Perform cleaning, transformation, and analysis (optionally using DataFrames).
-4. **Persist Results**: Save the final results back to the global store using `session.PersistDataset("ResultData")`.
-
----
-
-## 5. Performance Optimization: Lazy Loading
-
-For large files containing tens of thousands of rows, lazy loading is recommended to save memory and editor startup time.
-
-In the Unity Inspector:
-1. Locate the `DataCoreEditorComponent`.
-2. Ensure `Lazy Loading` is enabled (it usually is by default for large datasets).
-3. The dataset will appear as "Not Loaded" in the list.
-4. Data is only loaded into memory when you click the "Preview" button or access it via code (`store.GetTabular("name")`).
-
----
-
-For more samples, please check the `Runtime/Examples` folder in the project. If you have any questions, feel free to open an issue on [GitHub](https://github.com/Stlouislee/DataCore-for-Unity/issues).
+`context.Samples` lists built-in sample datasets, such as California Housing, and loads them into a
+context.

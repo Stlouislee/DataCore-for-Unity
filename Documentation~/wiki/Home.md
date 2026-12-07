@@ -1,75 +1,40 @@
 # AroAro DataCore for Unity
 
-AroAro DataCore is a powerful data management suite for Unity, providing storage, query, and persistence functions for both tabular and graph data.
+DataCore is a **cross-platform, multi-model, reactive data application runtime for Unity**. It handles
+getting, organizing, querying, computing, linking, persisting and sharing data, so a Unity app only has
+to add its own logic, visuals and interaction.
 
-## Key Features
+It runs the same way in the editor, in players (desktop, mobile, XR, WebGL) and in plain .NET (tools,
+servers, tests).
 
-### 📊 Data Management
-- **Tabular Data**: Structured storage with complex query support using NumSharp and Microsoft.Data.Analysis.
-- **Graph Data**: Property graph support for nodes and edges.
-- **Persistence**: Automated persistence via LiteDB embedded database.
-- **I/O Support**: Native importers for CSV and GraphML formats.
+## Pages
 
-### 🎮 Unity Integration
-- **Editor Interface**: Manage your data directly in the Inspector.
-- **Real-time Preview**: Fast inline previews and dedicated data visualization windows.
-- **Component-based**: Seamless integration via simple MonoBehaviour components.
-- **Event System**: Full lifecycle events for dataset operations.
+| Page | Read it for |
+| --- | --- |
+| [Installation](Installation.md) | Adding the package, requirements, bundled libraries, the first context in a scene |
+| [Core Concepts](Core-Concepts.md) | Contexts, datasets and schemas, the query IR, views, parameters, selections, operators, workspaces, projects, sources, security and sync, and how they fit together |
+| [Usage Guides](Usage-Guides.md) | Task recipes: import and connect data, query, react to changes, compute, analyse in workspaces, stream, sync, secure, profile and validate, use agents and the editor |
+| [API Reference](API-Reference.md) | Where each type lives and its main members |
+| [Examples & Tutorials](Examples-Tutorials.md) | The city-traffic walkthrough and runnable scenario examples |
+| [Performance](Performance-Optimization.md) | Pushdown, indexes, streaming, column batches, incremental views, frame budget, measured figures |
+| [Troubleshooting](Troubleshooting.md) | Error codes and what to do about them |
 
-### ⚡ Performance
-- **Lazy Loading**: On-demand loading for massive datasets.
-- **Batch Processing**: High-performance bulk data operations.
-- **Memory Optimized**: Smart memory management and session isolation.
+For the design itself, see [Architecture](../Architecture.md) (modules, platform matrix, security
+boundaries, what DataCore leaves to apps) and the [target spec](../target/SPEC.md) with its
+[acceptance checklist](../target/CHECKLIST.md).
 
-### 🔧 Advanced Capabilities
-- **DataFrame Support**: Full integration with the .NET DataFrame API.
-- **Session Management**: Isolated workspaces for multi-task data processing.
-- **Sample Datasets**: Built-in examples like California Housing for quick prototyping.
-- **Extensible API**: A clean, interface-driven programming model.
+## Thirty seconds of code
 
-## Quick Start
-
-### Installation
-```bash
-# Add as a package via Unity Package Manager
-# URL: https://github.com/Stlouislee/DataCore-for-Unity.git
-```
-
-### Basic Code Example
 ```csharp
-using AroAro.DataCore;
+using var dc = DataContext.Create();
+dc.Sources.Register("sales", new FileConnector(), new SourceOptions { Mode = SourceMode.Import, Dataset = "sales.csv", Key = new[] { "id" } });
 
-// Initialize store
-var store = new DataCoreStore();
+var region = dc.Selections.Create("region");
+var totals = dc.Views.Define("totals", Query.From("sales").WhereIn("region", region)
+    .GroupBy("region").Aggregate(Agg.Sum("amount", "total")).Plan);
 
-// Create a table
-var playerData = store.CreateTabular("player-stats");
-playerData.AddNumericColumn("score", new double[] { 100, 200, 300 });
-playerData.AddStringColumn("name", new[] { "Alice", "Bob", "Charlie" });
-
-// Query data
-var highScorers = playerData.Query()
-    .Where("score", QueryOp.Gt, 150)
-    .ToRowIndices();
+totals.Subscribe(result => chart.Show(result));      // updates when the data or the selection changes
+region.SetIds("North");
 ```
 
-### Using the Editor
-1. Create a GameObject in your scene.
-2. Add the `DataCoreEditorComponent`.
-3. Manage and preview your data entirely within the Inspector.
-
-## Documentation Navigation
-
-- [Installation Guide](Installation)
-- [Core Concepts](Core-Concepts)
-- [Usage Guide](Usage-Guides)
-- [API Reference](API-Reference)
-- [Examples & Tutorials](Examples-Tutorials)
-- [Performance Optimization](Performance-Optimization)
-- [Troubleshooting](Troubleshooting)
-
-## Support
-
-- GitHub Repo: [DataCore-for-Unity](https://github.com/Stlouislee/DataCore-for-Unity)
-- Issues: [GitHub Issues](https://github.com/Stlouislee/DataCore-for-Unity/issues)
-- Contributions: Pull requests are welcome for both code and documentation!
+The code in these pages runs as tests: see `DataCore.Tests~/Docs/`.

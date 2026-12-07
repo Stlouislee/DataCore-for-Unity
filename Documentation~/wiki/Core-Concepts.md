@@ -1,130 +1,165 @@
 # Core Concepts
 
-## Architectural Overview
+## DataContext
 
-DataCore uses a layered architecture to provide a flexible and robust data management solution for Unity:
+A `DataContext` is one isolated data environment: datasets, queries, views, parameters, selections,
+sources, streams, jobs, workspaces, security and sync. An app can run several side by side; each
+workspace is a context too. Create it with `DataContext.Create(options)`:
 
-```
-┌─────────────────────────────────────┐
-│          Application Layer          │
-│  (Your Game/Application Code)       │
-└─────────────────────────────────────┘
-                │
-┌─────────────────────────────────────┐
-│          DataCoreStore API          │
-│  (Simplified High-level API)        │
-└─────────────────────────────────────┘
-                │
-┌─────────────────────────────────────┐
-│          Session Layer              │
-│  (Multi-user, DataFrame Support)    │
-└─────────────────────────────────────┘
-                │
-┌─────────────────────────────────────┐
-│          DataStore Abstraction      │
-│  (IDataStore Interface)             │
-└─────────────────────────────────────┘
-                │
-┌─────────────────────────────────────┐
-│          LiteDB Implementation      │
-│  (Persistence Layer)                │
-└─────────────────────────────────────┘
-```
+- `Storage`: in-memory (default), `FileStorageProvider`, `LiteDbStorageProvider`, `RemoteStorageProvider`,
+  `BrowserStorageProvider`, or your own `IStorageProvider`.
+- `Platform`: scheduler, file system, network, compute backends and credentials. The Unity host provides
+  one for each platform.
 
-## Key Components
+`DataContext.Live` lists the open contexts; monitors and the editor attach to them.
 
-### 1. DataCoreStore
-The primary entry point for the system. It provides a high-level API for managing datasets and persistence.
+## Datasets, schemas and values
 
-**Main Responsibilities**:
-- Creating and managing Tabular/Graph datasets.
-- Executing queries and manipulating data.
-- Managing database-wide persistence and transactions.
-- Handling logical sessions.
+- **Tables** (`DataTable`) and **graphs** (`DataGraph`: typed nodes; edges with ids, types and properties,
+  multi-edges allowed) live in `context.Datasets`.
+- A **Schema** declares fields and their properties:
+  - type;
+  - nullability, primary key (repeat `Key(...)` for a composite key), unique and indexed;
+  - unit, CRS, semantic type and description;
+  - roles: event time, entity id, measure, dimension, geometry, sensitive;
+  - foreign keys.
+- **Types**:
+  - booleans, integers, floats and exact decimals;
+  - strings and categoricals;
+  - dates, times, timestamps and durations;
+  - UUIDs and entity ids;
+  - coordinates and geometries;
+  - binary data and blob references;
+  - lists, maps and structs;
+  - tensors.
 
-```csharp
-// Initialize store
-var store = new DataCoreStore();
+  Values are normalized on write, so `1` and `1L` mean the same thing.
+- **Writes**: `Insert`, `Upsert`, `Patch`, `Delete`, `Replace` and their batch forms, in transactions
+  (`context.BeginTransaction()`) across datasets. Every commit raises the dataset's **version** and emits
+  a change set on `context.Changes`.
+- **Data models** are readings of tables: time series, spatial, document, tensor and asset.
+  `context.Entity(type, id)` gathers one entity's attributes, graph neighbours, history and locations
+  across datasets through identity mappings (`context.Identity`).
 
-// Create datasets
-var tabular = store.CreateTabular("player-stats");
-var graph = store.CreateGraph("world-map");
-```
+## Queries are data
 
-### 2. Dataset Types
+A query is a tree of plan nodes (the **IR**):
 
-#### Tabular Data
-Structured, row-oriented data similar to a database table or Excel spreadsheet.
+- scan, filter, project, extend, aggregate, sort, limit and distinct;
+- join (inner, left, right, full, semi, anti) and set operations;
+- window, pivot, unpivot, sample and explode;
+- graph neighbours, shortest path and pattern matching;
+- operator steps (`ComputeNode`).
 
-**Features**:
-- Support for Numeric (Double/Float/Int) and String columns.
-- High-speed columnar access via NumSharp (`NDArray`).
-- Fluent query API for filtering, sorting, and projection.
+You can build one in three ways:
 
-```csharp
-var data = store.GetOrCreateTabular("players");
-data.AddNumericColumn("score", new double[] { 100, 200, 300 });
-data.AddStringColumn("name", new[] { "Alice", "Bob", "Charlie" });
-```
+- the fluent C# builder: `Query.From("t").Where(...).GroupBy(...)…`;
+- SQL: `context.Queries.ParseSql`;
+- JSON: `PlanNode.FromJson`.
 
-#### Graph Data
-Network-structured data consisting of nodes and directed edges.
+The same IR is also what the editor's Query Builder and the agent tools produce. It can be:
 
-**Features**:
-- Property graph support (attributes on both nodes and edges).
-- Efficient graph traversal and neighbor retrieval.
-- Pathfinding and relation-based queries.
+- **validated**: `context.Queries.Validate`;
+- **explained**: `Explain`;
+- **run**: `Execute`, `ExecuteAsync` or `Stream` (batches, typed column batches);
+- **diagnosed**: `Diagnose`, which returns the plan, per-operator timings and errors with their path;
+- **saved**: `SaveNamed`;
+- **sent elsewhere**: as JSON, or as Substrait (`Substrait.ToSubstrait`).
 
-```csharp
-var graph = store.GetOrCreateGraph("social-network");
-graph.AddNode("user1", new Dictionary<string, object> { { "name", "Alice" } });
-graph.AddNode("user2", new Dictionary<string, object> { { "name", "Bob" } });
-graph.AddEdge("user1", "user2", new Dictionary<string, object> { { "type", "friend" } });
-```
+Filters and limits are pushed down to sources and indexes when they mean the same thing there.
 
-### 3. Session Management
-Supports isolated data workspaces, ideal for "what-if" analysis, temporary processing, or multi-user scenarios.
+## Reactivity: parameters, selections, views
 
-**Session Features**:
-- Data isolation: Changes in a session don't affect the global store until persisted.
-- DataFrame support: First-class integration with `Microsoft.Data.Analysis`.
-- Fast memory-based copies of global datasets.
+- **Parameters** (`context.Parameters`) are typed, constrained values: thresholds, time ranges, choices.
+- **Selections** (`context.Selections`) hold what the user picked. A selection can be:
+  - points (ids);
+  - ranges;
+  - predicates;
+  - graph nodes and edges;
+  - spatial areas;
+  - compositions of other selections.
 
-```csharp
-var sessionManager = store.SessionManager;
-var session1 = sessionManager.CreateSession("experiment-A");
+  Each change remembers its source.
+- **Views** (`context.Views.Define(name, plan, policy)`) are named query results that stay current:
+  - They depend on datasets, other views, parameters and selections.
+  - A change marks dependants stale; they recompute once, incrementally for appends where possible.
+  - A result from older inputs never overwrites a newer one.
+  - Refresh policies: auto, manual, on demand, every interval.
 
-// This copy is private to session1
-var privateData = session1.OpenDataset("players");
-```
+DataCore is a continuously running dependency graph, not a script that re-runs from the top.
 
-### 4. Event System
-DataCore provides a complete set of lifecycle events for decoupled data-driven architectures.
+## Operators and jobs
 
-**Main Events**:
-- `OnDatasetCreated`: Triggered when a new dataset is first initialized.
-- `OnDatasetModified`: Triggered whenever rows/nodes are added, updated, or deleted.
-- `OnDatasetSaved` / `OnDatasetLoaded`: Triggered during disk operations.
-- `OnDatasetDeleted`: Triggered when a dataset is removed from the store.
+An operator (`IDataOperator`, or `OperatorBase` to start from) has a descriptor with these parts:
 
-### 5. Persistence Layer
-Transactions and storage are handled by **LiteDB**, a serverless NoSQL database for .NET.
+- typed input and output ports (tables, graphs, scalars, tensors);
+- typed parameters;
+- backends (managed, GPU, remote);
+- cost;
+- determinism;
+- side effects.
 
-**Persistence Features**:
-- **Automatic**: Data is synced to disk during the Unity lifestyle (e.g., exiting Play Mode).
-- **Fast**: LiteDB's own BSON binary serialization. Apache.Arrow ships in the package but nothing in
-  DataCore uses it — it is a transitive dependency of Microsoft.Data.Analysis, and neither the format
-  nor its concepts take any part in persistence.
-- **Safe**: ACID-compliant transactions ensure no data corruption on crashes.
+There are 33 built-ins, covering statistics, data processing, machine learning, time series, spatial,
+documents, cross-model links, graph algorithms, optimization and simulation. `context.Operators.List()`
+lists them.
 
-## Data Workflow
+- **As jobs**, operators run with progress, cancellation, memory budgets, backend choice and recorded
+  provenance (`context.Jobs.Run`).
+- **Inside queries and views**, they run as `ComputeNode` steps, which is how dataflows are built.
 
-### Creation Workflow
-```
-Initialize Store → Create/Get Dataset → Add Data (AddNumericColumn / AddNode) → Checkpoint (Commit to disk)
-```
+## Workspaces, sessions, projects
 
-### Analysis Workflow
-```
-Open Session → Load Global Dataset as DataFrame → Filter/Transform → Save Result to Session → Persist back to Global Store
-```
+- **Workspaces** (`context.Workspaces.Fork/Create`) are isolated copies for what-if analysis:
+  - checkpoint, rollback, compare to base, and publish (merge back, with conflict rules);
+  - they share the base's security.
+- **Sessions** are runtime-only working state.
+- **DataProjects** (`DataProject.Save/Open`, `.dcproject`) save everything durable in a readable folder:
+  schemas, data, queries, dataflows, parameters, selections, sources (without secrets), workspaces,
+  version pins, lineage and artifacts.
+
+  `ProjectExchange.Pack/Unpack` moves a project as one zip between devices and platforms.
+
+## Sources and streams
+
+- **Sources** (`context.Sources.Register(name, connector, options)`) connect files, HTTP APIs, SQL
+  databases or a DataCore gateway. Each source uses one mode:
+  - `Import`;
+  - `Reference` (queried in place);
+  - `CachedReference`;
+  - `ScheduledRefresh`;
+  - `LiveSubscription`;
+  - `Synchronization` (local edits written back only by `PushChangesAsync`, with permission).
+
+  Connectors declare their capabilities: paging, pushdown, incremental reads, subscriptions, writes.
+- **Streams** (`context.Streams.Create`) take events into a table with:
+  - event, processing and presentation time;
+  - de-duplication;
+  - lateness;
+  - retention and row limits;
+  - overflow policies.
+
+## Quality and provenance
+
+- **Profiles** (`context.Profiles.Get`): per-field statistics and graph statistics, exact or sampled,
+  cached per version.
+- **Validation** (`context.Validation`): schema checks, foreign keys, rules (range, pattern, allowed
+  values, unique, expressions), unit and CRS consistency. Issues are written to a queryable table.
+- **Lineage** (`context.Lineage`): which datasets and versions, query, operator, parameters, seed and
+  environment produced each result. **Versions** can be pinned, and **artifacts** saved.
+
+## Security and sync
+
+- **Security** (`context.Security`) has these parts:
+  - principals and identity providers;
+  - role policies over datasets, fields, operations, write-back and workspaces;
+  - sensitive fields, masked for readers who lack the right;
+  - an audit log;
+  - isolated execution for untrusted operators.
+
+  The client is never the trust boundary for shared data: services authorize every request themselves.
+  See [Architecture §6](../Architecture.md).
+- **Sync** (`context.Sync`) connects datasets to any `ISyncProvider`:
+  - offline edits;
+  - delta and resumable transfer;
+  - conflict detection, resolved by reject, merge, local-wins, remote-wins or custom rules;
+  - partial sync of datasets, workspaces and artifacts.

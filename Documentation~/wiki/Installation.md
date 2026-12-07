@@ -1,96 +1,86 @@
-# Installation Guide
+# Installation
 
-## System Requirements
+## Add the package
 
-- **Unity Version**: 2020.3 or higher.
-- **.NET Runtime**: .NET Standard 2.1 or .NET Core 3.1+ (via Unity's .NET 4.x or .NET Standard profiles).
-- **Platform Support**: Windows, macOS, Linux (Standalone).
+**Window → Package Manager → + → Add package from git URL…** and enter:
 
-## Installation Methods
+```
+https://github.com/Stlouislee/DataCore-for-Unity.git
+```
 
-### Option 1: Unity Package Manager (Recommended)
+Or add it to `Packages/manifest.json`:
 
-#### Using Git URL
-1. Open your Unity Editor.
-2. Navigate to **Window → Package Manager**.
-3. Click the **+** button in the top left.
-4. Select **Add package from git URL...**.
-5. Paste the following URL:
-   ```
-   https://github.com/Stlouislee/DataCore-for-Unity.git
-   ```
-6. Click **Add**.
+```json
+{
+  "dependencies": {
+    "com.aroaro.datacore": "https://github.com/Stlouislee/DataCore-for-Unity.git"
+  }
+}
+```
 
-#### Using manifest.json
-1. Open the `Packages/manifest.json` file in your project directory.
-2. Add the dependency line:
-   ```json
-   {
-     "dependencies": {
-       "com.aroaro.datacore": "https://github.com/Stlouislee/DataCore-for-Unity.git"
-     }
-   }
-   ```
-3. Save the file. Unity will automatically pull the package.
+To pin a version, append a tag or commit: `…DataCore-for-Unity.git#<tag-or-sha>`.
 
-### Option 2: Manual Installation
+## Requirements
 
-1. Download the latest release from the [DataCore-for-Unity Releases](https://github.com/Stlouislee/DataCore-for-Unity/releases).
-2. Extract the content into your project's `Packages/` folder.
-3. Rename the folder to `com.aroaro.datacore`.
-4. Restart Unity if it doesn't automatically detect the new package.
+| | |
+| --- | --- |
+| Unity | 2021.3 or newer; tested on 6000.4 |
+| Required module | `com.unity.modules.unitywebrequest` (declared by the package; Unity adds it) |
+| Optional | `com.unity.modules.uielements` on Unity 2023.2+ enables the UI Toolkit data sources |
+| Scripting backends | Mono and IL2CPP. Core uses no reflection, threads or raw I/O, so it is safe under IL2CPP and WebGL |
 
-## Dependencies
+## Assemblies
 
-DataCore ships with the following pre-compiled managed DLLs. You do not need to install these separately:
+| Assembly | Contents | Unity dependency |
+| --- | --- | --- |
+| `AroAro.DataCore.Core` | Everything conceptual: data, queries, operators, views, workspaces, sync, security, tooling APIs | none (runs in plain .NET) |
+| `AroAro.DataCore.LiteDb` | The LiteDB storage provider | none |
+| `AroAro.DataCore.Runtime` | Managed file system, HTTP client transport, WebSocket/SSE, Arrow IPC, DataFrame interop | none |
+| `AroAro.DataCore.Unity` | Components, bindings, the Unity host (logging, paths, main thread, frame pump, network), browser storage | UnityEngine |
+| `AroAro.DataCore.AgentAdapters` | MCP server and HTTP API for agents (opt-in, not auto-referenced) | none |
+| `AroAro.DataCore.Editor` | DataCore Studio and inspectors | UnityEditor |
 
-### Used directly
-- **LiteDB.dll**: serverless embedded document database. The persistent backend, and the engine that
-  filtering and grouping are pushed down into when the query can be shown to mean the same thing
-  there as in memory.
-- **Microsoft.Data.Analysis.dll**: the `DataFrame` type used by the tabular backend.
+## Bundled libraries
 
-### Present because the two above need them
-Referenced by no DataCore code:
+`Runtime/Plugins` ships:
 
-- **Apache.Arrow.dll**, **Microsoft.ML.DataView.dll**, **System.Collections.Immutable.dll**
+- **LiteDB.dll**
+- **Microsoft.Data.Analysis.dll**
+- **Apache.Arrow.dll**
+- **Microsoft.ML.DataView.dll**
+- **System.Collections.Immutable.dll**
 
-They are listed because they read as dead weight and get deleted. What follows is a
-`TypeLoadException` at runtime, not a compile error.
+Keep all of them. The last two are only needed by the others, and removing them fails at runtime with
+`TypeLoadException`.
 
-`NumSharp.Core.dll` was listed here and is not shipped, not referenced by any code, and not
-required — the entry described a dependency that never existed.
+## A first context in a scene
 
-## Verifying the Installation
+1. Create a GameObject and add **DataContextBehaviour**. Choose its scope:
+   - Component: lives with the object.
+   - Scene: one per scene.
+   - Application: survives scene loads.
+2. Add a **DataSourceComponent** (a file, URL or gateway) or create data from code with
+   `GetComponent<DataContextBehaviour>().Context`.
+3. Add a **DataViewComponent** with a query, and bindings such as **DataPropertyBinding** to drive
+   transforms, materials or visibility from its result.
 
-After installation, verify the setup with these steps:
+No component is required: `DataContext.Create()` works anywhere, including in edit mode and tests.
 
-### 1. Check Package Manager
-Ensure "AroAro DataCore" appears in the list with no error icons.
+## Platform notes
 
-### 2. Create a Manager
-1. In your scene, create an empty GameObject.
-2. Add the `DataCoreEditorComponent`.
-3. If the custom Inspector (with "Datasets" and "Import CSV" sections) appears, the installation is correct.
+The Unity host installs the services for each platform:
 
-### 3. Run Self-Tests
-1. Open the Unity Test Runner (**Window → General → Test Runner**).
-2. Run the tests under the **Playmode** and **Editmode** tabs for AroAro.DataCore.
+- the main-thread dispatcher;
+- a per-frame work pump with a time budget;
+- HTTP through `UnityWebRequest`;
+- an in-memory credential store (replace it with a keychain-backed `ICredentialStore` for lasting secrets);
+- the persistent data path as the file system.
 
-## Troubleshooting
+On WebGL there are no threads or raw sockets:
 
-### Git URL Timeout
-**Solution**: Ensure you have Git installed and configured on your system PATH. Try using the SSH URL (`git@github.com:Stlouislee/DataCore-for-Unity.git`) if HTTPS fails.
+- Async work runs cooperatively within the frame budget.
+- Use `BrowserStorageProvider` for persistence; it writes to IndexedDB after each commit.
+- Reach databases and socket protocols through a DataCore gateway.
 
-### Missing Dependencies (Compiler Errors)
-**Solution**: 
-- Ensure your Project Settings use **Api Compatibility Level: .NET Standard 2.1** or **.NET 4.x**.
-- Delete the `Library` folder in your project and let Unity re-import everything.
-
-### LiteDB File Locks
-**Solution**: Ensure no other process (like an external SQLite/LiteDB viewer) is accessing the `.db` file while Unity is running.
-
-## Updating
-
-- **UPM**: Click the **Update** button in the Package Manager.
-- **Manual**: Delete the old `com.aroaro.datacore` folder in `Packages/` and replace it with the new version.
+**Window → DataCore → Platform Validator** lists what a context uses that a target cannot run. The
+equivalent code call is `PlatformValidator.Validate(context, PlatformValidator.WebGL)`.

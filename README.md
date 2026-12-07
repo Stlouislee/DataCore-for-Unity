@@ -2,7 +2,29 @@
 
 [![GitHub](https://img.shields.io/badge/GitHub-Repository-blue)](https://github.com/Stlouislee/DataCore-for-Unity)
 
-Tabular + graph datasets with CRUD/query, persistence, and extensible algorithm components.
+A **cross-platform, multi-model, reactive data application runtime for Unity**.
+
+Besides each app's own logic and visuals, a data app needs the same plumbing every time: getting data,
+organizing it, querying and computing, keeping state, linking views and selections, persistence, and
+integration with services and AI agents. DataCore provides that plumbing, so each app doesn't build its
+own data system. It works the same in the Unity editor, in players on desktop, mobile, XR and WebGL, and
+in plain .NET (servers, tools, tests).
+
+## What it gives you
+
+| Area | What you get |
+| --- | --- |
+| Data | Tables and graphs with typed schemas (keys, constraints, units, roles); time series, spatial (GeoJSON, CRS), JSON documents, vectors, tensors, assets; transactions and versions |
+| Sources | Files (CSV, TSV, JSON, JSONL, GeoJSON, GraphML, Excel, Arrow IPC, Parquet), HTTP APIs, SQL databases, a DataCore gateway, message streams; import, reference, cached, scheduled, live and write-back modes |
+| Queries | A serializable query IR (filter, join, aggregate, window, pivot, graph traversal, spatial and text functions…) built from C#, SQL or JSON; validated, explained, profiled, pushed down to sources; Substrait export/import |
+| Computation | Operators with typed inputs and outputs (statistics, ML, time series, spatial, graph, optimization, simulation) run as jobs with progress, cancellation and provenance; extensible |
+| Reactivity | Parameters, selections and views form a dependency graph: change data, a parameter or a selection and the dependent views update (incrementally where possible); linked views by stable entity identity |
+| Analysis | Workspaces (fork, checkpoint, compare, merge), sessions, portable DataProjects, version pins, lineage, artifacts; data profiles and validation |
+| Unity | Components for contexts, views, bindings (transform, material, visibility…), selections, parameters, sources, streams, operators, workspaces; UI Toolkit data sources |
+| Sharing | Cross-device sync (offline, delta, resumable, conflict rules), remote and browser storage, project exchange between platforms |
+| Security | Principals, role policies, masked sensitive fields, audit log, controlled export and write-back, isolated execution for untrusted operators |
+| Agents | The same operations as tools for AI agents: in C#, over MCP, or over HTTP |
+| Editor | DataCore Studio: explorer, connection manager, schema designer, inspectors, profiler, query builder and debugger, dataflow designer, workspace manager, runtime monitor, platform validator, project manager |
 
 ## Installation
 
@@ -26,342 +48,127 @@ Add to your `Packages/manifest.json`:
 }
 ```
 
-### Method 3: Package Manager UI
+### Requirements
 
-1. Open **Window → Package Manager**
-2. Click the **+** button
-3. Select **Add package from git URL**
-4. Enter: `https://github.com/Stlouislee/DataCore-for-Unity.git`
-5. Click **Add**
+- Unity 2021.3 or newer (tested on Unity 6000.4).
+- The package depends on the built-in `com.unity.modules.unitywebrequest` module, which Unity adds for you.
+- UI Toolkit data sources are compiled when `com.unity.modules.uielements` is present (Unity 2023.2 or newer).
 
-## Dependencies
+### Bundled libraries
 
-This package ships precompiled DLLs in `Runtime/Plugins`. They are available as soon as it is
-installed; nothing needs to be added to the project.
+Precompiled DLLs in `Runtime/Plugins` are available as soon as the package is installed:
 
-Used directly:
+- **LiteDB.dll**: the embedded database storage provider.
+- **Microsoft.Data.Analysis.dll**: DataFrame interop.
+- **Apache.Arrow.dll**: Arrow IPC files.
+- **Microsoft.ML.DataView.dll**, **System.Collections.Immutable.dll**: needed by the two above.
 
-- **LiteDB.dll** — the embedded document database behind the persistent backend, and the engine
-  that filtering and grouping are pushed down into when the query can be shown to mean the same
-  thing there as in memory
-- **Microsoft.Data.Analysis.dll** — the `DataFrame` type used by the tabular backend
-
-Present because the two above need them, and not referenced by any DataCore code:
-
-- **Apache.Arrow.dll**, **Microsoft.ML.DataView.dll**, **System.Collections.Immutable.dll**
-
-Listing the transitive ones matters because they are easy to mistake for dead weight and delete —
-and the failure that follows is a `TypeLoadException` at runtime, not a compile error.
+Don't delete the transitive ones. Missing them fails at runtime with a `TypeLoadException`, not at
+compile time.
 
 ## Quick start
 
-### Option 1: Shared Instance Pattern (Recommended)
-
-Add a `DataCoreEditorComponent` to a GameObject in your scene. Other scripts can then access it as a shared singleton:
-
 ```csharp
-using AroAro.DataCore;
+using AroAro.DataCore.Model;
+using AroAro.DataCore.Plan;
+using AroAro.DataCore.Compute;
+using AroAro.DataCore.Workspaces;
 
-// From any script, access the shared DataCore instance
-var store = DataCoreEditorComponent.Instance.GetStore();
+using var dc = DataContext.Create();
 
-// Create and work with datasets
-var playerData = store.CreateTabular("player-stats");
-playerData.AddNumericColumn("score", new double[] { 100, 200, 300 });
-playerData.AddStringColumn("name", new[] { "Alice", "Bob", "Charlie" });
+// 1. Data with a schema
+var trips = dc.Datasets.CreateTable("trips", Schema.Builder()
+    .Key("id", DataType.Int32)
+    .Add("city", DataType.String)
+    .Add("km", DataType.Float64)
+    .Build());
+trips.Insert(new Dictionary<string, object> { ["id"] = 1, ["city"] = "Oslo", ["km"] = 12.5 });
+trips.Insert(new Dictionary<string, object> { ["id"] = 2, ["city"] = "Rome", ["km"] = 3.0 });
 
-// Query the data
-var highScorers = playerData.Query()
-    .Where("score", QueryOp.Gt, 150)
-    .ToRowIndices();
+// 2. Queries are data (IR): run, explain, save, send to an agent
+var longTrips = Query.From("trips").Where("km", CompareOp.Greater, 5.0).OrderBy("id");
+QueryResult rows = dc.Queries.Execute(longTrips.Plan);
+string json = longTrips.Plan.ToJsonText();
 
-// Data persists automatically via LiteDB.
-// You can force a write to disk if needed:
-store.Checkpoint();
+// 3. Reactive views follow data, parameters and selections
+var minKm = dc.Parameters.Create("min-km", 5.0);
+var byCity = dc.Views.Define("by-city", Query.From("trips")
+    .Where(new BinaryExpr(BinaryOperator.Greater, new ColumnExpr("km"), new ParameterExpr("min-km")))
+    .GroupBy("city").Aggregate(Agg.Sum("km", "total")).Plan);
+using var sub = byCity.Subscribe(result => Console.WriteLine($"{result.Count} cities"));
+minKm.Value = 1.0;                                   // the view recomputes; subscribers are told
+
+var picked = dc.Selections.Create("picked");
+var pickedTrips = dc.Views.Define("picked-trips", Query.From("trips").WhereIn("id", picked).Plan);
+picked.SetIds(2);                                    // linked views follow the selection
+
+// 4. Operators run as jobs (progress, cancellation, provenance)
+var stats = await dc.Jobs.Run("describe", new Dictionary<string, OperatorInput> { ["input"] = "trips" }).Task;
+
+// 5. What-if analysis in a workspace, without touching the original
+var whatIf = dc.Workspaces.Fork("what-if");
+whatIf.Context.Datasets.GetTable("trips").Patch(1, new Dictionary<string, object> { ["km"] = 99.0 });
+Console.WriteLine(whatIf.CompareToBase().Summary);
+
+// 6. Save everything as a portable project
+DataProject.Save(dc, "City.dcproject");
 ```
 
-**Setup:**
-1. Create a GameObject in your scene (e.g., "DataCore Manager")
-2. Add the `DataCoreEditorComponent` component
-3. Configure the persistence path (default: "DataCore/")
-4. Enable auto-save on exit (enabled by default)
-5. Access from any script using `DataCoreEditorComponent.Instance`
+This exact code runs in the test suite (`DataCore.Tests~/Docs/ReadmeSnippetTests.cs`).
 
-### Option 2: Direct Store Usage
+### In a scene
 
-```csharp
-using AroAro.DataCore;
+Add a **DataContextBehaviour** with Scene, Application or Component scope, then build on it:
 
-// Initialize a store at a specific path
-var store = new DataCoreStore("Data/my_database.db");
-var t = store.GetOrCreateTabular("my-table");
+- **DataSourceComponent** connects a file, API or database.
+- **DataViewComponent** keeps a query's result current, with UnityEvents for results and row counts.
+- **DataPropertyBinding** and **DataEntityBinding** map fields to transforms, materials and visibility.
+- **DataSelectionBinding** and **DataParameterBinding** connect UI to selections and parameters.
+- **DataStreamComponent** and **DataOperatorComponent** handle live data and computation.
 
-t.AddNumericColumn("x", new double[] { 1, 2, 3 });
-var indices = t.Query().Where("x", QueryOp.Gt, 1.0).ToRowIndices();
+Components find the nearest context up the hierarchy, and none of them is required: everything is also
+available from C#.
 
-// Ensure data is written to disk
-store.Checkpoint();
-
-var g = store.GetOrCreateGraph("my-graph");
-g.AddNode("a");
-g.AddNode("b");
-g.AddEdge("a", "b");
-
-store.Checkpoint();
-```
-
-## Editor Integration
-
-### Creating Data Core
-- **GameObject → Data Core → Create Data Core** - Creates a Data Core GameObject with full editor support
-- **Tools → DataCore → Create Data Core GameObject** - Same as above
-
-### Inspector Features
-When you select a Data Core GameObject, the Inspector shows:
-- **Persistence Configuration**: Set storage path and auto-save options
-- **Datasets Panel**: View all datasets with type, size, and delete options
-- **Create Buttons**: Create new Tabular or Graph datasets
-- **Actions**: Save All, Load All
-
-### Dataset Preview
-For each dataset, you can see:
-- **Tabular**: Row count, column names
-- **Graph**: Node count, edge count
-
-### Enhanced Preview Features
-- **Inline Preview**: View first 5 rows of tabular data or sample nodes/edges in the Inspector
-- **Full Preview Window**: Click "Open Full Preview" to open a dedicated window showing:
-  - **Tabular Data**: First 100 rows with column headers and formatted values
-  - **Graph Data**: First 50 nodes and edges with detailed properties
-  - **Scrollable Interface**: Handle large datasets with ease
-
-### Event System
-DataCore now includes a comprehensive event system for monitoring dataset changes:
+### Agents
 
 ```csharp
-using AroAro.DataCore.Events;
-
-// Subscribe to dataset events
-DataCoreEventManager.DatasetCreated += (sender, args) => 
-{
-    // Handle dataset creation
-    Console.WriteLine($"Dataset created: {args.DatasetName}");
-};
-
-DataCoreEventManager.DatasetModified += (sender, args) => 
-{
-    // Handle dataset modifications
-    Console.WriteLine($"Dataset modified: {args.DatasetName}");
-};
-
-// Available events:
-// - DatasetCreated: When a new dataset is created
-// - DatasetDeleted: When a dataset is deleted
-// - DatasetLoaded: When a dataset is loaded from file
-// - DatasetSaved: When a dataset is saved to file
-// - DatasetModified: When data is modified (add/remove rows, columns, nodes, edges)
-// - DatasetQueried: When a query is executed
+var tools = new AgentToolbox(dc);                    // list_datasets, get_schema, execute_query, run_operator, set_selection, … (40 tools)
+var result = tools.Invoke("list_datasets", JsonNode.Object());
 ```
 
-## Sample Datasets
+`McpServer` and `HttpApiAdapter` (in `Runtime/AgentAdapters`, opt-in) expose the same tools over MCP and
+HTTP. `AgentToolOptions` decides what agents may do; changing data is off by default. On top of that,
+the context's security policies apply to agents as to anyone else.
 
-### California Housing Dataset
-A built-in sample dataset containing housing data for California districts.
+### Editor
 
-**Usage:**
-```csharp
-// Load the sample dataset
-CaliforniaHousingDataset.LoadIntoDataCore();
+**Window → DataCore → Studio** opens the editor tools on a live context (play mode) or a project opened in
+the editor. Every tool has a programmatic API, for example `DataBrowser`, `DataDefinitions`,
+`PlatformValidator`, `context.Queries.Diagnose` and `context.Diagnostics.Snapshot()`. Queries, schemas,
+dataflows and connections authored in the Studio load at runtime through `DataProject.Open` or
+`DataDefinitions.Apply`.
 
-// Access and query the dataset
-var store = DataCoreEditorComponent.Instance.GetStore();
-var housingData = store.Get<Tabular.TabularData>("california-housing");
+## Documentation
 
-var expensiveHouses = housingData.Query()
-    .Where("median_house_value", Tabular.TabularOp.Gt, 500000)
-    .ToRowIndices();
-```
+| Document | Contents |
+| --- | --- |
+| [Wiki: Home](Documentation~/wiki/Home.md) | Guides: concepts, usage, API map, examples, performance, troubleshooting |
+| [Architecture](Documentation~/Architecture.md) | Modules, execution model, platform matrix, security boundaries, what DataCore does not own |
+| [Target spec](Documentation~/target/SPEC.md) and [checklist](Documentation~/target/CHECKLIST.md) | The full product design and the item-by-item acceptance record, with the tests that prove each item |
+| [CHANGELOG](CHANGELOG.md) | Changes per version, including migration notes |
 
-**Features:**
-- Built-in sample data with housing statistics
-- Ready-to-use queries and examples
-- Automatic persistence across play mode sessions
+## Migrating from the 0.11 API
 
-## Performance Features
+`DataCoreStore`, `IDataStore`, `ITabularDataset`, `IGraphDataset` and `DataCoreEventManager` still work but
+have been obsolete since 0.12.0. Use `DataContext` (`context.Datasets`, `context.Queries`,
+`context.Changes`) instead. Existing fluent queries can be moved onto the new engine with
+`table.AsTabularQuery()` and `graph.AsGraphQuery()`. See the 0.12.0 migration notes in the CHANGELOG.
 
-### Query pushdown
+## Testing
 
-Filtering and grouping run inside LiteDB rather than in memory when — and only when — the engine
-can be shown to give the same answer. `LiteDbPredicateCompiler` compiles a `Predicate` tree into a
-`BsonExpression` or **declines**, and a declined query falls back to the in-memory reference
-implementation rather than being approximated.
+- **Headless:** `DOTNET_ROLL_FORWARD=Major dotnet test DataCore.Tests~/DataCore.Tests.csproj -c Release`.
+- **Unity:** `Tools~/unity-test.sh PlayMode` and `Tools~/unity-test.sh EditMode`.
 
-The check is deliberately conservative. LiteDB's default collation is case-insensitive where
-`PredicateEvaluator` is ordinal and case-sensitive, so string comparisons are either translated
-through an anchored, escaped `IS_MATCH` or not pushed down at all. A pushed-down grouping is
-verified before it is returned.
+## License
 
-```csharp
-using AroAro.DataCore.Query;
-
-// Nothing to switch on. A query pushes down when it can and produces identical
-// results either way - the difference is how many rows were read to get them.
-List<Dictionary<string, object>> totals = dataset
-    .Aggregate(GroupKey.Of("region"), AggregateSpec.Sum("revenue", "total"))
-    .ToDictionaries();
-```
-
-### CSV Import
-Import CSV files with optimized performance:
-
-```csharp
-var dataCore = DataCoreEditorComponent.Instance;
-dataCore.ImportCsvToTabular("path/to/file.csv", "MyDataset", true, ',');
-```
-
-## Key Features
-
-### Data Management
-- **Tabular Data**: Store and query structured data with numeric and string columns
-- **Graph Data**: Create and manipulate graph datasets with nodes and edges
-- **Persistence**: Automatic saving and loading of datasets
-
-### Algorithm Framework
-- **Built-in Algorithms**: PageRank, Connected Components, Min-Max Normalization
-- **Composable Pipelines**: Chain algorithms sequentially with automatic data flow
-- **Algorithm Registry**: Discover, register, and look up algorithms at runtime
-- **Extensible**: Create custom algorithms by extending base classes
-
-### Editor Integration
-- **Inspector Preview**: View dataset contents directly in Unity Inspector
-- **CSV Import**: Import CSV files with automatic type detection
-- **Event System**: Monitor dataset changes and algorithm execution with comprehensive events
-
-### Performance
-- **Query pushdown**: filters and simple groupings run inside LiteDB when — and only when — the
-  engine can be shown to give the same answer as the in-memory reference; otherwise the query is
-  declined and falls back rather than being approximated
-- **Optimized Processing**: Efficient batch processing for CSV import
-- **Memory Efficient**: Better handling of large datasets
-
-## Getting Started with Features
-
-### Using the Preview System
-```csharp
-// Access preview functionality through DataCoreEditorComponent
-var component = DataCoreEditorComponent.Instance;
-
-// Preview is automatically available in the Inspector
-// Or open full preview window programmatically
-DataCorePreviewWindow.ShowWindow(component, "my-dataset");
-```
-
-### Using the Event System
-```csharp
-// Subscribe to events
-DataCoreEventManager.DatasetCreated += OnDatasetCreated;
-DataCoreEventManager.DatasetModified += OnDatasetModified;
-
-void OnDatasetCreated(object sender, DatasetCreatedEventArgs args)
-{
-    // Handle new dataset creation
-    Console.WriteLine($"New dataset: {args.Dataset.Name}");
-}
-
-void OnDatasetModified(object sender, DatasetModifiedEventArgs args)
-{
-    // Handle dataset modifications
-    Console.WriteLine($"Dataset modified: {args.DatasetName}");
-}
-```
-
-### Using the Algorithm Framework
-
-```csharp
-using AroAro.DataCore.Algorithms;
-using AroAro.DataCore.Algorithms.Graph;
-using AroAro.DataCore.Algorithms.Tabular;
-```
-
-**Run a single algorithm on a graph:**
-```csharp
-// Look up a registered algorithm
-var algo = AlgorithmRegistry.Default.Get("PageRank");
-
-// Configure parameters and execute
-var context = AlgorithmContext.Create()
-    .WithParameter("dampingFactor", 0.85)
-    .WithParameter("maxIterations", 100)
-    .Build();
-
-var result = algo.Execute(myGraph, context);
-if (result.Success)
-{
-    var rankedGraph = result.OutputDataset as IGraphDataset;
-    double score = (double)rankedGraph.GetNodeProperties("nodeA")["pagerank"];
-    int iterations = (int)result.Metrics["iterations"];
-    bool converged = (bool)result.Metrics["converged"];
-}
-```
-
-**Normalize tabular data:**
-```csharp
-var result = new MinMaxNormalizeAlgorithm().Execute(myTable,
-    AlgorithmContext.Create()
-        .WithParameter("rangeMin", -1.0)
-        .WithParameter("rangeMax", 1.0)
-        .WithParameter("columns", new[] { "score", "age" })
-        .Build());
-
-var normalizedTable = result.OutputDataset as ITabularDataset;
-```
-
-**Chain algorithms in a pipeline:**
-```csharp
-var pipeline = new AlgorithmPipeline("GraphAnalysis")
-    .Add(new PageRankAlgorithm(), b => b.WithParameter("dampingFactor", 0.9))
-    .Add(new ConnectedComponentsAlgorithm());
-
-var pipelineResult = pipeline.Execute(myGraph);
-// pipelineResult.FinalOutput has both "pagerank" and "componentId" on every node
-// pipelineResult.StepResults gives per-step metrics
-// pipelineResult.GetAllMetrics() aggregates all metrics
-```
-
-**Create a custom algorithm:**
-```csharp
-public class ShortestPathAlgorithm : GraphAlgorithmBase
-{
-    public override string Name => "ShortestPath";
-    public override string Description => "Dijkstra's shortest path from a source node.";
-
-    public override IReadOnlyList<AlgorithmParameterDescriptor> Parameters { get; } =
-        new List<AlgorithmParameterDescriptor>
-        {
-            new("sourceNode", "Starting node ID", typeof(string), required: true),
-        };
-
-    protected override AlgorithmResult ExecuteGraph(
-        IGraphDataset input, AlgorithmContext context)
-    {
-        string source = context.GetRequired<string>("sourceNode");
-        // ... your algorithm logic ...
-        return AlgorithmResult.Succeeded(Name, outputGraph, metrics);
-    }
-}
-
-// Register it
-AlgorithmRegistry.Default.Register(new ShortestPathAlgorithm());
-```
-
-**Monitor algorithm execution via events:**
-```csharp
-DataCoreEventManager.AlgorithmStarted += (sender, args) =>
-    Debug.Log($"Algorithm started: {args.AlgorithmName}");
-
-DataCoreEventManager.AlgorithmCompleted += (sender, args) =>
-    Debug.Log($"Algorithm completed: {args.AlgorithmName} in {args.Duration.TotalMilliseconds}ms");
-
-DataCoreEventManager.PipelineCompleted += (sender, args) =>
-    Debug.Log($"Pipeline '{args.PipelineName}': {args.StepCount} steps in {args.Duration.TotalMilliseconds}ms");
-```
+See [LICENSE.md](LICENSE.md).
