@@ -26,6 +26,101 @@ dc.Sources.Register("sales_live", new FileConnector(), new SourceOptions { Mode 
 
 In a scene, a **DataSourceComponent** does the same.
 
+## Connect a SQL database
+
+```csharp
+// connect: () => new NpgsqlConnection(cs), MySqlConnection, SqlConnection or SqliteConnection
+// dialect: SqlDialect.PostgreSql, .MySql, .SqlServer or .Sqlite
+var options = new ConnectionOptions { Timeout = TimeSpan.FromSeconds(30) };   // becomes DbCommand.CommandTimeout
+options["version_field"] = "version";                                         // optimistic concurrency on write-back
+var orders = dc.Sources.Register("orders", new SqlConnector(connect, dialect), new SourceOptions
+{
+    Mode = SourceMode.Synchronization, Dataset = "orders", Key = new[] { "id" }, AllowWrite = true, Connection = options
+});
+dc.Datasets.GetTable("orders").Patch(1L, new Dictionary<string, object> { ["qty"] = 5L });
+await orders.PushChangesAsync();   // one database transaction; WriteConflictException if the row changed meanwhile
+```
+
+- **Modes**:
+  - `Reference` queries the table in place. Filters (`=`, `<>`, `<`, `>`, `IN`, `IS NULL`,
+    `AND`/`OR`/`NOT`) and limits run in the database; everything else runs locally with the same results.
+  - `Import` copies the table.
+  - `Synchronization` imports it and writes local inserts, updates and deletes back on
+    `PushChangesAsync`, all or nothing.
+- **Concurrency**: with `version_field` set (a numeric column, or a SQL Server `rowversion`), updates and
+  deletes only apply if the row still has the version that was read. Deletes are checked too. After a push
+  the local rows take the new versions, so the next edit does not raise a false conflict.
+- **Generated columns** are never written: identity, computed, `GENERATED ALWAYS` and rowversion columns.
+  New rows get their values from the database; refresh to see them.
+- **Safe SQL**: every value is a parameter and every identifier is quoted for the dialect.
+- **String filters** run in the database only where it compares like DataCore (ordinal, case-sensitive,
+  no padding):
+  - PostgreSQL: `text` and `varchar` only. `char(n)` pads, `citext` ignores case, and enums have no
+    `= text` operator.
+  - SQLite: with `COLLATE BINARY`, so `NOCASE` and `RTRIM` columns compare ordinally.
+  - MySQL and SQL Server default to case-insensitive collations, so DataCore filters strings itself there.
+- **Paging** is ordered by the primary key, or by every column when there is none, after the
+  `cursor_field` if one is set. Pages never skip or repeat rows. `page_size` must be positive.
+- **Timestamps without a time zone** (`timestamp`, `datetime`, `datetime2`) hold UTC wall-clock values.
+  They are written and compared that way whatever the session time zone. MySQL connections run with
+  `time_zone = '+00:00'` (`SqlDialect.SessionSetup`), so `TIMESTAMP` columns convert nothing.
+- **Discovery** reads tables, columns, nullability, primary keys and foreign keys from
+  `information_schema` (SQLite: `pragma_table_info`, `pragma_foreign_key_list`).
+- **Types**: `SqlDialect.ColumnType(type)` gives the native column type for each DataCore type.
+  - **Refused with `CapabilityNotSupportedException`, never converted silently**: types without a
+    faithful counterpart (lists, structs, geometry; durations outside PostgreSQL; decimals in SQLite DDL).
+  - **Unreadable native types** are refused by column name: arrays, PostGIS and other spatial types,
+    `hstore`, `sql_variant`. Read other fields, or expose the column through a view that casts it.
+  - **Text-like types**: PostgreSQL enums and `citext` read as String. JSON columns read as text with
+    `SemanticType == "json"`.
+  - **Decimals**: `DECIMAL(p,s)` columns refuse a value with more than `s` decimal places or more than
+    `p − s` integer digits (`ConstraintViolationException`). The database would otherwise round or reject
+    it. When reading, values with more digits than .NET's decimal (28–29) are rounded to the nearest
+    decimal. Values beyond ±7.9e28 are refused with an error that names the column.
+  - **SQLite** follows its type-affinity rules:
+    - Any type name containing `INT` reads as Int64. `BOOL`/`BIT` read as Bool, `DATE` as Date,
+      `DATETIME`/`TIMESTAMP` as Timestamp, `UUID` as Uuid, `DECIMAL`/`NUMERIC` as Decimal.
+    - `CHAR`/`CLOB`/`TEXT` names read as String, `BLOB` as Binary, `REAL`/`FLOA`/`DOUB` as Float64.
+    - Columns with no declared type, or another numeric-affinity name such as `NUM`, are typed from the
+      values they store.
+- **Cancellation** calls `DbCommand.Cancel` on the running statement.
+
+### Which driver
+
+The package ships no database driver: add one to your project.
+
+| Database | Driver (NuGet) | Desktop, Android, iOS (IL2CPP) | WebGL |
+| --- | --- | --- | --- |
+| PostgreSQL | Npgsql | Yes | Use the Gateway |
+| MySQL / MariaDB | MySqlConnector | Yes | Use the Gateway |
+| SQL Server | Microsoft.Data.SqlClient | Windows and Linux desktop; on mobile prefer the Gateway | Use the Gateway |
+| SQLite | Microsoft.Data.Sqlite (with a native SQLite for each platform) | Yes | Not available |
+
+**IL2CPP notes**:
+- Drivers are .NET Standard 2.0/2.1 assemblies. Put them under `Assets/Plugins` with their dependencies,
+  and add a `link.xml` that preserves the driver assembly. The managed code stripper removes types the
+  drivers only reach through reflection, for example type handlers and encoding providers.
+- Avoid driver features that generate code at run time. Npgsql's dynamic JSON and record mapping is an
+  example: AOT platforms cannot run it.
+- Microsoft.Data.SqlClient loads native SNI libraries and parts of `System.Security`. Many Unity
+  targets lack them.
+- Mobile networks drop connections: keep commands short, set `ConnectionOptions.Timeout`, and make
+  refreshes idempotent.
+
+**Use the Gateway** (`GatewayConnector` against a `GatewayServer` next to the database) when:
+- the platform cannot open raw sockets (WebGL), or the driver does not work there;
+- you cannot ship database credentials to the client;
+- the database sits behind a firewall;
+- many clients would otherwise each hold a connection.
+
+The Gateway runs whole plans at the source and checks every caller itself.
+
+**Graph databases** (Neo4j, Neptune and others) are reached only through the Gateway. They have no
+common ADO.NET-style API, their query languages (Cypher, Gremlin, SPARQL) do not map onto DataCore's
+filter pushdown, and their drivers depend on runtime features that IL2CPP and WebGL builds lack. A
+server-side adapter can translate a whole graph plan and return nodes and edges. The client then stays
+driver-free.
+
 ## Query: builder, SQL or JSON
 
 ```csharp

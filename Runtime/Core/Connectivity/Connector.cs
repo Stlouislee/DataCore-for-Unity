@@ -203,15 +203,26 @@ namespace AroAro.DataCore.Connectivity
 
     public sealed class WriteResult
     {
-        public WriteResult(int written, IReadOnlyList<int> failedRows = null, string message = null)
+        public WriteResult(int written, IReadOnlyList<int> failedRows = null, string message = null, IReadOnlyList<WrittenVersion> versions = null)
         {
-            Written = written; FailedRows = failedRows ?? Array.Empty<int>(); Message = message;
+            Written = written; FailedRows = failedRows ?? Array.Empty<int>(); Message = message; Versions = versions ?? Array.Empty<WrittenVersion>();
         }
         public int Written { get; }
+
+        /// <summary>The version each written row has now at the source (connectors with a version field), so the local copy can follow.</summary>
+        public IReadOnlyList<WrittenVersion> Versions { get; }
 
         /// <summary>Rows not applied (only for <see cref="ConsistencyBoundary.PerRecord"/> connectors).</summary>
         public IReadOnlyList<int> FailedRows { get; }
         public string Message { get; }
+    }
+
+    /// <summary>A row's key and the version it has at the source after a write.</summary>
+    public sealed class WrittenVersion
+    {
+        public WrittenVersion(IReadOnlyList<object> key, object version) { Key = key; Version = version; }
+        public IReadOnlyList<object> Key { get; }
+        public object Version { get; }
     }
 
     /// <summary>

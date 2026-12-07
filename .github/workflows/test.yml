@@ -10,6 +10,46 @@ jobs:
   test:
     runs-on: ubuntu-latest
 
+    # Real databases for the SQL connector suite (CHECKLIST 9B). Tests that need one read its
+    # connection string from DATACORE_TEST_PG / _MYSQL / _MSSQL and are skipped (naming the
+    # variable) when it is not set, e.g. on a developer machine without Docker.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: Datacore_123
+          POSTGRES_DB: datacore
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d datacore"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: Datacore_123
+          MYSQL_DATABASE: datacore
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pDatacore_123"
+          --health-interval 5s --health-timeout 5s --health-retries 40
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: Datacore_123
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P Datacore_123 -C -Q 'SELECT 1' || exit 1"
+          --health-interval 10s --health-timeout 5s --health-retries 30 --health-start-period 20s
+
+    env:
+      DATACORE_TEST_PG: Host=localhost;Port=5432;Username=postgres;Password=Datacore_123;Database=datacore
+      DATACORE_TEST_MYSQL: Server=127.0.0.1;Port=3306;User ID=root;Password=Datacore_123;Database=datacore
+      DATACORE_TEST_MSSQL: Server=localhost,1433;User ID=sa;Password=Datacore_123;TrustServerCertificate=True;Database=master
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -52,6 +92,7 @@ jobs:
           docker logs mosquitto
 
       - name: Run tests
+        shell: bash
         env:
           DATACORE_TEST_MQTT_TCP: mqtt://localhost:1883
           DATACORE_TEST_MQTT_WS: mqtt+ws://localhost:9001
@@ -59,8 +100,20 @@ jobs:
           DATACORE_TEST_MQTT_USER: datacore
           DATACORE_TEST_MQTT_PASSWORD: s3cret
           DATACORE_TEST_MQTT_CONTAINER: mosquitto
-        run: dotnet test DataCore.Tests~/DataCore.Tests.csproj --no-build --configuration Release --verbosity normal
+        run: dotnet test DataCore.Tests~/DataCore.Tests.csproj --no-build --configuration Release --verbosity normal | tee test.log
 
       - name: Mosquitto log
         if: always()
         run: docker logs mosquitto 2>&1 | tail -n 100 || true
+
+      - name: Real-database suite ran (passed, none skipped)
+        shell: bash
+        run: |
+          if grep -E "Skipped DataCore\.Tests\.Connectivity\.(PostgreSql|MySql|SqlServer)DatabaseTests" test.log; then
+            echo "::error::real-database tests were skipped although the service containers are configured"; exit 1
+          fi
+          for db in PostgreSql MySql SqlServer; do
+            n=$(grep -cE "^\s+Passed DataCore\.Tests\.Connectivity\.${db}DatabaseTests\." test.log || true)
+            echo "${db}DatabaseTests passed: $n"
+            if [ "$n" -lt 1 ]; then echo "::error::no ${db}DatabaseTests passed"; exit 1; fi
+          done
