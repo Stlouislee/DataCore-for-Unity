@@ -147,7 +147,7 @@ public class MosquittoTests : IDisposable
         Assert.True(Wait(() => got.Contains("before")));
 
         proxy.DropAll();
-        Assert.True(Wait(() => sub.Stats.Connects >= 2 && sub.IsConnected));
+        Assert.True(Wait(() => sub.Stats.Connects >= 2 && sub.IsConnected), $"connects {sub.Stats.Connects}, reconnects {sub.Stats.Reconnects}, status {sub.Status.State} {sub.Status.Message}");
         Assert.False(sub.SessionPresent);
         await pub.PublishAsync(_prefix + "/drop/a", Encoding.UTF8.GetBytes("after"), qos: 1);
         Assert.True(Wait(() => got.Contains("after")));
@@ -281,7 +281,13 @@ public class MosquittoTests : IDisposable
         {
             List<TcpClient> all;
             lock (_open) { all = _open.ToList(); _open.Clear(); }
-            foreach (var c in all) { try { c.Client.LingerState = new LingerOption(true, 0); } catch (Exception) { } c.Dispose(); }
+            foreach (var c in all)
+            {
+                // Shutdown wakes reads pending on other threads and sends FIN on every OS; then close.
+                try { c.Client.Shutdown(SocketShutdown.Both); } catch (Exception) { }
+                try { c.Client.LingerState = new LingerOption(true, 0); } catch (Exception) { }
+                c.Dispose();
+            }
         }
 
         public void Dispose()
