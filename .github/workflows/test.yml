@@ -10,6 +10,46 @@ jobs:
   test:
     runs-on: ubuntu-latest
 
+    # Real databases for the SQL connector suite (CHECKLIST 9B). Tests that need one read its
+    # connection string from DATACORE_TEST_PG / _MYSQL / _MSSQL and are skipped (naming the
+    # variable) when it is not set, e.g. on a developer machine without Docker.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: Datacore_123
+          POSTGRES_DB: datacore
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d datacore"
+          --health-interval 5s --health-timeout 5s --health-retries 30
+      mysql:
+        image: mysql:8
+        env:
+          MYSQL_ROOT_PASSWORD: Datacore_123
+          MYSQL_DATABASE: datacore
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pDatacore_123"
+          --health-interval 5s --health-timeout 5s --health-retries 40
+      mssql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: Y
+          MSSQL_SA_PASSWORD: Datacore_123
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P Datacore_123 -C -Q 'SELECT 1' || exit 1"
+          --health-interval 10s --health-timeout 5s --health-retries 30 --health-start-period 20s
+
+    env:
+      DATACORE_TEST_PG: Host=localhost;Port=5432;Username=postgres;Password=Datacore_123;Database=datacore
+      DATACORE_TEST_MYSQL: Server=127.0.0.1;Port=3306;User ID=root;Password=Datacore_123;Database=datacore
+      DATACORE_TEST_MSSQL: Server=localhost,1433;User ID=sa;Password=Datacore_123;TrustServerCertificate=True;Database=master
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -26,4 +66,12 @@ jobs:
         run: dotnet build DataCore.Tests~/DataCore.Tests.csproj --no-restore --configuration Release
 
       - name: Run tests
-        run: dotnet test DataCore.Tests~/DataCore.Tests.csproj --no-build --configuration Release --verbosity normal
+        shell: bash
+        run: dotnet test DataCore.Tests~/DataCore.Tests.csproj --no-build --configuration Release --verbosity normal | tee test.log
+
+      - name: Real-database suite ran (not skipped)
+        shell: bash
+        run: |
+          if grep -E "Skipped DataCore\.Tests\.Connectivity\.(PostgreSql|MySql|SqlServer)DatabaseTests" test.log; then
+            echo "::error::real-database tests were skipped although the service containers are configured"; exit 1
+          fi

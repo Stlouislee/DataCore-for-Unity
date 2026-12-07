@@ -26,6 +26,75 @@ dc.Sources.Register("sales_live", new FileConnector(), new SourceOptions { Mode 
 
 In a scene, a **DataSourceComponent** does the same.
 
+## Connect a SQL database
+
+```csharp
+// connect: () => new NpgsqlConnection(cs), MySqlConnection, SqlConnection or SqliteConnection
+// dialect: SqlDialect.PostgreSql, .MySql, .SqlServer or .Sqlite
+var options = new ConnectionOptions { Timeout = TimeSpan.FromSeconds(30) };   // becomes DbCommand.CommandTimeout
+options["version_field"] = "version";                                         // optimistic concurrency on write-back
+var orders = dc.Sources.Register("orders", new SqlConnector(connect, dialect), new SourceOptions
+{
+    Mode = SourceMode.Synchronization, Dataset = "orders", Key = new[] { "id" }, AllowWrite = true, Connection = options
+});
+dc.Datasets.GetTable("orders").Patch(1L, new Dictionary<string, object> { ["qty"] = 5L });
+await orders.PushChangesAsync();   // one database transaction; WriteConflictException if the row changed meanwhile
+await orders.RefreshAsync();       // read the new versions back
+```
+
+- **Modes**: `Reference` queries the table in place: filters (`=`, `<>`, `<`, `>`, `IN`, `IS NULL`, `AND`/`OR`/`NOT`)
+  and limits run in the database, everything else runs locally with the same results. `Import` copies it.
+  `Synchronization` imports it and writes local inserts, updates and deletes back on `PushChangesAsync`,
+  all or nothing.
+- **Safe SQL**: every value is a parameter and every identifier is quoted for the dialect. String
+  comparisons are only pushed down where the database compares like DataCore (ordinal, case-sensitive):
+  PostgreSQL and SQLite. MySQL and SQL Server default to case-insensitive collations, so DataCore filters
+  strings itself there.
+- **Discovery** reads tables, columns, nullability, primary keys and foreign keys from
+  `information_schema` (SQLite: `pragma_table_info`, `pragma_foreign_key_list`).
+- **Types**: `SqlDialect.ColumnType(type)` gives the native column type for each DataCore type. Types
+  without a faithful counterpart (lists, structs, geometry; durations outside PostgreSQL; decimals in
+  SQLite) are refused with `CapabilityNotSupportedException`, never converted silently. Columns of a native
+  type DataCore cannot read (arrays, spatial types, …) are refused by name; read other fields, or expose
+  them through a view that casts them. JSON columns read as text with `SemanticType == "json"`.
+- **Cancellation** calls `DbCommand.Cancel` on the running statement.
+
+### Which driver
+
+The package ships no database driver: add one to your project.
+
+| Database | Driver (NuGet) | Desktop, Android, iOS (IL2CPP) | WebGL |
+| --- | --- | --- | --- |
+| PostgreSQL | Npgsql | Yes | Use the Gateway |
+| MySQL / MariaDB | MySqlConnector | Yes | Use the Gateway |
+| SQL Server | Microsoft.Data.SqlClient | Windows and Linux desktop; on mobile prefer the Gateway | Use the Gateway |
+| SQLite | Microsoft.Data.Sqlite (with a native SQLite for each platform) | Yes | Not available |
+
+**IL2CPP notes**:
+- Drivers are .NET Standard 2.0/2.1 assemblies. Put them under `Assets/Plugins` with their dependencies,
+  and add a `link.xml` that preserves the driver assembly. The managed code stripper removes types the
+  drivers only reach through reflection, for example type handlers and encoding providers.
+- Avoid driver features that generate code at run time. Npgsql's dynamic JSON and record mapping is an
+  example: AOT platforms cannot run it.
+- Microsoft.Data.SqlClient loads native SNI libraries and parts of `System.Security`. Many Unity
+  targets lack them.
+- Mobile networks drop connections: keep commands short, set `ConnectionOptions.Timeout`, and make
+  refreshes idempotent.
+
+**Use the Gateway** (`GatewayConnector` against a `GatewayServer` next to the database) when:
+- the platform cannot open raw sockets (WebGL), or the driver does not work there;
+- you cannot ship database credentials to the client;
+- the database sits behind a firewall;
+- many clients would otherwise each hold a connection.
+
+The Gateway runs whole plans at the source and checks every caller itself.
+
+**Graph databases** (Neo4j, Neptune and others) are reached only through the Gateway. They have no
+common ADO.NET-style API, their query languages (Cypher, Gremlin, SPARQL) do not map onto DataCore's
+filter pushdown, and their drivers depend on runtime features that IL2CPP and WebGL builds lack. A
+server-side adapter can translate a whole graph plan and return nodes and edges. The client then stays
+driver-free.
+
 ## Query: builder, SQL or JSON
 
 ```csharp

@@ -1,3 +1,39 @@
+## Unreleased
+
+### New Features
+- **Real databases** (`SqlConnector`, P9 9B): tested against PostgreSQL 16, MySQL 8 and SQL Server 2022
+  as CI service containers, and against SQLite.
+  - **Dialect presets**: `SqlDialect.PostgreSql`, `.MySql`, `.SqlServer` and `.Sqlite`, each with
+    identifier quoting, a parameter prefix, paging syntax and catalog queries. Paging uses `LIMIT/OFFSET`,
+    or `TOP` and `OFFSET … FETCH` on SQL Server. `SqlDialect.ColumnType(type)` gives the native column
+    type for each DataCore type.
+  - **Discovery** reads tables, views, columns, nullability, primary keys and foreign keys (including
+    composite ones) from `information_schema`, or from the `pragma_*` functions on SQLite.
+  - **Write-back** supports appends, upserts, deletes and replace. They run in one database transaction
+    per request, and `PushChangesAsync` sends all of a push in one transaction
+    (`ITransactionalWriteConnector`).
+  - **Optimistic concurrency**: set the property `version_field`, and a write that finds the row changed
+    or removed throws `WriteConflictException` (code `version_conflict`).
+  - **Cancellation and timeouts**: cancellation calls `DbCommand.Cancel` on the running statement.
+    `ConnectionOptions.Timeout`, or the property `command_timeout`, sets `DbCommand.CommandTimeout`.
+  - **`SqlConnector.Executing`** is raised with each command before it runs.
+- **Guide**: "Connect a SQL database" in the wiki covers drivers per platform, IL2CPP notes, when to use
+  the Gateway, and why graph databases go through the Gateway.
+
+### Behaviour changes
+- SQL sources in Synchronization mode now write updates and deletes back instead of refusing them.
+  A push either applies completely or not at all. Before, the appends went through and the rest was
+  refused.
+- Reads use the catalog schema. Columns now come back with their exact types:
+  - `INTEGER` on PostgreSQL, MySQL and SQL Server reads as Int32, `REAL` as Float32.
+  - `DATE` reads as Date, `TIME` as Time, `UUID`/`uniqueidentifier` as Uuid, `interval` as Duration.
+  - Primary-key fields are not nullable.
+  - SQLite integers stay Int64.
+- Columns of a native type DataCore cannot map are refused by name: PostgreSQL arrays, spatial types,
+  `sql_variant`. Before, they were read as text or failed in the driver.
+- Filter values of a type the database cannot take (for example an EntityId) are no longer pushed
+  down. DataCore filters those rows itself.
+
 ## 0.15.0 (P8 — sync, security, editor, platforms)
 
 ### New Features

@@ -41,6 +41,36 @@ public class WikiSnippetTests : IDisposable
     }
 
     [Fact]
+    public async Task Connecting_A_Sql_Database()
+    {
+        var cs = $"Data Source={Path.Combine(_dir, "shop.sqlite")}";
+        using (var c = new Microsoft.Data.Sqlite.SqliteConnection(cs))
+        {
+            c.Open();
+            var cmd = c.CreateCommand();
+            cmd.CommandText = "CREATE TABLE orders (id INTEGER PRIMARY KEY, qty INTEGER NOT NULL, version INTEGER NOT NULL DEFAULT 1); INSERT INTO orders (id, qty) VALUES (1, 2);";
+            cmd.ExecuteNonQuery();
+        }
+        Func<System.Data.Common.DbConnection> connect = () => new Microsoft.Data.Sqlite.SqliteConnection(cs);
+        var dialect = SqlDialect.Sqlite;
+        using var dc = DataContext.Create();
+        // ── wiki: Connect a SQL database ──
+        var options = new ConnectionOptions { Timeout = TimeSpan.FromSeconds(30) };
+        options["version_field"] = "version";
+        var orders = dc.Sources.Register("orders", new SqlConnector(connect, dialect), new SourceOptions
+        {
+            Mode = SourceMode.Synchronization, Dataset = "orders", Key = new[] { "id" }, AllowWrite = true, Connection = options
+        });
+        dc.Datasets.GetTable("orders").Patch(1L, new Dictionary<string, object> { ["qty"] = 5L });
+        await orders.PushChangesAsync();
+        await orders.RefreshAsync();
+        // ────
+        var row = dc.Datasets.GetTable("orders").Records.Single();
+        Assert.Equal((5L, 2L), ((long)row["qty"], (long)row["version"]));
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+    }
+
+    [Fact]
     public void Querying_Three_Ways()
     {
         using var dc = DataContext.Create(new DataContextOptions { Platform = new DataPlatform(fileSystem: new ManagedFileSystem(_dir)) });

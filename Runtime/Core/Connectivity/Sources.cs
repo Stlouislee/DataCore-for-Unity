@@ -181,18 +181,27 @@ namespace AroAro.DataCore.Connectivity
                 Done(items);
                 return new WriteResult(written);
             }
-            foreach (var group in new[]
+            var groups = new[]
             {
                 (Op: ChangeOperation.Append, Items: items.Where(x => x.V.Inserted && !x.V.Deleted).ToList()),
                 (Op: ChangeOperation.Upsert, Items: items.Where(x => !x.V.Inserted && !x.V.Deleted).ToList()),
                 (Op: ChangeOperation.Delete, Items: items.Where(x => x.V.Deleted).ToList())
-            })
-            {
-                if (group.Items.Count == 0) continue;
-                var rows = group.Op == ChangeOperation.Delete
+            }.Where(g => g.Items.Count > 0).ToList();
+            List<object[]> Rows((ChangeOperation Op, List<(string K, (RowKey Key, bool Inserted, bool Deleted, long Seq) V)> Items) group)
+                => group.Op == ChangeOperation.Delete
                     ? group.Items.Select(x => schema.Fields.Select(f => schema.PrimaryKey.Contains(f.Name) ? x.V.Key.Parts[schema.PrimaryKey.ToList().IndexOf(f.Name)] : null).ToArray()).ToList()
                     : group.Items.Select(x => table.Find(x.V.Key)).Where(r => r != null).Select(Row).ToList();
-                written += (await WriteAsync(schema, rows, group.Op, ct).ConfigureAwait(false)).Written;
+            if (Connector is ITransactionalWriteConnector tw)
+            {
+                // All or nothing: one database transaction for the whole push; on failure everything stays pending.
+                CheckWrite();
+                written = (await tw.WriteAllAsync(groups.Select(g => new WriteRequest(Ref, g.Op, schema, Rows(g))).ToList(), ct).ConfigureAwait(false)).Written;
+                Done(items);
+                return new WriteResult(written);
+            }
+            foreach (var group in groups)
+            {
+                written += (await WriteAsync(schema, Rows(group), group.Op, ct).ConfigureAwait(false)).Written;
                 Done(group.Items);
             }
             return new WriteResult(written);
@@ -274,12 +283,17 @@ namespace AroAro.DataCore.Connectivity
         /// </summary>
         public Task<WriteResult> WriteAsync(Schema schema, IReadOnlyList<object[]> rows, ChangeOperation operation = ChangeOperation.Append, CancellationToken ct = default)
         {
+            CheckWrite();
+            return Connector.WriteAsync(new WriteRequest(Ref, operation, schema, rows), ct);
+        }
+
+        private void CheckWrite()
+        {
             if (!Options.AllowWrite) throw new CapabilityNotSupportedException("source-write:" + Name, "external sources are read-only unless AllowWrite is set.");
             Context.Security.Demand(Security.DataAction.WriteBack, "source", Name, audit: true);
             if (!Descriptor.Can(ConnectorCapabilities.Write)) throw new CapabilityNotSupportedException("connector-write:" + Descriptor.Name, "this connector cannot write.");
             if (Context.CurrentTransaction != null)
                 throw new InvalidOperationException($"Writes to the external source '{Name}' cannot join a DataCore transaction; its consistency boundary is {Descriptor.Consistency}.");
-            return Connector.WriteAsync(new WriteRequest(Ref, operation, schema, rows), ct);
         }
 
         private bool _disposed;
