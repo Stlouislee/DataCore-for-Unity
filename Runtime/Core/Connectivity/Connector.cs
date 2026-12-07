@@ -140,12 +140,27 @@ namespace AroAro.DataCore.Connectivity
     /// <summary>A page of rows.</summary>
     public sealed class DataResult
     {
+        private IReadOnlyList<object[]> _rows;
+
         public DataResult(Schema schema, IReadOnlyList<object[]> rows, string nextPageToken = null, string cursor = null, bool filterApplied = false)
         {
-            Schema = schema; Rows = rows; NextPageToken = nextPageToken; Cursor = cursor; FilterApplied = filterApplied;
+            Schema = schema; _rows = rows; NextPageToken = nextPageToken; Cursor = cursor; FilterApplied = filterApplied;
         }
+
+        private DataResult(Schema schema, IReadOnlyList<Plan.ColumnBatch> batches, string nextPageToken, string cursor, bool filterApplied)
+        {
+            Schema = schema; Batches = batches; NextPageToken = nextPageToken; Cursor = cursor; FilterApplied = filterApplied;
+        }
+
+        /// <summary>A result in columns (rows are built only if someone asks for <see cref="Rows"/>).</summary>
+        public static DataResult FromBatches(Schema schema, IReadOnlyList<Plan.ColumnBatch> batches, string nextPageToken = null, string cursor = null, bool filterApplied = false)
+            => new DataResult(schema, batches ?? throw new ArgumentNullException(nameof(batches)), nextPageToken, cursor, filterApplied);
+
         public Schema Schema { get; }
-        public IReadOnlyList<object[]> Rows { get; }
+        public IReadOnlyList<object[]> Rows => _rows ??= Batches?.SelectMany(b => b.ToRows()).ToList();
+
+        /// <summary>The result in columns, when the connector read it that way; otherwise null.</summary>
+        public IReadOnlyList<Plan.ColumnBatch> Batches { get; }
 
         /// <summary>Set when more pages follow.</summary>
         public string NextPageToken { get; }
@@ -203,15 +218,26 @@ namespace AroAro.DataCore.Connectivity
 
     public sealed class WriteResult
     {
-        public WriteResult(int written, IReadOnlyList<int> failedRows = null, string message = null)
+        public WriteResult(int written, IReadOnlyList<int> failedRows = null, string message = null, IReadOnlyList<WrittenVersion> versions = null)
         {
-            Written = written; FailedRows = failedRows ?? Array.Empty<int>(); Message = message;
+            Written = written; FailedRows = failedRows ?? Array.Empty<int>(); Message = message; Versions = versions ?? Array.Empty<WrittenVersion>();
         }
         public int Written { get; }
+
+        /// <summary>The version each written row has now at the source (connectors with a version field), so the local copy can follow.</summary>
+        public IReadOnlyList<WrittenVersion> Versions { get; }
 
         /// <summary>Rows not applied (only for <see cref="ConsistencyBoundary.PerRecord"/> connectors).</summary>
         public IReadOnlyList<int> FailedRows { get; }
         public string Message { get; }
+    }
+
+    /// <summary>A row's key and the version it has at the source after a write.</summary>
+    public sealed class WrittenVersion
+    {
+        public WrittenVersion(IReadOnlyList<object> key, object version) { Key = key; Version = version; }
+        public IReadOnlyList<object> Key { get; }
+        public object Version { get; }
     }
 
     /// <summary>

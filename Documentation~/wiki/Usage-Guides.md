@@ -26,6 +26,101 @@ dc.Sources.Register("sales_live", new FileConnector(), new SourceOptions { Mode 
 
 In a scene, a **DataSourceComponent** does the same.
 
+## Connect a SQL database
+
+```csharp
+// connect: () => new NpgsqlConnection(cs), MySqlConnection, SqlConnection or SqliteConnection
+// dialect: SqlDialect.PostgreSql, .MySql, .SqlServer or .Sqlite
+var options = new ConnectionOptions { Timeout = TimeSpan.FromSeconds(30) };   // becomes DbCommand.CommandTimeout
+options["version_field"] = "version";                                         // optimistic concurrency on write-back
+var orders = dc.Sources.Register("orders", new SqlConnector(connect, dialect), new SourceOptions
+{
+    Mode = SourceMode.Synchronization, Dataset = "orders", Key = new[] { "id" }, AllowWrite = true, Connection = options
+});
+dc.Datasets.GetTable("orders").Patch(1L, new Dictionary<string, object> { ["qty"] = 5L });
+await orders.PushChangesAsync();   // one database transaction; WriteConflictException if the row changed meanwhile
+```
+
+- **Modes**:
+  - `Reference` queries the table in place. Filters (`=`, `<>`, `<`, `>`, `IN`, `IS NULL`,
+    `AND`/`OR`/`NOT`) and limits run in the database; everything else runs locally with the same results.
+  - `Import` copies the table.
+  - `Synchronization` imports it and writes local inserts, updates and deletes back on
+    `PushChangesAsync`, all or nothing.
+- **Concurrency**: with `version_field` set (a numeric column, or a SQL Server `rowversion`), updates and
+  deletes only apply if the row still has the version that was read. Deletes are checked too. After a push
+  the local rows take the new versions, so the next edit does not raise a false conflict.
+- **Generated columns** are never written: identity, computed, `GENERATED ALWAYS` and rowversion columns.
+  New rows get their values from the database; refresh to see them.
+- **Safe SQL**: every value is a parameter and every identifier is quoted for the dialect.
+- **String filters** run in the database only where it compares like DataCore (ordinal, case-sensitive,
+  no padding):
+  - PostgreSQL: `text` and `varchar` only. `char(n)` pads, `citext` ignores case, and enums have no
+    `= text` operator.
+  - SQLite: with `COLLATE BINARY`, so `NOCASE` and `RTRIM` columns compare ordinally.
+  - MySQL and SQL Server default to case-insensitive collations, so DataCore filters strings itself there.
+- **Paging** is ordered by the primary key, or by every column when there is none, after the
+  `cursor_field` if one is set. Pages never skip or repeat rows. `page_size` must be positive.
+- **Timestamps without a time zone** (`timestamp`, `datetime`, `datetime2`) hold UTC wall-clock values.
+  They are written and compared that way whatever the session time zone. MySQL connections run with
+  `time_zone = '+00:00'` (`SqlDialect.SessionSetup`), so `TIMESTAMP` columns convert nothing.
+- **Discovery** reads tables, columns, nullability, primary keys and foreign keys from
+  `information_schema` (SQLite: `pragma_table_info`, `pragma_foreign_key_list`).
+- **Types**: `SqlDialect.ColumnType(type)` gives the native column type for each DataCore type.
+  - **Refused with `CapabilityNotSupportedException`, never converted silently**: types without a
+    faithful counterpart (lists, structs, geometry; durations outside PostgreSQL; decimals in SQLite DDL).
+  - **Unreadable native types** are refused by column name: arrays, PostGIS and other spatial types,
+    `hstore`, `sql_variant`. Read other fields, or expose the column through a view that casts it.
+  - **Text-like types**: PostgreSQL enums and `citext` read as String. JSON columns read as text with
+    `SemanticType == "json"`.
+  - **Decimals**: `DECIMAL(p,s)` columns refuse a value with more than `s` decimal places or more than
+    `p − s` integer digits (`ConstraintViolationException`). The database would otherwise round or reject
+    it. When reading, values with more digits than .NET's decimal (28–29) are rounded to the nearest
+    decimal. Values beyond ±7.9e28 are refused with an error that names the column.
+  - **SQLite** follows its type-affinity rules:
+    - Any type name containing `INT` reads as Int64. `BOOL`/`BIT` read as Bool, `DATE` as Date,
+      `DATETIME`/`TIMESTAMP` as Timestamp, `UUID` as Uuid, `DECIMAL`/`NUMERIC` as Decimal.
+    - `CHAR`/`CLOB`/`TEXT` names read as String, `BLOB` as Binary, `REAL`/`FLOA`/`DOUB` as Float64.
+    - Columns with no declared type, or another numeric-affinity name such as `NUM`, are typed from the
+      values they store.
+- **Cancellation** calls `DbCommand.Cancel` on the running statement.
+
+### Which driver
+
+The package ships no database driver: add one to your project.
+
+| Database | Driver (NuGet) | Desktop, Android, iOS (IL2CPP) | WebGL |
+| --- | --- | --- | --- |
+| PostgreSQL | Npgsql | Yes | Use the Gateway |
+| MySQL / MariaDB | MySqlConnector | Yes | Use the Gateway |
+| SQL Server | Microsoft.Data.SqlClient | Windows and Linux desktop; on mobile prefer the Gateway | Use the Gateway |
+| SQLite | Microsoft.Data.Sqlite (with a native SQLite for each platform) | Yes | Not available |
+
+**IL2CPP notes**:
+- Drivers are .NET Standard 2.0/2.1 assemblies. Put them under `Assets/Plugins` with their dependencies,
+  and add a `link.xml` that preserves the driver assembly. The managed code stripper removes types the
+  drivers only reach through reflection, for example type handlers and encoding providers.
+- Avoid driver features that generate code at run time. Npgsql's dynamic JSON and record mapping is an
+  example: AOT platforms cannot run it.
+- Microsoft.Data.SqlClient loads native SNI libraries and parts of `System.Security`. Many Unity
+  targets lack them.
+- Mobile networks drop connections: keep commands short, set `ConnectionOptions.Timeout`, and make
+  refreshes idempotent.
+
+**Use the Gateway** (`GatewayConnector` against a `GatewayServer` next to the database) when:
+- the platform cannot open raw sockets (WebGL), or the driver does not work there;
+- you cannot ship database credentials to the client;
+- the database sits behind a firewall;
+- many clients would otherwise each hold a connection.
+
+The Gateway runs whole plans at the source and checks every caller itself.
+
+**Graph databases** (Neo4j, Neptune and others) are reached only through the Gateway. They have no
+common ADO.NET-style API, their query languages (Cypher, Gremlin, SPARQL) do not map onto DataCore's
+filter pushdown, and their drivers depend on runtime features that IL2CPP and WebGL builds lack. A
+server-side adapter can translate a whole graph plan and return nodes and edges. The client then stays
+driver-free.
+
 ## Query: builder, SQL or JSON
 
 ```csharp
@@ -243,6 +338,81 @@ Stream options:
 
 `StreamReplay.ReplayAsync` replays recorded history into a stream.
 
+### Feed a stream from MQTT
+
+DataCore has its own MQTT 3.1.1 client (QoS 0 and 1; no third-party library). Call
+`dc.UseRuntimeConnectivity()` to install it, then connect a stream to a topic:
+
+```csharp
+dc.UseRuntimeConnectivity();                         // mqtt://, mqtts://, mqtt+ws://, mqtt+wss://
+dc.Platform.Credentials.Set("plant-broker", password);   // the secret stays in the credential store
+
+var temps = dc.Streams.Create("temps", Schema.Builder().Add("machine", DataType.String).Add("temp", DataType.Float64).Add("at", DataType.Timestamp).Build(),
+    new StreamOptions { EventTimeField = "at", KeyField = "machine", Overflow = OverflowPolicy.DropOldest, Capacity = 5000 });
+var feed = new StreamFeedOptions { Topic = "plant/+/temp", PublishTopic = "plant/setpoints", AllowPublish = true };
+feed.Connection["endpoint"] = "mqtts://broker.example.com";
+feed.Connection["client_id"] = "hmi-01";             // a stable id keeps a persistent session
+feed.Connection["username"] = "hmi";
+feed.Connection.CredentialKey = "plant-broker";
+StreamFeed live = await temps.ConnectAsync(feed);
+
+// Write-back: needs AllowPublish and the WriteBack permission; audited.
+await live.PublishAsync(new Dictionary<string, object> { ["machine"] = "m1", ["temp"] = 65.0 });
+```
+
+- **Payloads**: each message is one JSON object or an array of them. Fields map to the stream's
+  schema. The event-time field is the event's own time, and the key gives the latest state per key.
+- **Overflow**: messages go through the stream's `Overflow` policy like local events. A broker cannot
+  be slowed down, so under `Backpressure` a full buffer refuses messages. They are counted in
+  `StreamFeed.Refused` and `Stats.Rejected`.
+- **Connection**: the client sends a keep-alive ping on the platform scheduler (no threads of its own,
+  so it works in WebGL). After a lost connection it reconnects with backoff. It subscribes again when
+  the broker kept no session, and resends unacknowledged QoS 1 messages. A QoS 1 duplicate (DUP, same
+  identifier, topic and payload) is acknowledged but delivered once.
+- **Liveness**: a connection on which nothing arrives for 1.5 × keep-alive is treated as dead, even
+  while the client is still sending. Writes time out (`WriteTimeout`), and so does a write-back
+  (`ConnectionOptions.Timeout`, default 30 s), so nothing waits forever on a broker that is down.
+- **Only current subscriptions are delivered.** A persistent session may still hold old filters or
+  queued messages; those are acknowledged but not delivered. Subscribing or unsubscribing while
+  offline is sent on the next connect.
+- **Refused credentials** (CONNACK 4 or 5), a subscription refused after a reconnect (SUBACK 0x80) and
+  configuration errors (a missing credential, a password without `username`) stop a subscription
+  with state `Failed` instead of retrying. Refusals are reported as `AccessDeniedException` (`access_denied`).
+- **One subscription per `client_id`**: a second live subscription on a connector with a fixed
+  `client_id` is refused, because the two would take the broker session from each other. Use one
+  connector, each with its own id, per subscription.
+- **Properties**:
+  - `client_id`, `clean_session`, `username`, `keep_alive` (seconds).
+  - `qos` (subscribe, default 1), `publish_qos` (default 1), `retain`.
+  - `will_topic`, `will_payload`, `will_qos`, `will_retain`.
+  - `connect_timeout`, `retry_interval` (seconds).
+  - `tls_server_name`; `tls_allow_untrusted` (tests only).
+- **WebGL**: the browser has no TCP. Use `mqtt+wss://`. `DataContextBehaviour` installs the browser
+  WebSocket (`UseBrowserWebSockets`), which also carries `ws://` and `wss://` message sources.
+- **Without a stream**: `MqttTransport.CreateClient(endpoint, properties)` gives an `MqttClient` for
+  direct publish and subscribe. The same topics also work as a `messages` source
+  (`SourceMode.LiveSubscription`).
+
+### OPC UA through the Gateway
+
+The package has no OPC UA stack: OPC UA's security policies, certificates and binary encoding belong
+on a server. Run a bridge next to a DataCore Gateway, using any OPC UA client library. Clients then
+use only `GatewayConnector` and streams:
+
+| OPC UA (bridge, server side) | DataCore (client) |
+|---|---|
+| Browse the address space → table `opcua_nodes` (`node_id` key, `browse_path`, `data_type`, `writable`, `value`, `source_timestamp`), served by `GatewayServer` | `GatewayConnector`: `DiscoverAsync`, queries with filters run at the gateway |
+| Monitored items → one message per data change on `opcua/values/{node}`: `{node_id, value, status, source_timestamp}` | `DataStream` with `EventTimeField = "source_timestamp"`, `KeyField = "node_id"`, fed by `ConnectAsync` |
+| Messages on `opcua/write` → OPC UA Write; the status code is published on `opcua/write-results` | `StreamFeed.PublishAsync` (needs `AllowPublish` and the WriteBack permission) |
+
+- **Message transport**: the bridge publishes on whatever the gateway exposes. Clients connect with
+  the matching endpoint (`mqtts://`, `mqtt+wss://` or `wss://`).
+- **Authorization**: the bridge checks every write itself, using node access levels and its own
+  policy. It reports refusals such as `BadNotWritable`, so client-side policy is never the only
+  protection.
+- **Example**: `DataCore.Tests~/Connectivity/OpcUaGatewayTests.cs` runs this with a simulated OPC UA
+  server and proves browse, subscribe and write.
+
 ## Sync across devices
 
 ```csharp
@@ -300,6 +470,58 @@ var report = dc.Validation.Run();                    // issues also land in the 
 
 `McpServer` serves them over MCP (stdio) and `HttpApiAdapter` over HTTP. Agents act as a principal like
 anyone else, so policies, masking and audit apply to them too.
+
+## Drive ECS entities from a view
+
+Install `com.unity.entities` (1.0 or newer) and the optional `AroAro.DataCore.Entities` assembly compiles
+(namespace `AroAro.DataCore.Ecs`). A sync keeps one entity per view row, identified by a key field:
+
+```csharp
+public struct Machine : IComponentData { public float Temperature; public int Line; }
+public struct Hot : IComponentData { }   // a tag your systems query
+
+var map = new EntityFieldMap<Machine>()
+    .Float("temperature", (ref Machine m, float v) => m.Temperature = v)
+    .Int("line", (ref Machine m, int v) => m.Line = v);
+var hot = dc.Views.Define("hot", Query.From("machines").Where("temperature", CompareOp.Greater, 60.0).Plan);
+var sync = new DataViewEntitySync<Machine>(world, dc, hot, "machine_id", map,
+    new EntitySyncOptions { ExtraComponents = new[] { ComponentType.ReadWrite<Hot>() } });
+
+var selection = dc.Selections.Create("picked");
+var picked = new EntitySelectionSync<DataSelected>(sync, selection);
+
+// each frame, on the main thread (or DataCoreEntitySyncSystem.Register(sync) then Register(picked)):
+sync.Update();     // EntitySyncStats: Mode, Created, Updated, Destroyed, Elapsed
+picked.Update();
+```
+
+- **Updates.** New rows create entities, removed rows (deleted, or filtered out) destroy them, and only
+  rows whose component value changed are written. Entities are created and destroyed in batches; values
+  are written through an `EntityCommandBuffer` played back once per full comparison or per change set.
+  Extra components get default values (so do not add `LocalTransform` this way without setting it: its
+  default scale is 0). An entity destroyed outside the sync, or stripped of the mapped component, is
+  re-created when its row is next written or on the next full comparison.
+- **Change sets or full comparison.** The sync follows a table's change sets, evaluating only the changed
+  records, when the view scans one table (not a view, named query, source or graph) under filters,
+  projections and computed fields that use only the row (no parameters, selections, subqueries,
+  non-deterministic functions or qualified columns), and the key field is the table's single primary key
+  or a unique field, passed through unchanged (`sync.FollowsChangeSets`). Any other view is compared with
+  the entities by key on each new result (a duplicate key: the last row wins). Replacements, schema
+  changes, version gaps and more than `MaxPendingChangeSets` waiting change sets fall back to a full
+  comparison; a result older than what is already applied is never applied.
+  `EntitySyncOptions.UseChangeSets = false` forces the full comparison.
+- **Selections.** `EntitySelectionSync<TTag>` tags the entities of selected rows (graph selections: their
+  node ids; predicate, range and composite selections are evaluated over the view's current rows). When
+  your systems add or remove the tag, a point or empty selection becomes the tagged keys and a graph
+  selection gets them as node ids, keeping its edge ids; ids without an entity stay selected. Predicate,
+  range and composite selections are not converted into id lists: they stay as they are and the tags are
+  put back to match them. The sync remembers what it wrote on each side, per entity, so its own changes
+  are not read back and an entity re-created for a selected row is tagged again. If both sides changed
+  between two updates, the selection wins.
+- **`DataCoreEntitySyncSystem`** updates the syncs registered for its world each frame; a sync that throws
+  is logged and the others still run; disposed syncs are refused and dropped; registrations end with the
+  world and on domain reload.
+- Disposing a sync ends its subscriptions and, by default, destroys its entities.
 
 ## Use the editor
 

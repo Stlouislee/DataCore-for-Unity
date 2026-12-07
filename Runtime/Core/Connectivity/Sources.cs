@@ -132,7 +132,16 @@ namespace AroAro.DataCore.Connectivity
 
         private string _cursor;
         private IDisposable _local;
-        private readonly Dictionary<string, (RowKey Key, bool Inserted, bool Deleted, long Seq)> _pending = new Dictionary<string, (RowKey, bool, bool, long)>(StringComparer.Ordinal);
+        private readonly Dictionary<string, Pending> _pending = new Dictionary<string, Pending>(StringComparer.Ordinal);
+
+        /// <summary>A tracked local change; <see cref="OldVersion"/> is the source version the row had when it was first changed.</summary>
+        private struct Pending
+        {
+            public RowKey Key; public bool Inserted; public bool Deleted; public long Seq; public object OldVersion;
+        }
+
+        /// <summary>The source's optimistic-concurrency column (connection property <c>version_field</c>), if any.</summary>
+        private string VersionField => Options.Connection?["version_field"];
         private long _seq;
 
         /// <summary>Local changes not yet written back (Synchronization mode).</summary>
@@ -145,9 +154,13 @@ namespace AroAro.DataCore.Connectivity
                 foreach (var c in cs.Changes)
                 {
                     var k = c.Key.ToStorageString();
-                    bool wasNew = _pending.TryGetValue(k, out var prev) ? prev.Inserted : c.IsInsert;
+                    bool known = _pending.TryGetValue(k, out var prev);
+                    bool wasNew = known ? prev.Inserted : c.IsInsert;
                     if (c.IsDelete && wasNew) { _pending.Remove(k); continue; }   // created and removed locally: nothing to send
-                    _pending[k] = (c.Key, wasNew, c.IsDelete, ++_seq);
+                    // The version the source had: taken before the first local edit, so later edits (and deletes) are checked against it.
+                    var vf = VersionField;
+                    object oldVersion = known ? prev.OldVersion : vf != null && c.Before != null && c.Before.Schema.Contains(vf) ? c.Before[vf] : null;
+                    _pending[k] = new Pending { Key = c.Key, Inserted = wasNew, Deleted = c.IsDelete, Seq = ++_seq, OldVersion = oldVersion };
                 }
         }
 
@@ -161,14 +174,14 @@ namespace AroAro.DataCore.Connectivity
         {
             if (Mode != SourceMode.Synchronization) throw new InvalidOperationException($"'{Name}' is not in Synchronization mode.");
             var table = (DataTable)Context.Datasets[Target];
-            List<(string K, (RowKey Key, bool Inserted, bool Deleted, long Seq) V)> items;
+            List<(string K, Pending V)> items;
             lock (_pending) items = _pending.Select(kv => (kv.Key, kv.Value)).ToList();
             if (items.Count == 0) return new WriteResult(0);
             var schema = table.Schema;
             foreach (var f in schema.Fields.Where(f => f.HasRole(FieldRoles.Sensitive)))
                 Context.Security.Demand(Security.DataAction.ReadSensitive, "dataset", table.Name, f.Name);   // writing them out needs the right to read them
             // Only what was sent is cleared: an edit made while the write was on its way stays pending.
-            void Done(IEnumerable<(string K, (RowKey Key, bool Inserted, bool Deleted, long Seq) V)> sentItems)
+            void Done(IEnumerable<(string K, Pending V)> sentItems)
             {
                 lock (_pending) foreach (var it in sentItems) if (_pending.TryGetValue(it.K, out var now) && now.Seq == it.V.Seq) _pending.Remove(it.K);
             }
@@ -181,21 +194,57 @@ namespace AroAro.DataCore.Connectivity
                 Done(items);
                 return new WriteResult(written);
             }
-            foreach (var group in new[]
+            var groups = new[]
             {
                 (Op: ChangeOperation.Append, Items: items.Where(x => x.V.Inserted && !x.V.Deleted).ToList()),
                 (Op: ChangeOperation.Upsert, Items: items.Where(x => !x.V.Inserted && !x.V.Deleted).ToList()),
                 (Op: ChangeOperation.Delete, Items: items.Where(x => x.V.Deleted).ToList())
-            })
+            }.Where(g => g.Items.Count > 0).ToList();
+            var versionField = VersionField;
+            int vIndex = versionField != null ? schema.IndexOf(versionField) : -1;
+            List<object[]> Rows((ChangeOperation Op, List<(string K, Pending V)> Items) group)
             {
-                if (group.Items.Count == 0) continue;
-                var rows = group.Op == ChangeOperation.Delete
-                    ? group.Items.Select(x => schema.Fields.Select(f => schema.PrimaryKey.Contains(f.Name) ? x.V.Key.Parts[schema.PrimaryKey.ToList().IndexOf(f.Name)] : null).ToArray()).ToList()
-                    : group.Items.Select(x => table.Find(x.V.Key)).Where(r => r != null).Select(Row).ToList();
-                written += (await WriteAsync(schema, rows, group.Op, ct).ConfigureAwait(false)).Written;
+                var rows = new List<object[]>();
+                foreach (var x in group.Items)
+                {
+                    object[] row;
+                    if (group.Op == ChangeOperation.Delete)
+                        row = schema.Fields.Select(f => schema.PrimaryKey.Contains(f.Name) ? x.V.Key.Parts[schema.PrimaryKey.ToList().IndexOf(f.Name)] : null).ToArray();
+                    else if (table.Find(x.V.Key) is DataRecord r) row = Row(r);
+                    else continue;
+                    // Updates and deletes carry the version that was read, for the source's concurrency check.
+                    if (vIndex >= 0 && group.Op != ChangeOperation.Append && x.V.OldVersion != null) row[vIndex] = x.V.OldVersion;
+                    rows.Add(row);
+                }
+                return rows;
+            }
+            if (Connector is ITransactionalWriteConnector tw)
+            {
+                // All or nothing: one database transaction for the whole push; on failure everything stays pending.
+                CheckWrite();
+                var result = await tw.WriteAllAsync(groups.Select(g => new WriteRequest(Ref, g.Op, schema, Rows(g))).ToList(), ct).ConfigureAwait(false);
+                Done(items);
+                FollowVersions(table, result);
+                return result;
+            }
+            foreach (var group in groups)
+            {
+                var result = await WriteAsync(schema, Rows(group), group.Op, ct).ConfigureAwait(false);
+                written += result.Written;
                 Done(group.Items);
+                FollowVersions(table, result);
             }
             return new WriteResult(written);
+        }
+
+        /// <summary>Takes the source's new row versions into the local copy (as a source write: not tracked), so the next edit is not a false conflict.</summary>
+        private void FollowVersions(DataTable table, WriteResult result)
+        {
+            var vf = VersionField;
+            if (vf == null || result.Versions.Count == 0 || !table.Schema.Contains(vf)) return;
+            var patches = result.Versions.Where(v => table.Find(v.Key.ToArray()) != null)
+                .Select(v => ((object)v.Key.ToArray(), (IDictionary<string, object>)new Dictionary<string, object> { [vf] = v.Version })).ToList();
+            if (patches.Count > 0) table.PatchMany(patches, new WriteOptions { Source = "source:" + Name });
         }
 
         private void OnTimer()
@@ -274,12 +323,17 @@ namespace AroAro.DataCore.Connectivity
         /// </summary>
         public Task<WriteResult> WriteAsync(Schema schema, IReadOnlyList<object[]> rows, ChangeOperation operation = ChangeOperation.Append, CancellationToken ct = default)
         {
+            CheckWrite();
+            return Connector.WriteAsync(new WriteRequest(Ref, operation, schema, rows), ct);
+        }
+
+        private void CheckWrite()
+        {
             if (!Options.AllowWrite) throw new CapabilityNotSupportedException("source-write:" + Name, "external sources are read-only unless AllowWrite is set.");
             Context.Security.Demand(Security.DataAction.WriteBack, "source", Name, audit: true);
             if (!Descriptor.Can(ConnectorCapabilities.Write)) throw new CapabilityNotSupportedException("connector-write:" + Descriptor.Name, "this connector cannot write.");
             if (Context.CurrentTransaction != null)
                 throw new InvalidOperationException($"Writes to the external source '{Name}' cannot join a DataCore transaction; its consistency boundary is {Descriptor.Consistency}.");
-            return Connector.WriteAsync(new WriteRequest(Ref, operation, schema, rows), ct);
         }
 
         private bool _disposed;
@@ -296,8 +350,28 @@ namespace AroAro.DataCore.Connectivity
         }
 
         /// <summary>Reads a remote dataset for queries: pages lazily (data larger than memory is never copied whole), pushes filters and limits down.</summary>
-        internal sealed class ConnectorQuerySource : IPushdownSource
+        internal sealed class ConnectorQuerySource : IPushdownSource, IColumnarQuerySource
         {
+            /// <summary>Pages as column batches: columnar connectors' batches as they are, row pages cut into batches.</summary>
+            public IEnumerable<ColumnBatch> ScanColumns(CancellationToken ct)
+            {
+                if (Cached)
+                {
+                    var c = Fill();
+                    foreach (var b in ColumnBatch.Slices(c.Schema, c.Rows)) yield return b;
+                    yield break;
+                }
+                var page = Async.Wait(_src.Connector.ReadAsync(new ReadRequest(_src.Ref), ct));
+                while (true)
+                {
+                    if (page.Batches != null) foreach (var b in page.Batches) yield return b;
+                    else foreach (var b in ColumnBatch.Slices(page.Schema, page.Rows)) yield return b;
+                    if (!Paging || page.NextPageToken == null) yield break;
+                    ct.ThrowIfCancellationRequested();
+                    page = Async.Wait(_src.Connector.ReadAsync(new ReadRequest(_src.Ref) { PageToken = page.NextPageToken }, ct));
+                }
+            }
+
             private readonly DataSource _src;
             private Schema _schema;
             private (DateTimeOffset At, List<object[]> Rows, Schema Schema) _cache;

@@ -1,32 +1,184 @@
 ## Unreleased
 
-### New Features
-- **Heavy compute on WebGL** (P9 group D):
-  - Sliced operators: `pagerank`, `label_propagation`, `betweenness_centrality`, `connected_components`,
-    `kmeans`, `linear_regression`, `logistic_regression`, `linear_program` (simplex), `resample`,
-    `spatial_cluster` and `nearest` run as short steps. Without threads (WebGL) their jobs run on the
-    frame loop within `DataCoreFrameLoop.Budget`, with progress and cancellation; results are
-    bit-identical to the previous one-go implementation.
-  - `ISlicedOperator`, `SlicedOperatorBase` and `OperatorSlicer` for writing your own sliced operators;
-    `ExecutionOptions.Cooperative` to ask for frame-loop execution on any platform; `DataJob.Slices`
-    and `DataJob.LongestSlice` diagnostics.
-  - `WebWorkerExecutor` (Unity, WebGL): an isolated `IOperatorExecutor` running JavaScript/WASM operators
-    in Web Workers. Inputs and outputs are Arrow IPC (`WorkerFrame`); errors become `OperatorException`;
-    cancelling terminates the worker. `ArrowWorkerExecutor` is the platform-independent part, for any
-    `IWorkerChannel`; `ArrowWorkerExecutor.Declare` and `WithCompute` register worker operators.
-  - `DuckDbExecutionProvider` and `DuckDbSql`: query plans as DuckDB SQL, run in DuckDB-Wasm in a worker
-    (`WebWorkerExecutor.UseDuckDb(moduleUrl)`; DuckDB is loaded from that URL, never bundled). Same rows
-    and order as the managed engine; plans it cannot translate stay managed. `QueryAsync` works without
-    threads.
-  - `ProviderConformance`: a query corpus for checking execution providers against the managed engine.
-  - `ArrowExchange.SchemaOf(Apache.Arrow.Schema)`.
-  - `Tools~/webgl-smoke.sh`: builds a WebGL test scene with Unity in batch mode and runs it in headless
-    Chromium (Playwright); not part of CI.
+### Columnar execution (P9 A)
+- The query engine runs on column chunks of 4,096 rows: typed vectors (`long`, `double`, `decimal`, `bool`,
+  timestamps; boxed for other types) with a selection vector. Scans, filters, projections, distinct,
+  hash aggregation (unboxed sums, counts, means, min/max, variance), hash joins and sorts use them;
+  other operators run row by row through an adapter. Results are the same, value for value and type for
+  type: the row-at-a-time engine stays as the reference, `QueryOptions.Columnar = false` selects it, and CI
+  runs the whole suite on both.
+- Semantics kept exactly: `AND`/`OR`/comparisons only evaluate their right side where the row engine
+  would, and pipelines below a `LIMIT` or inside `EXISTS` run row by row, so rows past the stopping point
+  are never evaluated. `EXPLAIN` and `QueryProfile.Columnar` say which operators ran in columns.
+- Column vectors of unchanged datasets are cached per snapshot (`Queries.ColumnCacheBytes`, default
+  256 MB; writes invalidate). Never used for masked or in-transaction reads.
+- Sources can hand over columns: `IColumnarQuerySource`, `ColumnBatch.FromColumns` (typed arrays are taken
+  over, not copied). Parquet files read into column batches (`FormatResult.Batches`, `DataResult.Batches`;
+  rows are built only when asked for), so Reference-mode Parquet sources are scanned in columns.
+- `QueryStream.ColumnBatches()` comes straight from the engine's chunks.
+- With `QueryOptions.MemoryBudgetMB` set, sorts (external merge), hash aggregation (partitioned by key)
+  and hash-join build sides (grace partitioning) spill to temporary files through the platform file
+  system and keep the in-memory order. Without a file system (WebGL), exceeding the budget is
+  `capability_not_supported`; joins without equality keys cannot partition and say so.
+- Measured (`ResourceBenchmarks`): a 1,000,000-row filter + aggregate is ~4× faster and allocates ~2 bytes per
+  row (the row engine ~141);
+  5,000,000 rows from a columnar source ~4× faster; a 500,000-row sort under a 16 MB budget peaks at ~19 MB
+  instead of ~76 MB.
 
-### Changes
+- When a chunk fails, it is replayed row by row with the row engine's own expressions: rows before the
+  failing one are delivered first and the error is the row engine's first error. So result caps, streams
+  stopped early and multiple failing rows behave exactly as before.
+
+### Behaviour changes
+- `QueryOptions.MemoryBudgetMB`, which until now only bounded compute operators, also bounds sorts,
+  group-bys and hash-join build sides: past it they spill to disk, or fail with `capability_not_supported`
+  where there is no file system (WebGL) or the join has no equality condition.
+- In RIGHT and FULL joins with `USING`, the shared field has the common type of both sides and its values are
+  normalized to it (before: the left type, holding right-side values of another type).
+- `ColumnBatch` typed accessors copy each column once per batch (previously the batch's own arrays).
+- Columnar connectors build results with `DataResult.FromBatches(...)`; setting `FormatResult.Rows` replaces
+  any batches a format read.
+- Streams and cooperative (WebGL) view refreshes read ahead one chunk (4,096 rows) when the pipeline runs in
+  columns, so a slice of work is coarser than before.
+
+### New Features
+- **Real databases** (`SqlConnector`, P9 9B): tested against PostgreSQL 16, MySQL 8 and SQL Server 2022
+  as CI service containers, and against SQLite.
+  - **Dialect presets**: `SqlDialect.PostgreSql`, `.MySql`, `.SqlServer` and `.Sqlite`, each with
+    identifier quoting, a parameter prefix, paging syntax and catalog queries. Paging uses `LIMIT/OFFSET`,
+    or `TOP` and `OFFSET … FETCH` on SQL Server. `SqlDialect.ColumnType(type)` gives the native column
+    type for each DataCore type.
+  - **Discovery** reads tables, views, columns, nullability, primary keys and foreign keys (including
+    composite ones) from `information_schema`, or from the `pragma_*` functions on SQLite.
+  - **Write-back** supports appends, upserts, deletes and replace. They run in one database transaction
+    per request, and `PushChangesAsync` sends all of a push in one transaction
+    (`ITransactionalWriteConnector`).
+  - **Optimistic concurrency**: set the property `version_field`, and a write that finds the row changed
+    or removed throws `WriteConflictException` (code `version_conflict`).
+    - Deletes are checked against the version the row had when it was first edited locally.
+    - The version can be a numeric column or a SQL Server `rowversion`.
+    - After a push the local rows take the new versions (`WriteResult.Versions`), so a second edit raises
+      no false conflict.
+  - **Generated columns are never written**: identity, computed, `GENERATED ALWAYS` and rowversion
+    columns.
+  - **Cancellation and timeouts**: cancellation calls `DbCommand.Cancel` on the running statement.
+    `ConnectionOptions.Timeout`, or the property `command_timeout`, sets `DbCommand.CommandTimeout`.
+  - **`SqlConnector.Executing`** is raised with each command before it runs.
+- **Guide**: "Connect a SQL database" in the wiki covers drivers per platform, IL2CPP notes, when to use
+  the Gateway, and why graph databases go through the Gateway.
+- **MQTT 3.1.1** (own implementation, no third-party library):
+  - `MqttCodec`, `MqttPacketReader`, `MqttTopic` in Core: bytes only, no network. CONNECT (user name,
+    password, will, clean session), PUBLISH QoS 0/1, PUBACK, SUBSCRIBE/SUBACK with `+`/`#`,
+    UNSUBSCRIBE, PINGREQ/PINGRESP, DISCONNECT.
+  - `MqttClient` over any `IByteChannel`:
+    - Keep-alive on the platform scheduler (no threads; works on WebGL).
+    - Reconnect with backoff; subscribes again when the broker kept no session; persistent sessions
+      with a stable `client_id`.
+    - QoS 1: resent with DUP until acknowledged, and duplicates are delivered once.
+    - The password comes from `ICredentialStore`. CONNACK 4/5 and refused subscriptions raise
+      `AccessDeniedException` (`access_denied`).
+  - `MqttTransport`, an `IDataTransport` for `mqtt://`, `mqtts://`, `mqtt+ws://` and `mqtt+wss://`.
+    `UseRuntimeConnectivity()` installs it with TCP, TLS and `ClientWebSocket` channels
+    (`MqttChannels`).
+- **WebGL WebSocket** (`DataCoreWebSocket.jslib`, `BrowserWebSocket`, `UseBrowserWebSockets()`,
+  installed by `DataContextBehaviour` in WebGL players):
+  - MQTT over `mqtt+ws://` and `mqtt+wss://`.
+  - `ws://` and `wss://` message sources on WebGL.
+- **Streams from live sources**: `DataStream.ConnectAsync(StreamFeedOptions)` feeds a stream from a
+  topic. JSON payloads become rows with the stream's event-time field and key, and messages go through
+  its `Overflow` policy. `StreamFeed.PublishAsync` writes back; it needs `AllowPublish` and the
+  WriteBack permission, and is audited.
+- **OPC UA through the Gateway**: documented bridge pattern (Usage-Guides). Clients use
+  `GatewayConnector` and streams only; there is no OPC UA code in the package.
+- **ECS integration** (optional assembly `AroAro.DataCore.Entities`, namespace `AroAro.DataCore.Ecs`;
+  compiles only when `com.unity.entities` 1.0+ is installed — the package gains no dependency):
+  - `DataViewEntitySync<T>`: one entity per view row, keyed by a field; typed field → component mapping
+    (`EntityFieldMap<T>`); creates, writes only changed values, destroys removed rows; follows the
+    table's change sets for row-by-row views of a table keyed by its unique key, compares results by
+    key otherwise; never applies a result older than what it applied; re-creates entities destroyed
+    outside it.
+  - `EntitySelectionSync<TTag>` (default tag `DataSelected`): selection ↔ tagged entities, both ways,
+    without feedback loops; graph selections stay graph selections, predicate/range/composite
+    selections are not converted to id lists.
+  - `DataCoreEntitySyncSystem` updates the syncs registered for its world each frame.
+
+### Behaviour changes
+- SQL sources in Synchronization mode now write updates and deletes back instead of refusing them.
+  A push either applies completely or not at all. Before, the appends went through and the rest was
+  refused.
+- Reads use the catalog schema. Columns now come back with their exact types:
+  - `INTEGER` on PostgreSQL, MySQL and SQL Server reads as Int32, `REAL` as Float32.
+  - `DATE` reads as Date, `TIME` as Time, `UUID`/`uniqueidentifier` as Uuid, `interval` as Duration.
+  - Primary-key fields are not nullable.
+  - SQLite integers stay Int64.
+- Columns of a native type DataCore cannot map are refused by name: PostgreSQL arrays, spatial types,
+  `sql_variant`. Before, they were read as text or failed in the driver.
+- Filter values of a type the database cannot take (for example an EntityId) are no longer pushed
+  down. DataCore filters those rows itself.
+- **Fixed in review**:
+  - **PostgreSQL `USER-DEFINED` columns no longer make the whole table unreadable.** These are enums,
+    `citext`, `hstore` and the like. Enums and `citext` read as String; other user-defined types, such as
+    `hstore` and PostGIS, are refused by column name.
+  - **String filters are pushed down only for column types that compare like DataCore.** On PostgreSQL
+    that is `text` and `varchar`. `char(n)`, `citext` and enums are filtered locally. On SQLite pushed
+    comparisons use `COLLATE BINARY`, so `NOCASE` and `RTRIM` columns no longer change results.
+  - **Timestamps without a time zone are no longer shifted by the session time zone**, on PostgreSQL
+    `timestamp` and MySQL `TIMESTAMP`/`DATETIME`. This covers writes, reads and incremental cursors.
+    MySQL connections set `time_zone = '+00:00'`.
+  - **`DECIMAL(p,s)` values that do not fit are refused** instead of rounded by the database. Reading
+    values wider than .NET's decimal rounds the excess fractional digits; values out of decimal's range
+    are refused with an error that names the column. Before, the whole read failed.
+  - **SQLite type mapping follows type affinity.** Any name containing `INT` reads as Int64, `BIT` as
+    Bool, and columns with no declared type or `NUM` are typed from their stored values. Before, `BIT`
+    refused the whole table.
+  - **Paging always has a total order**: the primary key, or all columns, after the cursor field. Pages
+    no longer lose or repeat rows on ties. `page_size` of 0 or less is refused; before, it looped forever.
+  - **Unchanged upserts no longer turn into failing inserts.** Drivers that report changed rather than
+    matched rows, such as MySQL with `UseAffectedRows=true`, return 0 for an unchanged row.
+- `MessageConnector`:
+  - Can write: each row is published as a JSON object to the dataset's topic.
+  - Passes `ConnectionOptions.CredentialKey` to transports.
+  - Refused credentials stop a subscription with state `Failed` instead of retrying forever.
+  - Shows a self-healing transport's reconnects in its status (`IConnectionStatusSource`).
+  - Configuration errors (missing credential, bad settings) stop a subscription with `Failed`.
+  - A second live subscription under a fixed `client_id` is refused.
+  - Writes are bounded by `ConnectionOptions.Timeout` (default 30 s).
+
+### Tooling
+- `Tools~/unity-test.sh` honours `DATACORE_UNITY_HOST` (host project directory) and
+  `DATACORE_UNITY_PACKAGES` (extra host packages, e.g. `com.unity.entities@1.5.0`).
+
+### Heavy compute on WebGL (P9 D)
+
+- Sliced operators: `pagerank`, `label_propagation`, `betweenness_centrality`, `connected_components`,
+  `kmeans`, `linear_regression`, `logistic_regression`, `linear_program` (simplex), `resample`,
+  `spatial_cluster` and `nearest` run as short steps. Without threads (WebGL) their jobs run on the
+  frame loop within `DataCoreFrameLoop.Budget`, with progress and cancellation; results are
+  bit-identical to the previous one-go implementation.
+- `ISlicedOperator`, `SlicedOperatorBase` and `OperatorSlicer` for writing your own sliced operators;
+  `ExecutionOptions.Cooperative` to ask for frame-loop execution on any platform; `DataJob.Slices`
+  and `DataJob.LongestSlice` diagnostics.
+- `WebWorkerExecutor` (Unity, WebGL): an isolated `IOperatorExecutor` running JavaScript/WASM operators
+  in Web Workers. Inputs and outputs are Arrow IPC (`WorkerFrame`); errors become `OperatorException`;
+  cancelling terminates the worker. `ArrowWorkerExecutor` is the platform-independent part, for any
+  `IWorkerChannel`; `ArrowWorkerExecutor.Declare` and `WithCompute` register worker operators.
+- `DuckDbExecutionProvider` and `DuckDbSql`: query plans as DuckDB SQL, run in DuckDB-Wasm in a worker
+  (`WebWorkerExecutor.UseDuckDb(moduleUrl)`; DuckDB is loaded from that URL, never bundled). Same rows
+  and order as the managed engine; plans it cannot translate stay managed. `QueryAsync` works without
+  threads.
+- `ProviderConformance`: a query corpus for checking execution providers against the managed engine.
+- `ArrowExchange.SchemaOf(Apache.Arrow.Schema)`.
+- `Tools~/webgl-smoke.sh`: builds a WebGL test scene with Unity in batch mode and runs it in headless
+  Chromium (Playwright); not part of CI.
+
+Also:
 - `spatial_cluster` no longer queues points that already belong to a cluster (same clusters, less memory).
 - The test project compiles loops optimized up front (`TieredCompilationQuickJitForLoops=false`) and
   references DuckDB.NET (tests only).
+- `Runtime/Plugins` now ships `System.Runtime.CompilerServices.Unsafe` 6.0: without it every IL2CPP build
+  (WebGL, iOS, Android) failed to link Apache.Arrow and System.Collections.Immutable.
+- Sliced jobs complete their task with no synchronization context, so `ConfigureAwait(false)`
+  continuations run on WebGL instead of waiting for a thread pool that is not there.
 
 ## 0.15.0 (P8 — sync, security, editor, platforms)
 

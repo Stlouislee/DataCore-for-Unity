@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using AroAro.DataCore.Model;
+using AroAro.DataCore.Serialization;
 
 namespace AroAro.DataCore.Plan
 {
@@ -40,7 +41,60 @@ namespace AroAro.DataCore.Plan
 
         private long _ticks;
 
-        internal IEnumerable<object[]> Run(QueryEnvironment env)
+        /// <summary>Whether this node runs on column chunks in the current plan (see <see cref="Columnar.Mark"/>).</summary>
+        public bool IsColumnar => Columnar;
+
+        internal bool Columnar { get; set; }
+
+        /// <summary>Whether the node can produce chunks (<see cref="ProduceChunks"/>).</summary>
+        internal virtual bool SupportsChunks => false;
+
+        private protected virtual IEnumerable<Chunk> ProduceChunks(QueryEnvironment env) => throw new NotSupportedException(Operator + " has no columnar form.");
+
+        /// <summary>The output as rows (converted from chunks when the node runs columnar).</summary>
+        internal IEnumerable<object[]> Run(QueryEnvironment env) => Columnar ? RowsFromChunks(env) : RunRows(env);
+
+        /// <summary>The output as chunks (batched from rows when the node runs row by row).</summary>
+        internal IEnumerable<Chunk> RunChunks(QueryEnvironment env) => Columnar ? TimedChunks(env) : Batch(RunRows(env));
+
+        private IEnumerable<object[]> RowsFromChunks(QueryEnvironment env)
+        {
+            foreach (var ch in TimedChunks(env))
+                for (int k = 0; k < ch.Active; k++) yield return ch.RowAt(ch.Row(k));
+        }
+
+        private IEnumerable<Chunk> Batch(IEnumerable<object[]> rows)
+        {
+            var buffer = new List<object[]>(Chunk.Size);
+            foreach (var r in rows)
+            {
+                buffer.Add(r);
+                if (buffer.Count == Chunk.Size) { yield return Plan.Columnar.FromRows(Fields, buffer); buffer = new List<object[]>(Chunk.Size); }
+            }
+            if (buffer.Count > 0) yield return Plan.Columnar.FromRows(Fields, buffer);
+        }
+
+        private IEnumerable<Chunk> TimedChunks(QueryEnvironment env)
+        {
+            env.TickChunk();
+            RowsProduced = 0;
+            _ticks = 0;
+            using (var e = ProduceChunks(env).GetEnumerator())
+            {
+                while (true)
+                {
+                    long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                    bool more = e.MoveNext();
+                    _ticks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+                    if (!more) yield break;
+                    env.TickChunk();
+                    RowsProduced += e.Current.Active;
+                    yield return e.Current;
+                }
+            }
+        }
+
+        private IEnumerable<object[]> RunRows(QueryEnvironment env)
         {
             env.Tick();
             RowsProduced = 0;
@@ -61,7 +115,7 @@ namespace AroAro.DataCore.Plan
         }
 
         /// <summary>The operator tree with rows and timings of the last run, for debuggers.</summary>
-        public QueryProfile Profile() => new QueryProfile(Operator, Detail, Engine, RowsProduced, Elapsed, SelfTime, Children.Select(c => c.Profile()).ToList());
+        public QueryProfile Profile() => new QueryProfile(Operator, Detail, Engine, RowsProduced, Elapsed, SelfTime, Children.Select(c => c.Profile()).ToList(), Columnar);
 
         private protected abstract IEnumerable<object[]> Produce(QueryEnvironment env);
 
@@ -69,7 +123,7 @@ namespace AroAro.DataCore.Plan
         {
             sb.Append(' ', depth * 2).Append(Operator);
             if (Detail.Length > 0) sb.Append(' ').Append(Detail);
-            sb.Append("  [").Append(Engine).Append("] -> (").Append(string.Join(", ", Fields.Select(f => f.Name + ":" + f.Type))).Append(')');
+            sb.Append("  [").Append(Engine).Append(Columnar ? ", columnar" : "").Append("] -> (").Append(string.Join(", ", Fields.Select(f => f.Name + ":" + f.Type))).Append(')');
             if (analyze) sb.Append("  rows=").Append(RowsProduced).Append(" time=").Append(Elapsed.TotalMilliseconds.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)).Append("ms");
             sb.Append('\n');
             foreach (var c in Children) c.Explain(sb, depth + 1, analyze);
@@ -79,8 +133,10 @@ namespace AroAro.DataCore.Plan
     /// <summary>One operator of an executed plan (SPEC §16 Query Debugger: 查询计划、算子耗时).</summary>
     public sealed class QueryProfile
     {
-        internal QueryProfile(string op, string detail, string engine, long rows, TimeSpan elapsed, TimeSpan self, IReadOnlyList<QueryProfile> children)
-        { Operator = op; Detail = detail; Engine = engine; Rows = rows; Elapsed = elapsed; SelfTime = self; Children = children; }
+        internal QueryProfile(string op, string detail, string engine, long rows, TimeSpan elapsed, TimeSpan self, IReadOnlyList<QueryProfile> children, bool columnar = false)
+        { Operator = op; Detail = detail; Engine = engine; Rows = rows; Elapsed = elapsed; SelfTime = self; Children = children; Columnar = columnar; }
+        /// <summary>Whether the operator ran on column chunks rather than row by row.</summary>
+        public bool Columnar { get; }
         public string Operator { get; }
         public string Detail { get; }
         public string Engine { get; }
@@ -90,7 +146,7 @@ namespace AroAro.DataCore.Plan
         public IReadOnlyList<QueryProfile> Children { get; }
         public IEnumerable<QueryProfile> All() => new[] { this }.Concat(Children.SelectMany(c => c.All()));
         public AroAro.DataCore.Serialization.JsonNode ToJson() => AroAro.DataCore.Serialization.JsonNode.Object().Set("operator", Operator).Set("detail", Detail).Set("engine", Engine)
-            .Set("rows", Rows).Set("ms", AroAro.DataCore.Serialization.JsonNode.From(Elapsed.TotalMilliseconds)).Set("self_ms", AroAro.DataCore.Serialization.JsonNode.From(SelfTime.TotalMilliseconds))
+            .Set("rows", Rows).Set("columnar", Columnar).Set("ms", AroAro.DataCore.Serialization.JsonNode.From(Elapsed.TotalMilliseconds)).Set("self_ms", AroAro.DataCore.Serialization.JsonNode.From(SelfTime.TotalMilliseconds))
             .Set("children", AroAro.DataCore.Serialization.JsonNode.Array(Children.Select(c => c.ToJson())));
     }
 
@@ -115,6 +171,15 @@ namespace AroAro.DataCore.Plan
 
         /// <summary>Allow execution providers that send data off the device (SPEC §17.2).</summary>
         public bool AllowRemoteExecution { get; set; }
+
+        /// <summary>
+        /// Run operators that support it on column chunks (default). Off: everything runs row by row in the
+        /// reference engine. Results are the same either way.
+        /// </summary>
+        public bool Columnar { get; set; } = DefaultColumnar;
+
+        /// <summary>Process-wide default for <see cref="Columnar"/> (tests run the suite both ways).</summary>
+        internal static bool DefaultColumnar = true;
 
         /// <summary>Memory budget for operators run inside the query (compute nodes), like <c>ExecutionOptions.MemoryBudgetMB</c>.</summary>
         public long? MemoryBudgetMB { get; set; }
@@ -202,6 +267,14 @@ namespace AroAro.DataCore.Plan
         {
             Options.Cancellation.ThrowIfCancellationRequested();
             if ((++_ticks & 63) != 0) return;
+            if (Options.Timeout.HasValue && DateTime.UtcNow - _started > Options.Timeout.Value)
+                throw new QueryLimitException("timeout", (long)Options.Timeout.Value.TotalMilliseconds, $"Query exceeded its timeout of {Options.Timeout.Value.TotalMilliseconds:0} ms.");
+        }
+
+        /// <summary>Called per chunk: cancellation and timeout checks.</summary>
+        public void TickChunk()
+        {
+            Options.Cancellation.ThrowIfCancellationRequested();
             if (Options.Timeout.HasValue && DateTime.UtcNow - _started > Options.Timeout.Value)
                 throw new QueryLimitException("timeout", (long)Options.Timeout.Value.TotalMilliseconds, $"Query exceeded its timeout of {Options.Timeout.Value.TotalMilliseconds:0} ms.");
         }
@@ -315,6 +388,21 @@ namespace AroAro.DataCore.Plan
 
         public override string Engine => _source is IPushdownSource p && (_pushedFilter != null || _pushedLimit != null) && !_declined ? p.EngineName : "managed";
 
+        /// <summary>Columnar sources are read in columns unless the scan pushes work to the source.</summary>
+        internal override bool SupportsChunks => _source is IColumnarQuerySource && _pushedFilter == null && _pushedLimit == null && _fallbackFilter == null;
+
+        private protected override IEnumerable<Chunk> ProduceChunks(QueryEnvironment env)
+        {
+            foreach (var batch in ((IColumnarQuerySource)_source).ScanColumns(env.Options.Cancellation))
+            {
+                if (batch.Count == 0) continue;
+                if (batch.Schema.Fields.Count != Fields.Count)
+                    throw new QueryExecutionException($"Source '{_source.Name}' returned {batch.Schema.Fields.Count} columns; its schema has {Fields.Count}.");
+                env.Scanned(batch.Count);
+                yield return batch.ToChunk();
+            }
+        }
+
         public override string Detail => _source.Name
             + (_pushedFilter != null ? " where " + QueryEngine.Describe(_pushedFilter) : "")
             + (_pushedLimit != null ? " limit " + _pushedLimit : "")
@@ -347,15 +435,21 @@ namespace AroAro.DataCore.Plan
     {
         private readonly Func<IEnumerable<DataRecord>> _records;
         private readonly string _detail;
+        private readonly string _cacheKey;
+        private readonly Func<long> _version;
+        private bool _cached;
 
-        public DatasetScan(IReadOnlyList<QueryField> fields, Func<IEnumerable<DataRecord>> records, string detail)
+        /// <param name="cacheKey">For full scans: where column vectors of the snapshot may be cached (with <paramref name="version"/>).</param>
+        public DatasetScan(IReadOnlyList<QueryField> fields, Func<IEnumerable<DataRecord>> records, string detail, string cacheKey = null, Func<long> version = null)
             : base("scan", fields)
         {
             _records = records;
             _detail = detail;
+            _cacheKey = cacheKey == null ? null : cacheKey + "|" + string.Join(",", fields.Select(f => f.Type.ToString()));
+            _version = version;
         }
 
-        public override string Detail => _detail;
+        public override string Detail => _detail + (_cached ? " (cached columns)" : "");
 
         private protected override IEnumerable<object[]> Produce(QueryEnvironment env)
         {
@@ -366,6 +460,66 @@ namespace AroAro.DataCore.Plan
                 for (int i = 0; i < row.Length; i++) row[i] = r[i];
                 yield return row;
             }
+        }
+
+        internal override bool SupportsChunks => true;
+
+        private protected override IEnumerable<Chunk> ProduceChunks(QueryEnvironment env)
+        {
+            var records = _records();
+            var cache = _cacheKey != null && env.Context.CurrentTransaction == null ? env.Engine.ColumnCache : null;
+            long version = _version?.Invoke() ?? 0;
+            var hit = cache?.TryGet(_cacheKey, records, version);
+            _cached = hit != null;
+            if (hit != null)
+            {
+                foreach (var ch in hit) { env.Scanned(ch.Count); yield return ch; }
+                yield break;
+            }
+            var built = cache != null ? new List<Chunk>() : null;
+            long bytes = 0;
+            int w = Fields.Count;
+            var boxes = NewBoxes(w);
+            int n = 0;
+            foreach (var r in records)
+            {
+                for (int c = 0; c < w; c++) boxes[c][n] = r[c];
+                if (++n == Chunk.Size)
+                {
+                    var ch = Build(boxes, n);
+                    if (built != null) { built.Add(ch); bytes += Plan.Columnar.Bytes(ch); if (bytes > cache.BudgetBytes) built = null; }
+                    env.Scanned(n);
+                    yield return ch;
+                    boxes = NewBoxes(w); n = 0;
+                }
+            }
+            if (n > 0)
+            {
+                var ch = Build(boxes, n);
+                if (built != null) { built.Add(ch); bytes += Plan.Columnar.Bytes(ch); }
+                env.Scanned(n);
+                yield return ch;
+            }
+            if (built != null && bytes <= cache.BudgetBytes) cache.Put(_cacheKey, records, version, built, bytes); // only a complete scan is kept
+        }
+
+        private static object[][] NewBoxes(int w)
+        {
+            var b = new object[w][];
+            for (int c = 0; c < w; c++) b[c] = new object[Chunk.Size];
+            return b;
+        }
+
+        private Chunk Build(object[][] boxes, int n)
+        {
+            var cols = new ColumnVector[boxes.Length];
+            for (int c = 0; c < cols.Length; c++)
+            {
+                var b = boxes[c];
+                if (n < b.Length) Array.Resize(ref b, n);
+                cols[c] = Plan.Columnar.FromBoxes(b, Fields[c].Type);
+            }
+            return new Chunk(n, cols, null, n);
         }
     }
 
@@ -397,6 +551,57 @@ namespace AroAro.DataCore.Plan
             foreach (var row in Children[0].Run(env))
                 if (_predicate.Eval(row) is bool b && b) yield return row;
         }
+
+        internal override bool SupportsChunks => true;
+
+        private protected override IEnumerable<Chunk> ProduceChunks(QueryEnvironment env)
+        {
+            var arena = new Arena();
+            foreach (var ch in Children[0].RunChunks(env))
+            {
+                int n = ch.Active;
+                if (n == 0) continue;
+                int[] sel = null;
+                int m = 0;
+                Exception failed = null;
+                try
+                {
+                    // The predicate's vectors die here, so they come from the arena (no allocation per chunk once warm).
+                    using (arena.Enter())
+                    {
+                        arena.Reset();
+                        var v = Plan.Columnar.Eval(_predicate, ch, ch.Sel, n);
+                        var scratch = Arena.Ints(n);
+                        if (v is BoolVec bv)
+                        {
+                            for (int k = 0; k < n; k++) { int i = ch.Row(k); if (!bv.Nulls[i] && bv.Values[i]) scratch[m++] = i; }
+                        }
+                        else
+                        {
+                            for (int k = 0; k < n; k++) { int i = ch.Row(k); if (v.Get(i) is bool b && b) scratch[m++] = i; }
+                        }
+                        if (m > 0) { sel = new int[m]; Array.Copy(scratch, sel, m); } // escapes with the chunk
+                    }
+                }
+                catch (Exception ex) when (!(ex is OperationCanceledException)) { failed = ex; }
+                if (failed != null)
+                {
+                    // Replay the chunk row by row: rows before the failing one go on, then the row engine's error.
+                    var kept = new List<int>();
+                    Exception error = null;
+                    for (int k = 0; k < n && error == null; k++)
+                    {
+                        int i = ch.Row(k);
+                        try { if (_predicate.Eval(ch.RowAt(i)) is bool b && b) kept.Add(i); }
+                        catch (Exception ex) when (!(ex is OperationCanceledException)) { error = ex; }
+                    }
+                    if (kept.Count > 0) yield return new Chunk(ch.Count, ch.Columns, kept.ToArray(), kept.Count);
+                    if (error != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error).Throw();
+                    continue;
+                }
+                if (m > 0) yield return new Chunk(ch.Count, ch.Columns, sel, m);
+            }
+        }
     }
 
     internal sealed class ProjectOp : PhysicalNode
@@ -412,6 +617,38 @@ namespace AroAro.DataCore.Plan
                 var o = new object[_exprs.Length];
                 for (int i = 0; i < o.Length; i++) o[i] = _exprs[i].Eval(row);
                 yield return o;
+            }
+        }
+
+        internal override bool SupportsChunks => true;
+
+        private protected override IEnumerable<Chunk> ProduceChunks(QueryEnvironment env)
+        {
+            foreach (var ch in Children[0].RunChunks(env))
+            {
+                int n = ch.Active;
+                if (n == 0) continue;
+                var cols = new ColumnVector[_exprs.Length];
+                Exception failed = null;
+                try { using (Arena.None()) for (int i = 0; i < cols.Length; i++) cols[i] = Plan.Columnar.Eval(_exprs[i], ch, ch.Sel, n); }
+                catch (Exception ex) when (!(ex is OperationCanceledException)) { failed = ex; }
+                if (failed != null)
+                {
+                    // Replay row by row so the first error is the row engine's (row order, then field order).
+                    var rows = new List<object[]>();
+                    Exception error = null;
+                    for (int k = 0; k < n && error == null; k++)
+                    {
+                        var input = ch.RowAt(ch.Row(k));
+                        var o = new object[_exprs.Length];
+                        try { for (int i = 0; i < o.Length; i++) o[i] = _exprs[i].Eval(input); rows.Add(o); }
+                        catch (Exception ex) when (!(ex is OperationCanceledException)) { error = ex; }
+                    }
+                    if (rows.Count > 0) yield return Plan.Columnar.FromRows(Fields, rows);
+                    if (error != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error).Throw();
+                    continue;
+                }
+                yield return new Chunk(ch.Count, cols, ch.Sel, n);
             }
         }
     }
@@ -442,6 +679,24 @@ namespace AroAro.DataCore.Plan
     {
         public DistinctOp(PhysicalNode input) : base("distinct", input.Fields, input) { }
 
+        internal override bool SupportsChunks => true;
+
+        private protected override IEnumerable<Chunk> ProduceChunks(QueryEnvironment env)
+        {
+            var seen = new HashSet<ValuesKey>();
+            foreach (var ch in Children[0].RunChunks(env))
+            {
+                var sel = new int[ch.Active];
+                int m = 0;
+                for (int k = 0; k < ch.Active; k++)
+                {
+                    int i = ch.Row(k);
+                    if (seen.Add(new ValuesKey(ch.RowAt(i)))) sel[m++] = i;
+                }
+                if (m > 0) yield return new Chunk(ch.Count, ch.Columns, sel, m);
+            }
+        }
+
         private protected override IEnumerable<object[]> Produce(QueryEnvironment env)
         {
             var seen = new HashSet<ValuesKey>();
@@ -457,7 +712,20 @@ namespace AroAro.DataCore.Plan
 
         public SortOp(PhysicalNode input, (Compiled, bool, bool)[] keys, string text) : base("sort", input.Fields, input) { _keys = keys; _text = text; }
 
-        public override string Detail => _text;
+        private int _runs;
+        public override string Detail => _text + (_runs > 0 ? $" (spilled {_runs} sorted runs to disk)" : "");
+
+        /// <summary>Past the query's memory budget: sorted runs on disk, merged (9A-06).</summary>
+        private IEnumerable<object[]> ProduceSpilling(QueryEnvironment env, long budget)
+        {
+            var keyFns = _keys.Select(k => k.Key).ToArray();
+            using (var sorter = new ExternalSorter(env, budget, Fields.Select(f => f.Type).ToList(), keyFns.Select(k => k.Type).ToList(), (a, b) => CompareKeys(a, b, _keys), "sort"))
+            {
+                foreach (var (row, keys) in JoinOp.Keyed(Children[0], keyFns, env)) sorter.Add(row, keys);
+                _runs = sorter.Runs;
+                foreach (var item in sorter.Sorted()) yield return item.Row;
+            }
+        }
 
         internal static int CompareKeys(object[] a, object[] b, (Compiled Key, bool Desc, bool NullsFirst)[] keys)
         {
@@ -481,6 +749,87 @@ namespace AroAro.DataCore.Plan
 
         private protected override IEnumerable<object[]> Produce(QueryEnvironment env)
         {
+            var budget = Spill.Budget(env);
+            if (budget.HasValue) return ProduceSpilling(env, budget.Value);
+            if (!Children[0].Columnar) return ProduceFromRows(env);
+            return ProduceFromChunks(env);
+        }
+
+        /// <summary>Sort keys evaluated per chunk; one numeric or text key is sorted on its typed values.</summary>
+        private IEnumerable<object[]> ProduceFromChunks(QueryEnvironment env)
+        {
+            var rows = new List<object[]>();
+            var keys = new List<object[]>();
+            long[] longs = null; double[] doubles = null; bool[] nulls = null;
+            bool typed = _keys.Length == 1;
+            int count = 0;
+            var arena = new Arena();
+            foreach (var ch in Children[0].RunChunks(env))
+            {
+                int n = ch.Active;
+                if (n == 0) continue;
+                var kv = new ColumnVector[_keys.Length];
+                try { using (arena.Enter()) { arena.Reset(); for (int j = 0; j < kv.Length; j++) kv[j] = Plan.Columnar.Eval(_keys[j].Key, ch, ch.Sel, n); } } // copied below, so scratch
+                catch (Exception ex) when (!(ex is OperationCanceledException))
+                {
+                    // Raise the row engine's first error (the sort reads everything, so earlier rows don't matter).
+                    for (int k = 0; k < n; k++) { var row = ch.RowAt(ch.Row(k)); foreach (var key in _keys) key.Key.Eval(row); }
+                    throw; // the vectors disagreed with the rows: keep the vectorized error
+                }
+                if (typed && !(kv[0] is Vec<long> || kv[0] is Vec<double>)) typed = false;
+                if (typed)
+                {
+                    if (kv[0] is Vec<long> && doubles != null || kv[0] is Vec<double> && longs != null) typed = false;
+                    else
+                    {
+                        int need = count + n;
+                        if (kv[0] is Vec<long>) { if (longs == null || longs.Length < need) Array.Resize(ref longs, Math.Max(need, (longs?.Length ?? 0) * 2)); }
+                        else if (doubles == null || doubles.Length < need) Array.Resize(ref doubles, Math.Max(need, (doubles?.Length ?? 0) * 2));
+                        if (nulls == null || nulls.Length < need) Array.Resize(ref nulls, Math.Max(need, (nulls?.Length ?? 0) * 2));
+                    }
+                }
+                for (int k = 0; k < n; k++)
+                {
+                    int i = ch.Row(k);
+                    rows.Add(ch.RowAt(i));
+                    var o = new object[kv.Length];
+                    for (int j = 0; j < o.Length; j++) o[j] = kv[j].Get(i);
+                    keys.Add(o);
+                    if (typed)
+                    {
+                        nulls[count] = kv[0].IsNull(i);
+                        if (kv[0] is Vec<long> l) longs[count] = l.Values[i]; else doubles[count] = ((Vec<double>)kv[0]).Values[i];
+                    }
+                    count++;
+                }
+            }
+            var index = new int[count];
+            for (int i = 0; i < count; i++) index[i] = i;
+            Comparison<int> cmp;
+            if (typed && count > 0)
+            {
+                var (_, desc, nullsFirst) = _keys[0];
+                cmp = (a, b) =>
+                {
+                    int c;
+                    if (nulls[a] || nulls[b])
+                    {
+                        if (nulls[a] && nulls[b]) return a.CompareTo(b);
+                        c = nulls[a] ? -1 : 1;
+                        return nullsFirst ? c : -c;
+                    }
+                    c = longs != null ? longs[a].CompareTo(longs[b]) : doubles[a].CompareTo(doubles[b]);
+                    if (desc) c = -c;
+                    return c != 0 ? c : a.CompareTo(b);
+                };
+            }
+            else cmp = (a, b) => { int c = CompareKeys(keys[a], keys[b], _keys); return c != 0 ? c : a.CompareTo(b); };
+            Array.Sort(index, cmp);
+            foreach (int i in index) yield return rows[i];
+        }
+
+        private IEnumerable<object[]> ProduceFromRows(QueryEnvironment env)
+        {
             var rows = Children[0].Run(env).Select((r, i) => (Row: r, Index: i, Keys: _keys.Select(k => k.Key.Eval(r)).ToArray())).ToList();
             rows.Sort((a, b) =>
             {
@@ -503,9 +852,262 @@ namespace AroAro.DataCore.Plan
             _aggs = aggs;
         }
 
-        public override string Detail => $"{_groups.Length} key(s), {_aggs.Length} aggregate(s)";
+
+        private sealed class Group
+        {
+            public object[] Key;
+            public IAccumulator[] Accs;
+            public ITypedAccumulator[] Typed;
+            public HashSet<object>[] Seen;
+        }
+
+        /// <summary>A number equal to an int64 (ints, longs, integral floats and decimals), as that int64.</summary>
+        private static bool IntegralKey(object v, out long l)
+        {
+            switch (v)
+            {
+                case long x: l = x; return true;
+                case int x: l = x; return true;
+                case uint x: l = x; return true;
+                case ulong x when x <= long.MaxValue: l = (long)x; return true;
+                case double d when d >= -9.2233720368547758E18 && d < 9.2233720368547758E18 && Math.Floor(d) == d: l = (long)d; return true;
+                case float f when f >= -9.223372E18f && f < 9.223372E18f && Math.Floor(f) == f: l = (long)f; return true;
+                case decimal m when m >= long.MinValue && m <= long.MaxValue && decimal.Truncate(m) == m: l = (long)m; return true;
+            }
+            l = 0; return false;
+        }
+
+        private Group NewGroup(object[] key)
+        {
+            var g = new Group { Key = key, Accs = new IAccumulator[_aggs.Length], Typed = new ITypedAccumulator[_aggs.Length], Seen = new HashSet<object>[_aggs.Length] };
+            for (int i = 0; i < _aggs.Length; i++)
+            {
+                g.Accs[i] = _aggs[i].Fn.CreateAccumulator(_aggs[i].ArgType);
+                g.Typed[i] = g.Accs[i] as ITypedAccumulator;
+                if (_aggs[i].Distinct) g.Seen[i] = new HashSet<object>(ValueEqualityComparer.Instance);
+            }
+            return g;
+        }
+
+        private int _spilled;
+
+        public override string Detail => $"{_groups.Length} key(s), {_aggs.Length} aggregate(s)" + (_spilled > 0 ? $" (spilled groups to {_spilled} partition(s) on disk)" : "");
+
+        /// <summary>
+        /// Hash aggregation within a memory budget (9A-06): groups that fit stay in memory; rows of groups
+        /// first seen after the budget is reached go to partition files by key hash, and each partition is
+        /// aggregated on its own (again partitioned if it does not fit). Groups come out in order of first
+        /// appearance, as in memory.
+        /// </summary>
+        private IEnumerable<object[]> ProduceSpilling(QueryEnvironment env, long budget)
+        {
+            var results = new List<(long First, object[] Row)>();
+            var input = JoinOp.Keyed(Children[0], _groups, env).Select((x, i) => (Seq: (long)i, Keys: x.Key, Args: Args(x.Row)));
+            AggregateWithin(env, budget, input, 0, results);
+            results.Sort((a, b) => a.First.CompareTo(b.First));
+            foreach (var r in results) yield return r.Row;
+        }
+
+        private object[] Args(object[] row)
+        {
+            var a = new object[_aggs.Length];
+            for (int j = 0; j < a.Length; j++) a[j] = _aggs[j].Arg != null ? _aggs[j].Arg.Eval(row) : null;
+            return a;
+        }
+
+        private void AggregateWithin(QueryEnvironment env, long budget, IEnumerable<(long Seq, object[] Keys, object[] Args)> input, int level, List<(long First, object[] Row)> results)
+        {
+            var groups = new Dictionary<ValuesKey, (Group G, long First)>();
+            var order = new List<ValuesKey>();
+            long bytes = 0;
+            Partitions parts = null;
+            var keyTypes = _groups.Select(g => g.Type).ToList();
+            var argTypes = _aggs.Select(a => a.Arg?.Type ?? DataType.Null).ToList();
+            try
+            {
+                foreach (var (seq, keys, args) in input)
+                {
+                    var key = new ValuesKey(keys);
+                    if (!groups.TryGetValue(key, out var e))
+                    {
+                        if (parts != null || (bytes > budget && level < 4))
+                        {
+                            parts ??= new Partitions(Spill.FileSystem(env, "aggregation"));
+                            parts.Write(Partitions.Of(keys, level), JsonNode.Array(new[] { JsonNode.From(seq), Spill.Encode(keys, keyTypes, env.Types), Spill.Encode(args, argTypes, env.Types) }));
+                            continue;
+                        }
+                        e = (NewGroup(keys), seq);
+                        groups[key] = e;
+                        order.Add(key);
+                        bytes += Spill.Estimate(keys) + 96 + 64L * _aggs.Length;
+                    }
+                    for (int j = 0; j < args.Length; j++)
+                    {
+                        var v = _aggs[j].Arg == null ? CountRows.Marker : args[j];
+                        if (e.G.Seen[j] != null)
+                        {
+                            if (v == null || !e.G.Seen[j].Add(v)) continue;
+                            bytes += Spill.Estimate(new[] { v }) + 16;
+                        }
+                        e.G.Accs[j].Add(v);
+                        if (v != null && e.G.Accs[j] is IGrowingAccumulator) bytes += 24;
+                    }
+                }
+                foreach (var k in order)
+                {
+                    var (g, first) = groups[k];
+                    var o = new object[_groups.Length + _aggs.Length];
+                    Array.Copy(g.Key, o, g.Key.Length);
+                    for (int i = 0; i < _aggs.Length; i++) o[_groups.Length + i] = DataValues.Normalize(g.Accs[i].Result(), Fields[_groups.Length + i].Type);
+                    results.Add((first, o));
+                }
+                groups = null; order = null;
+                if (parts == null) return;
+                _spilled = Math.Max(_spilled, Partitions.Count);
+                for (int p = 0; p < Partitions.Count; p++)
+                {
+                    if (parts.Rows(p) == 0) continue;
+                    var lines = parts.Read(p).Select(n => (n.Items[0].AsInt64(), Spill.Decode(n.Items[1], keyTypes, env.Types), Spill.Decode(n.Items[2], argTypes, env.Types)));
+                    AggregateWithin(env, budget, lines, level + 1, results);
+                }
+            }
+            finally { parts?.Dispose(); }
+        }
+
+        /// <summary>Hash aggregation over column chunks: group keys and arguments evaluated per chunk, numbers added unboxed.</summary>
+        private IEnumerable<object[]> ProduceFromChunks(QueryEnvironment env)
+        {
+            var order = new List<Group>();
+            Group single = null, nullGroup = null;
+            var byValue = _groups.Length == 1 ? new Dictionary<object, Group>(ValueEqualityComparer.Instance) : null;
+            var byLong = _groups.Length == 1 ? new Dictionary<long, Group>() : null;
+            var byString = _groups.Length == 1 ? new Dictionary<string, Group>(StringComparer.Ordinal) : null; // text never equals non-text
+            var byKey = _groups.Length > 1 ? new Dictionary<ValuesKey, Group>() : null;
+            var arena = new Arena();
+            // One group per key, whichever representation the key arrives in (a long in one chunk, an int or a
+            // boxed value in another): integral numbers share the long dictionary, as they are equal values.
+            Group Lookup(object[] kv)
+            {
+                if (kv.Length == 0) { if (single == null) order.Add(single = NewGroup(Array.Empty<object>())); return single; }
+                if (kv.Length == 1) return LookupOne(kv[0]);
+                var key = new ValuesKey(kv);
+                if (!byKey.TryGetValue(key, out var g)) { byKey[key] = g = NewGroup(kv); order.Add(g); }
+                return g;
+            }
+            // One key: no array per row, only when a group is created.
+            Group LookupOne(object v)
+            {
+                Group g;
+                if (v == null) { if (nullGroup == null) order.Add(nullGroup = NewGroup(new object[1])); return nullGroup; }
+                if (IntegralKey(v, out long l))
+                {
+                    if (!byLong.TryGetValue(l, out g)) { byLong[l] = g = NewGroup(new[] { v }); order.Add(g); }
+                    return g;
+                }
+                if (v is string str)
+                {
+                    if (!byString.TryGetValue(str, out g)) { byString[str] = g = NewGroup(new[] { v }); order.Add(g); }
+                    return g;
+                }
+                if (!byValue.TryGetValue(v, out g)) { byValue[v] = g = NewGroup(new[] { v }); order.Add(g); }
+                return g;
+            }
+            foreach (var ch in Children[0].RunChunks(env))
+            {
+                int n = ch.Active;
+                if (n == 0) continue;
+                var keys = new ColumnVector[_groups.Length];
+                var args = new ColumnVector[_aggs.Length];
+                bool failed = false;
+                try
+                {
+                    using (arena.Enter())
+                    {
+                        // Keys are kept as boxed values (Get) and arguments are folded into accumulators: the vectors are scratch.
+                        arena.Reset();
+                        for (int j = 0; j < keys.Length; j++) keys[j] = Plan.Columnar.Eval(_groups[j], ch, ch.Sel, n);
+                        for (int j = 0; j < args.Length; j++) args[j] = _aggs[j].Arg != null ? Plan.Columnar.Eval(_aggs[j].Arg, ch, ch.Sel, n) : null;
+                    }
+                }
+                catch (Exception ex) when (!(ex is OperationCanceledException)) { failed = true; }
+                if (failed)
+                {
+                    // Replay the chunk exactly as the row engine does: per row, keys, then each argument and its add.
+                    for (int k = 0; k < n; k++)
+                    {
+                        var row = ch.RowAt(ch.Row(k));
+                        var kv = new object[_groups.Length];
+                        for (int j = 0; j < kv.Length; j++) kv[j] = _groups[j].Eval(row);
+                        var g = Lookup(kv);
+                        for (int j = 0; j < _aggs.Length; j++)
+                        {
+                            var v = _aggs[j].Arg != null ? _aggs[j].Arg.Eval(row) : CountRows.Marker;
+                            if (g.Seen[j] != null && (v == null || !g.Seen[j].Add(v))) continue;
+                            g.Accs[j].Add(v);
+                        }
+                    }
+                    continue;
+                }
+                var longKey = keys.Length == 1 ? keys[0] as Vec<long> : null;
+                for (int k = 0; k < n; k++)
+                {
+                    int i = ch.Row(k);
+                    Group g;
+                    if (keys.Length == 1 && longKey != null && !keys[0].IsNull(i))
+                    {
+                        if (!byLong.TryGetValue(longKey.Values[i], out g)) { byLong[longKey.Values[i]] = g = NewGroup(new[] { longKey.Get(i) }); order.Add(g); }
+                    }
+                    else if (keys.Length == 0) g = single ?? Lookup(Array.Empty<object>());
+                    else if (keys.Length == 1) g = LookupOne(keys[0].Get(i));
+                    else
+                    {
+                        var kv = new object[keys.Length];
+                        for (int j = 0; j < kv.Length; j++) kv[j] = keys[j].Get(i);
+                        g = Lookup(kv);
+                    }
+                    for (int j = 0; j < args.Length; j++)
+                    {
+                        var a = args[j];
+                        if (a == null) { g.Accs[j].Add(CountRows.Marker); continue; }
+                        if (g.Seen[j] == null && g.Typed[j] != null)
+                        {
+                            // Built-in accumulators ignore missing values, so skipping them is the same as adding them.
+                            switch (a)
+                            {
+                                case Vec<long> l: if (l.Nulls == null || !l.Nulls[i]) g.Typed[j].AddLong(l.Values[i]); continue;
+                                case Vec<double> d: if (d.Nulls == null || !d.Nulls[i]) g.Typed[j].AddDouble(d.Values[i]); continue;
+                                case Vec<int> iv when !g.Typed[j].KeepsValue: if (iv.Nulls == null || !iv.Nulls[i]) g.Typed[j].AddLong(iv.Values[i]); continue;
+                            }
+                        }
+                        var v = a.Get(i);
+                        if (g.Seen[j] != null && (v == null || !g.Seen[j].Add(v))) continue;
+                        g.Accs[j].Add(v);
+                    }
+                }
+            }
+            if (order.Count == 0 && _groups.Length == 0)
+            {
+                yield return _aggs.Select(a => a.Fn.CreateAccumulator(a.ArgType).Result()).ToArray();
+                yield break;
+            }
+            foreach (var g in order)
+            {
+                var o = new object[_groups.Length + _aggs.Length];
+                Array.Copy(g.Key, o, g.Key.Length);
+                for (int i = 0; i < _aggs.Length; i++) o[_groups.Length + i] = DataValues.Normalize(g.Accs[i].Result(), Fields[_groups.Length + i].Type);
+                yield return o;
+            }
+        }
 
         private protected override IEnumerable<object[]> Produce(QueryEnvironment env)
+        {
+            var budget = Spill.Budget(env);
+            if (budget.HasValue && _groups.Length > 0) return ProduceSpilling(env, budget.Value);
+            if (Children[0].Columnar) return ProduceFromChunks(env);
+            return ProduceFromRows(env);
+        }
+
+        private IEnumerable<object[]> ProduceFromRows(QueryEnvironment env)
         {
             var groups = new Dictionary<ValuesKey, (object[] Key, IAccumulator[] Accs, HashSet<object>[] Seen)>();
             var order = new List<ValuesKey>();
@@ -567,7 +1169,6 @@ namespace AroAro.DataCore.Plan
             _coalesce = coalesce;
         }
 
-        public override string Detail => ScalarExpr.Snake(_kind.ToString()) + (_leftKeys.Length > 0 ? $" hash({_leftKeys.Length} key(s))" : " nested-loop") + (_residual != null ? " + condition" : "");
 
         private object[] Combine(object[] l, object[] r)
         {
@@ -584,40 +1185,104 @@ namespace AroAro.DataCore.Plan
             {
                 int m = _outputMap[i];
                 if (m >= 0) o[i] = combined[m];
-                else { var (li, ri) = _coalesce[-1 - m]; o[i] = combined[li] ?? combined[_leftWidth + ri]; }
+                else { var (li, ri) = _coalesce[-1 - m]; var v = combined[li] ?? combined[_leftWidth + ri]; o[i] = DataValues.TryNormalize(v, Fields[i].Type, out var nv, out _) ? nv : v; }
             }
             return o;
         }
 
         private bool Matches(object[] combined) => _residual == null || _residual.Eval(combined) is bool b && b;
 
-        private protected override IEnumerable<object[]> Produce(QueryEnvironment env)
+        /// <summary>Rows with their join keys, the keys evaluated per chunk when the input runs columnar.</summary>
+        internal static IEnumerable<(object[] Row, object[] Key)> Keyed(PhysicalNode input, Compiled[] keys, QueryEnvironment env)
         {
-            var right = Children[1].Run(env).ToList();
-            var rightMatched = new bool[right.Count];
-            Dictionary<ValuesKey, List<int>> index = null;
-            if (_leftKeys.Length > 0)
+            if (!input.Columnar)
             {
-                index = new Dictionary<ValuesKey, List<int>>();
-                for (int i = 0; i < right.Count; i++)
+                foreach (var r in input.Run(env)) yield return (r, keys.Length == 0 ? null : keys.Select(x => x.Eval(r)).ToArray());
+                yield break;
+            }
+            var arena = new Arena();
+            foreach (var ch in input.RunChunks(env))
+            {
+                int n = ch.Active;
+                if (n == 0) continue;
+                var kv = new ColumnVector[keys.Length];
+                Exception failed = null;
+                try { using (arena.Enter()) { arena.Reset(); for (int j = 0; j < kv.Length; j++) kv[j] = Plan.Columnar.Eval(keys[j], ch, ch.Sel, n); } } // read (boxed) before the next chunk
+                catch (Exception ex) when (!(ex is OperationCanceledException)) { failed = ex; }
+                if (failed != null)
                 {
-                    var k = _rightKeys.Select(x => x.Eval(right[i])).ToArray();
-                    if (k.Any(v => v == null)) continue; // missing never equals anything
-                    var key = new ValuesKey(k);
-                    if (!index.TryGetValue(key, out var list)) index[key] = list = new List<int>();
-                    list.Add(i);
+                    // Replay row by row: keys of earlier rows first, then the row engine's error.
+                    var done = new List<(object[], object[])>();
+                    Exception error = null;
+                    for (int k = 0; k < n && error == null; k++)
+                    {
+                        var row = ch.RowAt(ch.Row(k));
+                        try { done.Add((row, keys.Select(x => x.Eval(row)).ToArray())); }
+                        catch (Exception ex) when (!(ex is OperationCanceledException)) { error = ex; }
+                    }
+                    foreach (var d in done) yield return d;
+                    if (error != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error).Throw();
+                    continue;
+                }
+                for (int k = 0; k < n; k++)
+                {
+                    int i = ch.Row(k);
+                    object[] key = null;
+                    if (kv.Length > 0) { key = new object[kv.Length]; for (int j = 0; j < key.Length; j++) key[j] = kv[j].Get(i); }
+                    yield return (ch.RowAt(i), key);
                 }
             }
+        }
 
-            foreach (var l in Children[0].Run(env))
+        private bool _spilled;
+        public override string Detail => ScalarExpr.Snake(_kind.ToString()) + (_leftKeys.Length > 0 ? $" hash({_leftKeys.Length} key(s))" : " nested-loop") + (_residual != null ? " + condition" : "")
+            + (_spilled ? $" (build side over budget: {Partitions.Count} partitions on disk)" : "");
+
+        private protected override IEnumerable<object[]> Produce(QueryEnvironment env)
+        {
+            var budget = Spill.Budget(env);
+            var right = new List<object[]>();
+            var rightKeys = new List<object[]>();
+            long bytes = 0;
+            bool spill = false;
+            using (var re = Keyed(Children[1], _rightKeys, env).GetEnumerator())
+            {
+                while (re.MoveNext())
+                {
+                    right.Add(re.Current.Row);
+                    rightKeys.Add(re.Current.Key);
+                    if (budget.HasValue && (bytes += Spill.Estimate(re.Current.Row) + 48) > budget.Value)
+                    {
+                        if (_leftKeys.Length == 0)
+                            throw new CapabilityNotSupportedException("spill-to-disk", $"the join's build side needs more than the query's memory budget ({env.Options.MemoryBudgetMB} MB) and a join without equality keys cannot be partitioned; add an equality condition or raise MemoryBudgetMB.");
+                        spill = true;
+                        break;
+                    }
+                }
+                if (spill)
+                {
+                    _spilled = true;
+                    foreach (var o in Grace(env, budget.Value, right, rightKeys, re)) yield return o;
+                    yield break;
+                }
+            }
+            Dictionary<ValuesKey, List<int>> index = _leftKeys.Length > 0 ? new Dictionary<ValuesKey, List<int>>() : null;
+            for (int i = 0; i < right.Count; i++)
+            {
+                var k = rightKeys[i];
+                if (index == null || k.Any(v => v == null)) continue; // missing never equals anything
+                var key = new ValuesKey(k);
+                if (!index.TryGetValue(key, out var list)) index[key] = list = new List<int>();
+                list.Add(i);
+            }
+            var rightMatched = new bool[right.Count];
+
+            foreach (var (l, lk) in Keyed(Children[0], _leftKeys, env))
             {
                 env.Tick();
                 IEnumerable<int> candidates;
                 if (index != null)
-                {
-                    var k = _leftKeys.Select(x => x.Eval(l)).ToArray();
-                    candidates = k.Any(v => v == null) || !index.TryGetValue(new ValuesKey(k), out var list) ? Enumerable.Empty<int>() : list;
-                }
+                    candidates = lk.Any(v => v == null) || !index.TryGetValue(new ValuesKey(lk), out var list) ? Enumerable.Empty<int>() : list;
                 else candidates = Enumerable.Range(0, right.Count);
 
                 bool matched = false;
@@ -641,6 +1306,91 @@ namespace AroAro.DataCore.Plan
                 for (int i = 0; i < right.Count; i++)
                     if (!rightMatched[i]) yield return Output(Combine(null, right[i]));
         }
+
+        /// <summary>
+        /// Grace hash join (9A-06): both sides partitioned to disk by key hash, joined partition by partition,
+        /// and the output put back in the in-memory join's order (left row order, then unmatched right rows).
+        /// </summary>
+        private IEnumerable<object[]> Grace(QueryEnvironment env, long budget, List<object[]> right, List<object[]> rightKeys, IEnumerator<(object[] Row, object[] Key)> rest)
+        {
+            var fs = Spill.FileSystem(env, "join");
+            var types = env.Types;
+            var leftTypes = Children[0].Fields.Select(f => f.Type).ToList();
+            var rightTypes = Children[1].Fields.Select(f => f.Type).ToList();
+            var lkTypes = _leftKeys.Select(k => k.Type).ToList();
+            var rkTypes = _rightKeys.Select(k => k.Type).ToList();
+            var orderTypes = new[] { DataType.Int64, DataType.Int64 };
+            bool keepUnmatchedRight = _kind == JoinKind.Right || _kind == JoinKind.Full;
+            bool keepUnmatchedLeft = _kind == JoinKind.Left || _kind == JoinKind.Full || _kind == JoinKind.Anti;
+            using (var rp = new Partitions(fs))
+            using (var lp = new Partitions(fs))
+            using (var output = new ExternalSorter(env, budget, Fields.Select(f => f.Type).ToList(), orderTypes,
+                (a, b) => { int c = ((long)a[0]).CompareTo((long)b[0]); return c != 0 ? c : ((long)a[1]).CompareTo((long)b[1]); }, "join"))
+            {
+                long rseq = 0;
+                void PutRight(object[] r, object[] k)
+                {
+                    long seq = rseq++;
+                    if (k.Any(v => v == null))
+                    {
+                        if (keepUnmatchedRight) output.Add(Output(Combine(null, r)), new object[] { long.MaxValue, seq }); // matches nothing
+                        return;
+                    }
+                    rp.Write(Partitions.Of(k, 0), JsonNode.Array(new[] { JsonNode.From(seq), Spill.Encode(r, rightTypes, types), Spill.Encode(k, rkTypes, types) }));
+                }
+                for (int i = 0; i < right.Count; i++) PutRight(right[i], rightKeys[i]);
+                right.Clear(); rightKeys.Clear();
+                while (rest.MoveNext()) PutRight(rest.Current.Row, rest.Current.Key);
+
+                long lseq = 0;
+                foreach (var (l, lk) in Keyed(Children[0], _leftKeys, env))
+                {
+                    long seq = lseq++;
+                    if (lk.Any(v => v == null))
+                    {
+                        if (keepUnmatchedLeft) output.Add(Output(Combine(l, null)), new object[] { seq, -1L });
+                        continue;
+                    }
+                    lp.Write(Partitions.Of(lk, 0), JsonNode.Array(new[] { JsonNode.From(seq), Spill.Encode(l, leftTypes, types), Spill.Encode(lk, lkTypes, types) }));
+                }
+
+                for (int p = 0; p < Partitions.Count; p++)
+                {
+                    var rows = rp.Read(p).Select(n => (Seq: n.Items[0].AsInt64(), Row: Spill.Decode(n.Items[1], rightTypes, types), Key: Spill.Decode(n.Items[2], rkTypes, types))).ToList();
+                    var index = new Dictionary<ValuesKey, List<int>>();
+                    for (int i = 0; i < rows.Count; i++)
+                    {
+                        var key = new ValuesKey(rows[i].Key);
+                        if (!index.TryGetValue(key, out var list)) index[key] = list = new List<int>();
+                        list.Add(i);
+                    }
+                    var matchedRight = new bool[rows.Count];
+                    foreach (var n in lp.Read(p))
+                    {
+                        env.Tick();
+                        long ls = n.Items[0].AsInt64();
+                        var l = Spill.Decode(n.Items[1], leftTypes, types);
+                        var lk = Spill.Decode(n.Items[2], lkTypes, types);
+                        bool matched = false;
+                        if (index.TryGetValue(new ValuesKey(lk), out var candidates))
+                            foreach (int ri in candidates)
+                            {
+                                var combined = Combine(l, rows[ri].Row);
+                                if (!Matches(combined)) continue;
+                                matched = true;
+                                matchedRight[ri] = true;
+                                if (_kind == JoinKind.Semi || _kind == JoinKind.Anti) break;
+                                output.Add(Output(combined), new object[] { ls, rows[ri].Seq });
+                            }
+                        if ((_kind == JoinKind.Semi && matched) || (keepUnmatchedLeft && !matched)) output.Add(Output(Combine(l, null)), new object[] { ls, -1L });
+                    }
+                    if (keepUnmatchedRight)
+                        for (int i = 0; i < rows.Count; i++)
+                            if (!matchedRight[i]) output.Add(Output(Combine(null, rows[i].Row)), new object[] { long.MaxValue, rows[i].Seq });
+                }
+                foreach (var item in output.Sorted()) yield return item.Row;
+            }
+        }
     }
 
     internal sealed class SetOpExec : PhysicalNode
@@ -650,6 +1400,8 @@ namespace AroAro.DataCore.Plan
 
         public SetOpExec(SetOperation kind, bool all, PhysicalNode left, PhysicalNode right, IReadOnlyList<QueryField> fields)
             : base("set", fields, left, right) { _kind = kind; _all = all; }
+
+        internal bool IsUnion => _kind == SetOperation.Union;
 
         public override string Detail => ScalarExpr.Snake(_kind.ToString()) + (_all ? " all" : "");
 

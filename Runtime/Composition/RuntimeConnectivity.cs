@@ -15,7 +15,7 @@ using DcSchema = AroAro.DataCore.Model.Schema;
 
 namespace AroAro.DataCore
 {
-    /// <summary>Installs what the runtime assembly adds to a context: Arrow IPC files, WebSocket and SSE transports.</summary>
+    /// <summary>Installs what the runtime assembly adds to a context: Arrow IPC files, WebSocket, SSE and MQTT transports.</summary>
     public static class RuntimeConnectivity
     {
         public static DataContext UseRuntimeConnectivity(this DataContext context)
@@ -23,6 +23,7 @@ namespace AroAro.DataCore
             if (!context.Formats.All.Any(f => f.Name == "arrow")) context.Formats.Register(new ArrowIpcFormat());
             context.Transports.Register(new WebSocketTransport());
             context.Transports.Register(new SseTransport());
+            context.Transports.Register(MqttChannels.CreateTransport(context.Platform));
             return context;
         }
     }

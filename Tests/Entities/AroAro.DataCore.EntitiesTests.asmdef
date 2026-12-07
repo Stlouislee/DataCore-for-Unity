@@ -1,0 +1,34 @@
+{
+  "name": "AroAro.DataCore.EntitiesTests",
+  "rootNamespace": "AroAro.DataCore.Tests",
+  "references": [
+    "AroAro.DataCore.Core",
+    "AroAro.DataCore.Unity",
+    "AroAro.DataCore.Entities",
+    "Unity.Entities",
+    "Unity.Collections",
+    "Unity.Mathematics"
+  ],
+  "optionalUnityReferences": [
+    "TestAssemblies"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "DATACORE_ENTITIES"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.unity.entities",
+      "expression": "1.0.0",
+      "define": "DATACORE_ENTITIES"
+    }
+  ],
+  "noEngineReferences": false
+}

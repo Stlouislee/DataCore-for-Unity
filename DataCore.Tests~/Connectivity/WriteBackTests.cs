@@ -70,14 +70,14 @@ public class WriteBackTests : IDisposable
             await Assert.ThrowsAsync<AccessDeniedException>(() => src.PushChangesAsync());
         Assert.Equal(2, src.PendingChanges);
 
-        // SQL sources take appends only: the new row goes, the update is refused and stays pending.
-        await Assert.ThrowsAsync<CapabilityNotSupportedException>(() => src.PushChangesAsync());
-        Assert.Equal(1, src.PendingChanges);
+        // SQL sources take the insert and the update in one transaction (P9 9B-06).
+        Assert.Equal(2, (await src.PushChangesAsync()).Written);
+        Assert.Equal(0, src.PendingChanges);
         using (var c = new SqliteConnection(cs))
         {
             c.Open();
-            var cmd = c.CreateCommand(); cmd.CommandText = "SELECT name FROM items WHERE id = 2";
-            Assert.Equal("b", cmd.ExecuteScalar());
+            var cmd = c.CreateCommand(); cmd.CommandText = "SELECT group_concat(name, ',') FROM (SELECT name FROM items ORDER BY id)";
+            Assert.Equal("A,b", cmd.ExecuteScalar());
         }
         Assert.Contains(_ctx.Security.AuditLog, e => e.Action == DataAction.WriteBack && e.Allowed);
 
