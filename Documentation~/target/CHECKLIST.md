@@ -150,8 +150,8 @@
 - [x] **6-09** 本地文件：GeoJSON。— P7 (#176)
 - [x] **6-10** HTTP API：REST、分页、认证、重试、增量读取。— P6 (#175)
 - [x] **6-11** Streaming API：WebSocket、SSE、消息订阅。— P6 (#175)
-- [x] **6-12** 数据库：SQLite、PostgreSQL、MySQL、SQL Server、图数据库（各自独立 Provider，可通过 Gateway 接入）。— P6（ADO.NET 连接器 + 方言，测试用 SQLite；图数据库经 Gateway） (#175)
-- [x] **6-13** IoT：MQTT、OPC UA 等协议适配。— P6（IDataTransport 适配：内置进程内 MQTT 风格 broker、WebSocket、SSE；MQTT/OPC UA 客户端以适配器接入，未随包内置） (#175)
+- [x] **6-12** 数据库：SQLite、PostgreSQL、MySQL、SQL Server、图数据库（各自独立 Provider，可通过 Gateway 接入）。— P6（ADO.NET 连接器 + 方言；图数据库经 Gateway） (#175)；PostgreSQL、MySQL、SQL Server 在 CI 中实测 (#181)
+- [x] **6-13** IoT：MQTT、OPC UA 等协议适配。— P6（IDataTransport 适配：WebSocket、SSE） (#175)；内置 MQTT 3.1.1 客户端（TCP/TLS/WebSocket，含 WebGL），OPC UA 经 Gateway (#180)
 - [x] **6-14** 云存储：对象存储及远程文件读取。— P6（对象存储/远程文件经 HTTP 连接器与格式读取） (#175)
 - [x] **6-15** 应用数据：Unity 应用、游戏或模拟事件作为数据源。— P6 (#175)
 - [x] **6-16** Remote Compute 结果作为数据源。— P6 (#175)
@@ -443,8 +443,8 @@
 ## 18. 资源与性能
 
 - [x] **18-01** Lazy Loading。— P1 (#170)
-- [ ] **18-02** 列式批量访问，避免逐行装箱。— P2 — 部分：结果有 Column<T>，但引擎内部仍是逐行 object[]；列式执行待做（ColumnBatch：结果按类型列块读取；引擎内部仍按行，列式执行待后续） (#177)
-- [ ] **18-03** 分块读取与计算。— P2 — 部分：结果可分批流出，计算本身尚未分块（QueryStream 分批 + 流水线算子；5M 行聚合基准） (#177)
+- [x] **18-02** 列式批量访问，避免逐行装箱。— P9：引擎内部按 4,096 行类型化列块执行，结果与逐行参考引擎逐值一致 (#183, #184)
+- [x] **18-03** 分块读取与计算。— P9：扫描、过滤、聚合、连接、排序按块消费输入；超出 MemoryBudgetMB 时溢写到磁盘 (#183)
 - [x] **18-04** 流式交付结果。— P2 (#171)
 - [x] **18-05** 内存预算（Dataset、缓存、任务）。— P3 (#172)
 - [x] **18-06** 缓存管理：TTL、LRU、版本失效、显式释放。— P3 (#172)
@@ -527,23 +527,23 @@ P8 之后对照规格复核，以下各项只做到了"有接口、可接入"，
 做法：引擎内部改为按块（默认 4,096 行）传递类型化列，行接口保留为适配层，算子可以逐个迁移；
 旧的逐行引擎保留为参考实现，用于差分测试。
 
-- [ ] **9A-01** 内部列块 `Chunk`：按 `DataType` 选择的类型化数组（`long[]`、`double[]`、`decimal[]`、`bool[]`、
+- [x] **9A-01** 内部列块 `Chunk`：按 `DataType` 选择的类型化数组（`long[]`、`double[]`、`decimal[]`、`bool[]`、 (#183)
   `string[]`、时间类型，其余用 `object[]`）+ 空值位图 + 选择向量；块与行互转的适配器。
-- [ ] **9A-02** `PhysicalNode.ProduceChunks`；未迁移的算子经适配器工作，EXPLAIN 标出每个算子是行式还是列式。
-- [ ] **9A-03** 表达式向量化：比较、算术、逻辑、`IN`、`IS NULL`、`CAST` 在原生类型列上整块求值；
+- [x] **9A-02** `PhysicalNode.ProduceChunks`；未迁移的算子经适配器工作，EXPLAIN 标出每个算子是行式还是列式。 (#183)
+- [x] **9A-03** 表达式向量化：比较、算术、逻辑、`IN`、`IS NULL`、`CAST` 在原生类型列上整块求值； (#183)
   函数、`CASE` 等回退为逐行求值。Null、decimal 精度、溢出语义与逐行引擎一致。
-- [ ] **9A-04** 列式扫描：内存表按数据集版本缓存列段（版本变化即失效，计入 `MemoryBudget`）；
+- [x] **9A-04** 列式扫描：内存表按数据集版本缓存列段（版本变化即失效，计入 `MemoryBudget`）； (#183)
   Parquet、Arrow IPC 直接产出列块，不经行。
-- [ ] **9A-05** 列式算子：Filter、Project、Limit/Skip、Distinct、哈希聚合（Sum、Count、Min、Max、Mean、Variance 的
+- [x] **9A-05** 列式算子：Filter、Project、Limit/Skip、Distinct、哈希聚合（Sum、Count、Min、Max、Mean、Variance 的 (#183)
   类型化累加器）、哈希连接（构建侧、探测侧按块）、排序（列上排索引）。窗口、透视、图算子保留适配器，并在 EXPLAIN 中注明。
-- [ ] **9A-06** 分块计算：聚合、连接构建、排序按块消费输入，不把整个输入物化为行；超出 `MemoryBudget` 时，
+- [x] **9A-06** 分块计算：聚合、连接构建、排序按块消费输入，不把整个输入物化为行；超出 `MemoryBudget` 时， (#183)
   有 `IFileSystem` 的平台溢写到临时文件，没有的平台抛 `CapabilityNotSupported`（不静默超内存）。
-- [ ] **9A-07** `QueryStream.ColumnBatches()` 直接交出引擎的列块（零拷贝或一次拷贝），不再由行重建。
-- [ ] **9A-08** 正确性：现有全部查询测试在列式与逐行两种模式下都跑；新增随机差分测试（随机数据含 null、decimal、
+- [x] **9A-07** `QueryStream.ColumnBatches()` 直接交出引擎的列块（零拷贝或一次拷贝），不再由行重建。 (#183)
+- [x] **9A-08** 正确性：现有全部查询测试在列式与逐行两种模式下都跑；新增随机差分测试（随机数据含 null、decimal、 (#183)
   混合类型 + 随机计划），两种引擎结果逐值一致。
-- [ ] **9A-09** 性能基准（写入 `ResourceBenchmarks`，断言比例而非绝对值）：500 万行过滤 + 聚合比逐行引擎快 ≥3 倍；
+- [x] **9A-09** 性能基准（写入 `ResourceBenchmarks`，断言比例而非绝对值）：500 万行过滤 + 聚合比逐行引擎快 ≥3 倍； (#183, #184)
   每行托管分配接近 0（`GC.GetAllocatedBytesForCurrentThread`）；超出预算的排序和聚合峰值内存有界。
-- [ ] **9A-10** IL2CPP/WebGL：不用 `unsafe`、运行时代码生成、`System.Numerics.Vector`；Core 的 IL 规则检查通过。
+- [x] **9A-10** IL2CPP/WebGL：不用 `unsafe`、运行时代码生成、`System.Numerics.Vector`；Core 的 IL 规则检查通过。 (#183)
 
 PR 拆分：A1 = 01、02、03、Filter/Project/Limit；A2 = 05 其余算子；A3 = 04、06、07；A4 = 08、09、10 与文档。
 
@@ -553,17 +553,17 @@ PR 拆分：A1 = 01、02、03、Filter/Project/Limit；A2 = 05 其余算子；A3
 做法：驱动不随包分发（Npgsql 等大量使用反射，在 IL2CPP 下不可靠，许可证和体积也不适合内置），由应用自带；
 DataCore 保证方言和行为正确，移动端和 WebGL 经 Gateway 访问。驱动只作为测试项目的 NuGet 依赖。
 
-- [ ] **9B-01** CI 增加服务容器：PostgreSQL 16、MySQL 8、SQL Server 2022。连接串通过环境变量提供；
+- [x] **9B-01** CI 增加服务容器：PostgreSQL 16、MySQL 8、SQL Server 2022。连接串通过环境变量提供； (#181)
   本地没有时测试标记为跳过，并在输出中注明原因。
-- [ ] **9B-02** 发现：表、列、主键、外键经各库的 `information_schema`/系统视图读取，映射到 `Schema`。
-- [ ] **9B-03** 类型往返：每种 `DataType`（decimal 精度、带时区 timestamp、UUID、bool、binary、JSON、CJK 文本）
+- [x] **9B-02** 发现：表、列、主键、外键经各库的 `information_schema`/系统视图读取，映射到 `Schema`。 (#181)
+- [x] **9B-03** 类型往返：每种 `DataType`（decimal 精度、带时区 timestamp、UUID、bool、binary、JSON、CJK 文本） (#181)
   写入再读出，值一致；不支持的类型给出明确错误。
-- [ ] **9B-04** 下推一致性：同一组查询语料在 Import（托管引擎）和 Reference（下推到数据库）两种模式下结果一致；
+- [x] **9B-04** 下推一致性：同一组查询语料在 Import（托管引擎）和 Reference（下推到数据库）两种模式下结果一致； (#181)
   分页语法按方言（`LIMIT/OFFSET`、`OFFSET … FETCH`、`TOP`）。
-- [ ] **9B-05** 安全：值一律参数化，标识符按方言引用；注入语料测试。
-- [ ] **9B-06** 写回（Synchronization 模式）：事务、版本冲突、部分失败回滚，三个数据库各测一遍。
-- [ ] **9B-07** 取消与超时传给驱动（`DbCommand.Cancel`、`CommandTimeout`）。
-- [ ] **9B-08** 文档：各平台用哪个驱动、IL2CPP 注意事项、何时改用 Gateway。图数据库维持经 Gateway 接入，
+- [x] **9B-05** 安全：值一律参数化，标识符按方言引用；注入语料测试。 (#181)
+- [x] **9B-06** 写回（Synchronization 模式）：事务、版本冲突、部分失败回滚，三个数据库各测一遍。 (#181)
+- [x] **9B-07** 取消与超时传给驱动（`DbCommand.Cancel`、`CommandTimeout`）。 (#181)
+- [x] **9B-08** 文档：各平台用哪个驱动、IL2CPP 注意事项、何时改用 Gateway。图数据库维持经 Gateway 接入， (#181)
   文档写明理由。
 
 ### C. MQTT 与 OPC UA（6-13）
@@ -572,20 +572,20 @@ DataCore 保证方言和行为正确，移动端和 WebGL 经 Gateway 访问。�
 
 MQTT 自己实现，不引第三方库：协议小，自写的客户端可以同时跑在 TCP 和 WebSocket 上，包括 WebGL。
 
-- [ ] **9C-01** MQTT 3.1.1 编解码放在 Core（纯字节，无网络）：CONNECT（用户名、密码、遗嘱）、PUBLISH、
+- [x] **9C-01** MQTT 3.1.1 编解码放在 Core（纯字节，无网络）：CONNECT（用户名、密码、遗嘱）、PUBLISH、 (#180)
   QoS 0/1、SUBSCRIBE（`+`/`#` 通配）、UNSUBSCRIBE、PING；按规范字节构造的单元测试。
-- [ ] **9C-02** 客户端：保活、断线重连并自动重新订阅（持久会话）、QoS 1 重发与去重；
+- [x] **9C-02** 客户端：保活、断线重连并自动重新订阅（持久会话）、QoS 1 重发与去重； (#180)
   凭据从 `ICredentialStore` 读取。
-- [ ] **9C-03** 传输：TCP + TLS（Runtime 程序集）；WebSocket（桌面用 `ClientWebSocket`；WebGL 新增 jslib，
+- [x] **9C-03** 传输：TCP + TLS（Runtime 程序集）；WebSocket（桌面用 `ClientWebSocket`；WebGL 新增 jslib， (#180)
   这个 WebSocket jslib 也让现有的 WebSocket 数据源能在 WebGL 上使用）。
-- [ ] **9C-04** 与流对接：主题映射到 `DataStream`，JSON 负载映射为行（事件时间字段、键），可选写回（发布）；
+- [x] **9C-04** 与流对接：主题映射到 `DataStream`，JSON 负载映射为行（事件时间字段、键），可选写回（发布）； (#180)
   受 `Overflow` 策略约束。
-- [ ] **9C-05** 集成测试：CI 中跑 Eclipse Mosquitto（TCP 和 WebSocket 端口）：订阅、通配、QoS 1、
+- [x] **9C-05** 集成测试：CI 中跑 Eclipse Mosquitto（TCP 和 WebSocket 端口）：订阅、通配、QoS 1、 (#180)
   断开 broker 后恢复、认证失败如实报 `access_denied`。
 
 OPC UA 协议栈过大（安全策略、证书、二进制编码），不自写：
 
-- [ ] **9C-06** OPC UA 经 Gateway 接入：文档给出服务端桥接做法（任意 OPC UA 客户端把节点映射为 Gateway 数据集和流），
+- [x] **9C-06** OPC UA 经 Gateway 接入：文档给出服务端桥接做法（任意 OPC UA 客户端把节点映射为 Gateway 数据集和流）， (#180)
   客户端只用现有 `GatewayConnector` 与流接口；测试用一个模拟的 Gateway 数据源证明浏览、订阅、写入走通。
 - [~] **9C-07** 包内 OPC UA 客户端（基于 OPC Foundation 协议栈的可选程序集）。暂缓：该协议栈对非会员是 GPL-2.0，
   负责人未确认可接受；确认后按"浏览→Discover、监控项→DataStream、历史→时间序列、写节点受写回权限约束，
@@ -618,7 +618,7 @@ OPC UA 协议栈过大（安全策略、证书、二进制编码），不自写�
 
 ### F. 清单整理
 
-- [ ] **9F-01** 清理已过时的"部分"标注：逐条核对，已补全的删去，仍不完整的改回 `- [ ]` 并归入 P9。
+- [x] **9F-01** 清理已过时的"部分"标注：逐条核对，已补全的删去，仍不完整的改回 `- [ ]` 并归入 P9。 (this PR)
 
 
 ## 24. 最终验收（§24）
