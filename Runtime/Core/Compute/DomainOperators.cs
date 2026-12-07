@@ -366,13 +366,35 @@ namespace AroAro.DataCore.Compute
                 int gi = t.Index(c.Param<string>("geometry")), tg = targets.Index(c.Param<string>("target_geometry")), tk = targets.Index(c.Param<string>("target_key"));
                 int k = Math.Max(1, c.Param<int>("k"));
                 var rows = new List<object[]>();
+                // Targets with a geometry, in row order (Geo is a pure conversion, so once is enough).
+                var candidates = new List<(object[] Row, Geometry G)>(targets.Count);
+                foreach (var x in targets.Rows)
+                {
+                    var gx = Geo(x[tg]);
+                    if (gx != null) candidates.Add((x, gx));
+                    if (s.Tick()) yield return null;
+                }
+                var best = new List<(object[] Row, double D)>(k + 1);
                 foreach (var r in t.Rows)
                 {
                     if (s.Due) yield return null;
                     var g = Geo(r[gi]);
                     if (g == null) continue;
                     ct.ThrowIfCancellationRequested();
-                    var best = targets.Rows.Select(x => (Row: x, G: Geo(x[tg]))).Where(x => x.G != null).Select(x => (x.Row, D: SpatialOps.Distance(g, x.G))).OrderBy(x => x.D).Take(k).ToList();
+                    // = candidates.OrderBy(distance).Take(k), a stable sort: the k smallest, ties in row order.
+                    best.Clear();
+                    foreach (var x in candidates)
+                    {
+                        double dist = SpatialOps.Distance(g, x.G);
+                        int at = best.Count;
+                        while (at > 0 && best[at - 1].D.CompareTo(dist) > 0) at--;
+                        if (at < k)
+                        {
+                            best.Insert(at, (x.Row, dist));
+                            if (best.Count > k) best.RemoveAt(k);
+                        }
+                        if (s.Tick()) yield return null;
+                    }
                     for (int i = 0; i < best.Count; i++) rows.Add(r.Concat(new object[] { best[i].Row[tk], best[i].D, i + 1 }).ToArray());
                 }
                 yield return OperatorResult.Single("output", new RowSet(OutputSchema("output", new Dictionary<string, Schema> { ["input"] = t.Schema, ["targets"] = targets.Schema }, c.Parameters), rows));

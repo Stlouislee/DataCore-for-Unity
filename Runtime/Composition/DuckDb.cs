@@ -20,12 +20,16 @@ namespace AroAro.DataCore
     /// </summary>
     /// <remarks>
     /// Supported: scans of tables whose fields are bool, int32, int64, float64 or string (no masked
-    /// fields); filter, project, extend, aggregate (count, count_distinct, sum, mean/avg, min, max,
-    /// variance, stddev, median; distinct), sort, limit/offset, distinct, alias and joins (inner,
-    /// left, right, full, semi, anti) of scans or aliased inputs. Expressions: literals, columns,
-    /// parameters, arithmetic, comparison, logic, null tests, IN lists, LIKE / starts_with /
-    /// ends_with / contains, CASE, numeric casts to float64, and lower, upper, length, abs, floor,
-    /// ceil. Anything else is reported by <see cref="TryCompile"/> and runs in the managed engine.
+    /// fields); filter, project, extend, aggregate (count, count_distinct, sum, mean/avg, min and max of
+    /// numbers, variance, stddev, median; distinct), sort by non-text keys, limit/offset, distinct, alias
+    /// and joins (inner, left, right, full, semi, anti) of scans or aliased inputs. Expressions: literals,
+    /// columns, parameters, arithmetic (integer modulo only), comparison of same-family values (text only
+    /// for equality), logic, null tests, IN lists, LIKE with '%' only, starts_with / ends_with / contains,
+    /// CASE, numeric casts to float64, and abs, floor, ceil.
+    /// Declined because DuckDB gives different answers: ordering text (UTF-8 byte order vs UTF-16 code
+    /// unit order), lower/upper/length (case mapping, code points), LIKE '_', float modulo (fmod), and
+    /// integer-vs-float comparisons (DuckDB compares as DOUBLE). Anything declined is reported by
+    /// <see cref="TryCompile"/> and runs in the managed engine.
     /// Floating-point sums may differ from the managed engine's compensated sums in the last bits.
     /// </remarks>
     public sealed class DuckDbSql
@@ -220,7 +224,8 @@ namespace AroAro.DataCore
                             var res = Single(input);
                             var keys = s.Keys.Select(k =>
                             {
-                                var (e, _) = Expr(k.Expr, res);
+                                var (e, kt) = Expr(k.Expr, res);
+                                NoTextOrder(kt, "a sort key");
                                 return $"{e} {(k.Descending ? "DESC" : "ASC")} NULLS {(k.NullsFirst ? "FIRST" : "LAST")}";
                             }).ToList();
                             // Ties keep input order, as the managed sort is stable.
@@ -299,8 +304,8 @@ namespace AroAro.DataCore
                         case "sum" when numeric: e = $"SUM({d}{arg})"; type = at.IsInteger ? DataType.Int64 : DataType.Float64; break;
                         case "mean" when numeric:
                         case "avg" when numeric: e = $"AVG({d}{arg})"; type = DataType.Float64; break;
-                        case "min" when at != null && at.Kind != DataTypeKind.Bool: e = $"MIN({arg})"; type = at; break;
-                        case "max" when at != null && at.Kind != DataTypeKind.Bool: e = $"MAX({arg})"; type = at; break;
+                        case "min" when at != null && at.Kind != DataTypeKind.Bool && !at.IsText: e = $"MIN({arg})"; type = at; break;
+                        case "max" when at != null && at.Kind != DataTypeKind.Bool && !at.IsText: e = $"MAX({arg})"; type = at; break;
                         case "variance" when numeric && !call.Distinct: e = $"VAR_SAMP({arg})"; type = DataType.Float64; break;
                         case "stddev" when numeric && !call.Distinct: e = $"STDDEV_SAMP({arg})"; type = DataType.Float64; break;
                         case "median" when numeric && !call.Distinct: e = $"MEDIAN({arg})"; type = DataType.Float64; break;
@@ -504,8 +509,22 @@ namespace AroAro.DataCore
                 return c;
             }
 
+            /// <summary>
+            /// Pairs whose comparison means the same in both engines. Integers against floats are not: DuckDB
+            /// converts the integer to DOUBLE (2^53 + 1 = 2^53.0), the managed engine compares exactly.
+            /// </summary>
             private static bool Comparable(DataType a, DataType b)
-                => a.Kind == DataTypeKind.Null || b.Kind == DataTypeKind.Null || (a.IsNumeric && b.IsNumeric) || (a.IsText && b.IsText) || (a.Kind == DataTypeKind.Bool && b.Kind == DataTypeKind.Bool);
+                => a.Kind == DataTypeKind.Null || b.Kind == DataTypeKind.Null || (a.IsInteger && b.IsInteger) || (a.Kind == DataTypeKind.Float64 && b.Kind == DataTypeKind.Float64)
+                   || (a.IsText && b.IsText) || (a.Kind == DataTypeKind.Bool && b.Kind == DataTypeKind.Bool);
+
+            /// <summary>
+            /// Text order differs: .NET compares UTF-16 code units, DuckDB UTF-8 bytes (U+FF61 and U+1F600 sort the
+            /// other way round). Equality, grouping and substring tests agree; ordering of text does not.
+            /// </summary>
+            private static void NoTextOrder(DataType t, string what)
+            {
+                if (t.IsText) throw new Unsupported($"{what} orders text (UTF-16 vs UTF-8 order)");
+            }
 
             private (string, DataType) Literal(object v, DataType t)
             {
@@ -540,6 +559,7 @@ namespace AroAro.DataCore
                         {
                             if (lt.Kind == DataTypeKind.Null || rt.Kind == DataTypeKind.Null) return ("CAST(NULL AS BOOLEAN)", DataType.Bool);
                             if (!Comparable(lt, rt)) throw new Unsupported($"comparison of {lt} and {rt}");
+                            if (b.Operator != BinaryOperator.Equal && b.Operator != BinaryOperator.NotEqual) NoTextOrder(lt, "a comparison");
                             string op = b.Operator switch
                             {
                                 BinaryOperator.Equal => "=", BinaryOperator.NotEqual => "<>", BinaryOperator.Less => "<",
@@ -548,7 +568,9 @@ namespace AroAro.DataCore
                             return ($"({l} {op} {r})", DataType.Bool);
                         }
                     case BinaryOperator.Like:
-                        if (!lt.IsText || !(b.Right is LiteralExpr pl && pl.Value is string pattern) || pattern.IndexOf('\\') >= 0) throw new Unsupported("LIKE needs a text operand and a literal pattern without backslashes");
+                        // '_' is one UTF-16 code unit in the managed engine but one code point in DuckDB.
+                        if (!lt.IsText || !(b.Right is LiteralExpr pl && pl.Value is string pattern) || pattern.IndexOf('\\') >= 0 || pattern.IndexOf('_') >= 0)
+                            throw new Unsupported("LIKE needs a text operand and a literal pattern without '_' or backslashes");
                         return ($"({l} LIKE {r})", DataType.Bool);
                     case BinaryOperator.StartsWith:
                     case BinaryOperator.EndsWith:
@@ -569,7 +591,8 @@ namespace AroAro.DataCore
                     // Division by zero is missing in the managed engine; integer / integer is float64.
                     case BinaryOperator.Divide: return (Finite($"(CAST({l} AS DOUBLE) / NULLIF(CAST({r} AS DOUBLE), 0))"), DataType.Float64);
                     case BinaryOperator.Modulo:
-                        return ints ? ($"({l} % NULLIF({r}, 0))", DataType.Int64) : (Finite($"fmod(CAST({l} AS DOUBLE), NULLIF(CAST({r} AS DOUBLE), 0))"), DataType.Float64);
+                        if (!ints) throw new Unsupported("float modulo (DuckDB's differs from .NET's for negative operands)");
+                        return ($"({l} % NULLIF({r}, 0))", DataType.Int64);
                 }
                 throw new Unsupported($"operator {b.Operator}");
             }
@@ -586,9 +609,8 @@ namespace AroAro.DataCore
                     var (a, t) = args[0];
                     switch (f)
                     {
-                        case "lower" when t.IsText: return ($"lower({a})", DataType.String);
-                        case "upper" when t.IsText: return ($"upper({a})", DataType.String);
-                        case "length" when t.IsText: return ($"CAST(length({a}) AS BIGINT)", DataType.Int64);
+                        // lower, upper and length are not translated: case mappings differ (ß, İ) and length counts
+                        // UTF-16 code units in the managed engine but code points in DuckDB.
                         case "abs" when t.IsInteger: return ($"abs({a})", t);
                         case "abs" when t.Kind == DataTypeKind.Float64: return ($"abs({a})", DataType.Float64);
                         case "floor" when t.Kind == DataTypeKind.Float64 || t.IsInteger: return ($"floor(CAST({a} AS DOUBLE))", DataType.Float64);

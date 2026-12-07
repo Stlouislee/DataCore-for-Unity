@@ -73,6 +73,9 @@ public class DuckDbProviderTests : IDisposable
 
         private void Exec(string sql) { using var c = _db.CreateCommand(); c.CommandText = sql; c.ExecuteNonQuery(); }
 
+        /// <summary>Runs SQL directly in the native DuckDB (what DuckDB itself answers).</summary>
+        public List<object[]> Raw(string sql) { lock (_db) return Run(sql).Rows; }
+
         private void Load(string name, RowSet t)
         {
             string Type(AroAro.DataCore.Model.DataType d) => d.Kind switch
@@ -130,7 +133,8 @@ public class DuckDbProviderTests : IDisposable
             var ms = new System.IO.MemoryStream();
             using (var w = new ArrowStreamWriter(ms, schema, leaveOpen: true))
             {
-                if (result.Rows.Count > 0) w.WriteRecordBatch(new RecordBatch(schema, arrays, result.Rows.Count));
+                // Always one batch, empty or not: a stream with no batch would carry no schema.
+                w.WriteRecordBatch(new RecordBatch(schema, arrays, result.Rows.Count));
                 w.WriteEnd();
             }
             var frame = new WorkerFrame(JsonNode.Object().Set("outputs", JsonNode.Array(new[] { JsonNode.Object().Set("port", "result").Set("kind", "table").Set("bytes", ms.Length) })).Set("metrics", JsonNode.Object()),
@@ -143,7 +147,7 @@ public class DuckDbProviderTests : IDisposable
     public async Task The_Conformance_Corpus_Runs_In_DuckDB_With_The_Managed_Results()
     {
         var corpus = ProviderConformance.Corpus();
-        Assert.True(corpus.Count >= 25);
+        Assert.True(corpus.Count >= 40);
         foreach (var (name, plan, ps) in corpus)
         {
             Assert.True(_provider.Compile(plan, ps, out var sql, out var reason), $"{name}: {reason}");
@@ -155,6 +159,34 @@ public class DuckDbProviderTests : IDisposable
         }
         Assert.Equal(corpus.Count, _worker.Statements.Count);
         _out.WriteLine("\nSQL for join-aggregate-sort:\n" + _worker.Statements[corpus.ToList().FindIndex(c => c.Name == "join-aggregate-sort")]);
+    }
+
+    /// <summary>
+    /// Review of #186: plans whose DuckDB result differs from the managed engine's are declined; and the
+    /// engines really do disagree on them (shown on the native DuckDB).
+    /// </summary>
+    [Fact]
+    public void Plans_Where_The_Engines_Disagree_Are_Declined()
+    {
+        foreach (var (name, plan, reason) in ProviderConformance.Declined())
+        {
+            Assert.False(_provider.Compile(plan, ParameterValues.None, out _, out var why), $"{name} was translated");
+            Assert.Contains(reason, why);
+            Assert.False(_provider.CanExecute(plan), name);
+        }
+        // Text order: .NET (UTF-16 units) puts U+1F600 first, DuckDB (UTF-8 bytes) puts U+FF61 first.
+        Assert.True(string.CompareOrdinal("\uFF61", "\U0001F600") > 0);
+        Assert.Equal("\uFF61", _worker.Raw("SELECT v FROM (VALUES ('\uFF61'), ('\U0001F600')) t(v) ORDER BY v")[0][0]);
+        // Length: 2 UTF-16 units, 1 code point.
+        Assert.Equal(2, "\U0001F600".Length);
+        Assert.Equal(1L, _worker.Raw("SELECT CAST(length('\U0001F600') AS BIGINT)")[0][0]);
+        // Float modulo: .NET -1; DuckDB's fmod (what the translation used) 2.
+        Assert.Equal(-1.0, (0.0 - 4) % 3.0);
+        Assert.Equal(2.0, _worker.Raw("SELECT fmod(CAST(-4 AS DOUBLE), CAST(3 AS DOUBLE))")[0][0]);
+        // Integer vs float: DuckDB compares as DOUBLE, the managed engine exactly.
+        Assert.Equal(true, _worker.Raw("SELECT CAST(9007199254740993 AS BIGINT) = CAST(9007199254740992 AS DOUBLE)")[0][0]);
+        var managed = _ctx.Queries.Execute(Query.From(ProviderConformance.Edge).Where(Query.Col("n").Eq(9007199254740992.0)).Plan);
+        Assert.Single(managed.Rows);   // only the row that is exactly 2^53
     }
 
     [Fact]
@@ -205,7 +237,7 @@ public class DuckDbProviderTests : IDisposable
         var provider = new DuckDbExecutionProvider(ctx, new ArrowWorkerExecutor("duckdb-native", _worker));
         Assert.False(provider.AllowBlocking);
         ctx.Queries.RegisterProvider(provider);
-        var plan = Query.From(ProviderConformance.Orders).OrderBy("customer").Plan;
+        var plan = Query.From(ProviderConformance.Orders).OrderBy("amount").Plan;
         Assert.False(provider.CanExecute(plan));   // a synchronous query cannot wait for a worker on one thread
         Assert.DoesNotContain("duckdb", ctx.Queries.Explain(plan));
         var managed = ctx.Queries.Execute(plan);

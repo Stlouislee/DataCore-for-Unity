@@ -289,10 +289,13 @@ var rows = await duck.QueryAsync(Query.From("orders").GroupBy("customer").Aggreg
 - Without threads a synchronous query cannot wait for a worker, so on WebGL use `QueryAsync`. On
   platforms with threads you can also `dc.Queries.RegisterProvider(duck)`, and the engine hands it
   every plan it can translate.
-- Plans it cannot translate with the same meaning (windows, set operations, timestamps, masked fields,
-  functions whose semantics differ, …) are refused with the reason (`duck.Compile(...)`) and stay in
-  the managed engine. Floating-point sums can differ from the managed engine's compensated sums in the
-  last digits.
+- Plans it cannot translate with the same meaning are refused with the reason (`duck.Compile(...)`)
+  and stay in the managed engine: windows, set operations, timestamps, masked fields, and anything
+  where DuckDB answers differently — ordering or comparing text with `<`/`>`, `min`/`max` of text
+  (DuckDB orders UTF-8 bytes, .NET UTF-16 code units), `lower`, `upper` and `length` (case mapping,
+  code points), `LIKE` with `_`, modulo of floats, and comparing integers with floats (DuckDB compares
+  as `DOUBLE`). Text equality, grouping, `IN`, substring tests and `LIKE '%…%'` are translated.
+  Floating-point sums can differ from the managed engine's compensated sums in the last digits.
 - `ProviderConformance` holds the query corpus used to check a provider against the managed engine.
 
 ## What-if analysis in a workspace

@@ -598,10 +598,22 @@ namespace AroAro.DataCore.Compute
             /// <summary><see cref="GraphOperator.Adjacency"/>, a slice of edges at a time.</summary>
             protected static IEnumerable<OperatorResult> Adjacency(GraphInput g, bool undirected, OperatorSlicer s, Adj a)
             {
-                var nodes = g.NodeIds.ToList();
-                var outs = nodes.ToDictionary(n => n, _ => new List<string>(), StringComparer.Ordinal);
-                var ins = nodes.ToDictionary(n => n, _ => new List<string>(), StringComparer.Ordinal);
-                if (s.Due) yield return null;
+                // = g.NodeIds.ToList() and two ToDictionary calls, a slice at a time.
+                var nodes = new List<string>(g.Nodes.Count);
+                int key = g.Nodes.Index(g.NodeKey);
+                foreach (var row in g.Nodes.Rows)
+                {
+                    nodes.Add(DataValues.ToCanonicalString(row[key]));
+                    if (s.Tick()) yield return null;
+                }
+                var outs = new Dictionary<string, List<string>>(nodes.Count, StringComparer.Ordinal);
+                var ins = new Dictionary<string, List<string>>(nodes.Count, StringComparer.Ordinal);
+                foreach (var n in nodes)
+                {
+                    outs.Add(n, new List<string>());
+                    ins.Add(n, new List<string>());
+                    if (s.Tick()) yield return null;
+                }
                 foreach (var e in g.EdgeList)
                 {
                     if (s.Tick()) yield return null;
@@ -616,7 +628,12 @@ namespace AroAro.DataCore.Compute
             protected static IEnumerable<OperatorResult> Scores(string column, DataType type, IEnumerable<(string Node, object Value)> values, OperatorSlicer s, Action<RowSet> done)
             {
                 var schema = Schema.Builder().Key("node_id", DataType.String).Add(column, type).Build();
-                var sorted = values.ToList();
+                var sorted = new List<(string Node, object Value)>();
+                foreach (var v in values)
+                {
+                    sorted.Add(v);
+                    if (s.Tick()) yield return null;
+                }
                 foreach (var step in Sliced.Sort(sorted, (x, y) => string.CompareOrdinal(x.Node, y.Node), s)) yield return step;
                 foreach (var step in Sliced.Build(schema, sorted.Select(v => new object[] { v.Node, v.Value }), s, done)) yield return step;
             }
@@ -646,22 +663,28 @@ namespace AroAro.DataCore.Compute
                 int n = nodes.Count;
                 if (n == 0) { yield return OperatorResult.Single("scores", GraphOperator.Scores("pagerank", DataType.Float64, Array.Empty<(string, object)>())); yield break; }
                 double d = c.Param<double>("damping");
-                var rank = nodes.ToDictionary(x => x, _ => 1.0 / n, StringComparer.Ordinal);
+                var rank = new Dictionary<string, double>(n, StringComparer.Ordinal);
+                foreach (var x in nodes) { rank.Add(x, 1.0 / n); if (s.Tick()) yield return null; }
                 int iter = 0;
                 double change = 1;
                 int max = c.Param<int>("iterations");
                 for (; iter < max && change > c.Param<double>("tolerance"); iter++)
                 {
                     ct.ThrowIfCancellationRequested();
-                    double dangling = nodes.Where(x => outs[x].Count == 0).Sum(x => rank[x]);
-                    var next = nodes.ToDictionary(x => x, _ => (1 - d) / n + d * dangling / n, StringComparer.Ordinal);
-                    if (s.Due) yield return null;
+                    // = nodes.Where(dangling).Sum(rank): from zero, in node order.
+                    double dangling = 0;
+                    foreach (var x in nodes) { if (outs[x].Count == 0) dangling += rank[x]; if (s.Tick()) yield return null; }
+                    var next = new Dictionary<string, double>(n, StringComparer.Ordinal);
+                    foreach (var x in nodes) { next.Add(x, (1 - d) / n + d * dangling / n); if (s.Tick()) yield return null; }
                     foreach (var x in nodes)
                     {
-                        foreach (var y in outs[x]) next[y] += d * rank[x] / outs[x].Count;
+                        var targets = outs[x];
+                        foreach (var y in targets) { next[y] += d * rank[x] / targets.Count; if (s.Tick()) yield return null; }
                         if (s.Tick()) yield return null;
                     }
-                    change = nodes.Sum(x => Math.Abs(next[x] - rank[x]));
+                    // = nodes.Sum(|next - rank|): from zero, in node order.
+                    change = 0;
+                    foreach (var x in nodes) { change += Math.Abs(next[x] - rank[x]); if (s.Tick()) yield return null; }
                     rank = next;
                     c.Report((double)(iter + 1) / max);
                     if (s.Due) yield return null;
@@ -766,21 +789,27 @@ namespace AroAro.DataCore.Compute
                 foreach (var step in Adjacency(c.Graph("graph"), true, sl, a)) yield return step;
                 var (nodes, outs) = (a.Nodes, a.Out);
                 var comp = new Dictionary<string, string>(StringComparer.Ordinal);
-                foreach (var s in nodes.OrderBy(x => x, StringComparer.Ordinal))
+                var ordered = nodes.ToList();   // = nodes.OrderBy(ordinal), sorted in slices (ids are unique)
+                foreach (var step in Sliced.Sort(ordered, string.CompareOrdinal, sl)) yield return step;
+                foreach (var s in ordered)
                 {
+                    if (sl.Tick()) yield return null;
                     if (comp.ContainsKey(s)) continue;
                     ct.ThrowIfCancellationRequested();
                     var q = new Queue<string>(); q.Enqueue(s); comp[s] = s;
                     while (q.Count > 0)
-                    {
-                        foreach (var w in outs[q.Dequeue()]) if (!comp.ContainsKey(w)) { comp[w] = s; q.Enqueue(w); }
-                        if (sl.Tick()) yield return null;
-                    }
+                        foreach (var w in outs[q.Dequeue()])
+                        {
+                            if (!comp.ContainsKey(w)) { comp[w] = s; q.Enqueue(w); }
+                            if (sl.Tick()) yield return null;
+                        }
                 }
                 RowSet components = null;
                 foreach (var step in Scores("component", DataType.String, comp.Select(kv => (kv.Key, (object)kv.Value)), sl, r => components = r)) yield return step;
+                var distinct = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var v in comp.Values) { distinct.Add(v); if (sl.Tick()) yield return null; }
                 yield return OperatorResult.Single("components", components,
-                    new Dictionary<string, object> { ["count"] = (long)comp.Values.Distinct().Count() });
+                    new Dictionary<string, object> { ["count"] = (long)distinct.Count });
             }
         }
 
@@ -800,8 +829,10 @@ namespace AroAro.DataCore.Compute
                 var a = new Adj();
                 foreach (var step in Adjacency(c.Graph("graph"), true, s, a)) yield return step;
                 var (nodes, outs) = (a.Nodes, a.Out);
-                var label = nodes.ToDictionary(x => x, x => x, StringComparer.Ordinal);
-                var order = nodes.OrderBy(x => x, StringComparer.Ordinal).ToList();
+                var label = new Dictionary<string, string>(nodes.Count, StringComparer.Ordinal);
+                foreach (var x in nodes) { label.Add(x, x); if (s.Tick()) yield return null; }
+                var order = nodes.ToList();   // = nodes.OrderBy(ordinal), sorted in slices (ids are unique)
+                foreach (var step in Sliced.Sort(order, string.CompareOrdinal, s)) yield return step;
                 bool changed = true;
                 int rounds = 0;
                 for (; rounds < c.Param<int>("iterations") && changed; rounds++)
@@ -809,22 +840,38 @@ namespace AroAro.DataCore.Compute
                     ct.ThrowIfCancellationRequested();
                     changed = false;
                     // order.OrderBy(_ => c.Random.Next()): keys drawn in order, then a stable sort by key.
-                    var keyed = order.Select(v => (V: v, K: c.Random.Next())).ToList();
+                    var keyed = new List<(string V, int K)>(order.Count);
+                    foreach (var v in order) { keyed.Add((v, c.Random.Next())); if (s.Tick()) yield return null; }
                     foreach (var step in Sliced.Sort(keyed, (x, y) => x.K.CompareTo(y.K), s)) yield return step;
-                    var shuffled = keyed.Select(x => x.V).ToList();
-                    foreach (var v in shuffled)
+                    var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+                    foreach (var (v, _) in keyed)
                     {
                         if (s.Tick()) yield return null;
-                        if (outs[v].Count == 0) continue;
-                        var best = outs[v].GroupBy(w => label[w]).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).First().Key;
+                        var neighbours = outs[v];
+                        if (neighbours.Count == 0) continue;
+                        // = GroupBy(label).OrderByDescending(count).ThenBy(label, ordinal).First(): the most
+                        // frequent neighbour label, ties to the smallest; counted a slice at a time.
+                        counts.Clear();
+                        foreach (var w in neighbours)
+                        {
+                            var lw = label[w];
+                            counts[lw] = counts.TryGetValue(lw, out var k) ? k + 1 : 1;
+                            if (s.Tick()) yield return null;
+                        }
+                        string best = null;
+                        int bestCount = 0;
+                        foreach (var kv in counts)
+                            if (kv.Value > bestCount || (kv.Value == bestCount && string.CompareOrdinal(kv.Key, best) < 0)) { best = kv.Key; bestCount = kv.Value; }
                         if (best != label[v]) { label[v] = best; changed = true; }
                     }
                     c.Report((double)(rounds + 1) / c.Param<int>("iterations"));
                 }
                 RowSet communities = null;
                 foreach (var step in Scores("community", DataType.String, label.Select(kv => (kv.Key, (object)kv.Value)), s, r => communities = r)) yield return step;
+                var distinct = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var v in label.Values) { distinct.Add(v); if (s.Tick()) yield return null; }
                 yield return OperatorResult.Single("communities", communities,
-                    new Dictionary<string, object> { ["rounds"] = (long)rounds, ["communities"] = (long)label.Values.Distinct().Count() });
+                    new Dictionary<string, object> { ["rounds"] = (long)rounds, ["communities"] = (long)distinct.Count });
             }
         }
 

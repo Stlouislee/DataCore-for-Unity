@@ -33,6 +33,9 @@ namespace AroAro.DataCore.Reactive
 
         public static int Pending { get { lock (Sync) return Actions.Count + Work.Count; } }
 
+        /// <summary>True while <paramref name="work"/> is queued (tests: other work may share the loop, so counts do not tell).</summary>
+        internal static bool IsQueued(IEnumerator work) { lock (Sync) return Work.Contains(work); }
+
         /// <summary>Queues an action for the next frames.</summary>
         public static void Post(Action action)
         {

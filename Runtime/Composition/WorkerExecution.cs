@@ -53,32 +53,50 @@ namespace AroAro.DataCore
         {
             if (frame == null || frame.Length < 8 || frame[0] != Magic[0] || frame[1] != Magic[1] || frame[2] != Magic[2] || frame[3] != Magic[3])
                 throw new FormatException("Not a DataCore worker frame.");
-            int len = frame[4] | frame[5] << 8 | frame[6] << 16 | frame[7] << 24;
-            if (len < 0 || 8 + len > frame.Length) throw new FormatException("Truncated worker frame header.");
-            var header = JsonNode.Parse(Encoding.UTF8.GetString(frame, 8, len));
+            // Lengths are checked in 64-bit arithmetic: a hostile length cannot wrap around.
+            long len = (uint)(frame[4] | frame[5] << 8 | frame[6] << 16 | frame[7] << 24);
+            if (8 + len > frame.Length) throw new FormatException("Truncated worker frame header.");
+            JsonNode header;
+            try { header = JsonNode.Parse(Encoding.UTF8.GetString(frame, 8, (int)len)); }
+            catch (Exception ex) when (!(ex is FormatException)) { throw new FormatException("Unreadable worker frame header: " + ex.Message, ex); }
+            if (header.Kind != JsonKind.Object) throw new FormatException("A worker frame header must be a JSON object.");
             var payloads = new List<byte[]>();
-            int at = 8 + len;
+            long at = 8 + len;
             foreach (var entry in Entries(header))
                 foreach (var size in Sizes(entry))
                 {
                     if (size < 0 || at + size > frame.Length) throw new FormatException("Truncated worker frame payload.");
                     var p = new byte[size];
-                    Buffer.BlockCopy(frame, at, p, 0, size);
+                    Buffer.BlockCopy(frame, (int)at, p, 0, (int)size);
                     payloads.Add(p);
                     at += size;
                 }
             return new WorkerFrame(header, payloads);
         }
 
+        /// <summary>The <c>inputs</c> or <c>outputs</c> entries; <see cref="FormatException"/> if they are not an array of objects.</summary>
         internal static IEnumerable<JsonNode> Entries(JsonNode header)
-            => (header["inputs"] ?? header["outputs"])?.Items ?? (IEnumerable<JsonNode>)Array.Empty<JsonNode>();
-
-        internal static IEnumerable<int> Sizes(JsonNode entry)
         {
-            switch (entry.GetString("kind"))
+            var list = header["inputs"] ?? header["outputs"];
+            if (list == null || list.IsNull) return Array.Empty<JsonNode>();
+            if (list.Kind != JsonKind.Array || list.Items.Any(e => e == null || e.Kind != JsonKind.Object))
+                throw new FormatException("A worker frame's inputs/outputs must be an array of objects.");
+            return list.Items;
+        }
+
+        internal static IEnumerable<long> Sizes(JsonNode entry)
+        {
+            long Size(string name)
             {
-                case "table": yield return checked((int)entry.Required("bytes").AsInt64()); break;
-                case "graph": yield return checked((int)entry.Required("nodes").AsInt64()); yield return checked((int)entry.Required("edges").AsInt64()); break;
+                var n = entry.Required(name);
+                if (n.Kind != JsonKind.Number || !long.TryParse(n.NumberText, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var v) || v < 0 || v > int.MaxValue)
+                    throw new FormatException($"Worker frame entry has an invalid '{name}' size.");
+                return v;
+            }
+            switch (entry["kind"] is JsonNode k && k.Kind == JsonKind.String ? k.AsString() : null)
+            {
+                case "table": yield return Size("bytes"); break;
+                case "graph": yield return Size("nodes"); yield return Size("edges"); break;
             }
         }
 
@@ -108,7 +126,8 @@ namespace AroAro.DataCore
                     schema ??= s;
                     rows.AddRange(r);
                 }
-                schema ??= ArrowExchange.SchemaOf(reader.Schema);   // no batch: an empty result
+                // No batch: an empty result, described by the schema message alone.
+                schema ??= reader.Schema != null ? ArrowExchange.SchemaOf(reader.Schema) : throw new FormatException("The Arrow data has neither a schema nor a record batch.");
             }
             return new RowSet(schema, rows);
         }
@@ -185,7 +204,9 @@ namespace AroAro.DataCore
             int p = 0;
             foreach (var entry in Entries(Header))
             {
-                string port = entry.Required("port").AsString();
+                var portNode = entry.Required("port");
+                if (portNode.Kind != JsonKind.String) throw new FormatException("A worker frame entry's port must be a string.");
+                string port = portNode.AsString();
                 switch (entry.GetString("kind"))
                 {
                     case "table": values[port] = OperatorValue.Of(Table(Payloads[p++])); break;
@@ -248,24 +269,28 @@ namespace AroAro.DataCore
             catch (OperationCanceledException) { throw; }
             catch (WorkerChannelException ex) { throw new OperatorException($"Operator '{operatorName}' on '{Name}': {ex.Message}", ex); }
             ct.ThrowIfCancellationRequested();
-            WorkerFrame frame;
-            try { frame = WorkerFrame.Parse(reply); }
-            catch (FormatException ex) { throw new OperatorException($"Operator '{operatorName}' on '{Name}' sent an unreadable reply: {ex.Message}", ex); }
-            if (frame.Header["error"] is JsonNode err && !err.IsNull)
+            if (reply == null) throw new OperatorException($"Operator '{operatorName}' on '{Name}' sent no reply.");
+            // Whatever the worker sent, a malformed reply is the operator's failure, never a raw runtime exception.
+            try
             {
-                string code = err.GetString("code", "error");
-                throw new OperatorException($"Operator '{operatorName}' on '{Name}' failed ({code}): {err.GetString("message", "")}");
+                var frame = WorkerFrame.Parse(reply);
+                if (frame.Header["error"] is JsonNode err && !err.IsNull)
+                {
+                    string code = err.Kind == JsonKind.Object && err["code"] is JsonNode c && c.Kind == JsonKind.String ? c.AsString() : "error";
+                    string message = err.Kind == JsonKind.Object && err["message"] is JsonNode msg && msg.Kind == JsonKind.String ? msg.AsString() : err.ToJson();
+                    throw new OperatorException($"Operator '{operatorName}' on '{Name}' failed ({code}): {message}");
+                }
+                var outputs = frame.Values();
+                var metrics = new Dictionary<string, object>(StringComparer.Ordinal);
+                if (frame.Header["metrics"] is JsonNode m && m.Kind == JsonKind.Object)
+                    foreach (var kv in m.Members) metrics[kv.Key] = WorkerFrame.Value(kv.Value);
+                return new OperatorResult(outputs, metrics);
             }
-            IReadOnlyDictionary<string, OperatorValue> outputs;
-            try { outputs = frame.Values(); }
-            catch (Exception ex) when (ex is FormatException || ex is DataCoreException || ex is InvalidDataException || ex is ArgumentException)
+            catch (OperatorException) { throw; }
+            catch (Exception ex) when (!(ex is OperationCanceledException))
             {
-                throw new OperatorException($"Operator '{operatorName}' on '{Name}' returned an unreadable output: {ex.Message}", ex);
+                throw new OperatorException($"Operator '{operatorName}' on '{Name}' sent an unreadable reply: {ex.GetType().Name}: {ex.Message}", ex);
             }
-            var metrics = new Dictionary<string, object>(StringComparer.Ordinal);
-            if (frame.Header["metrics"] is JsonNode m && m.Kind == JsonKind.Object)
-                foreach (var kv in m.Members) metrics[kv.Key] = WorkerFrame.Value(kv.Value);
-            return new OperatorResult(outputs, metrics);
         }
 
         /// <summary>

@@ -164,9 +164,11 @@
   `IWorkerChannel`; `ArrowWorkerExecutor.Declare` and `WithCompute` register worker operators.
 - `DuckDbExecutionProvider` and `DuckDbSql`: query plans as DuckDB SQL, run in DuckDB-Wasm in a worker
   (`WebWorkerExecutor.UseDuckDb(moduleUrl)`; DuckDB is loaded from that URL, never bundled). Same rows
-  and order as the managed engine; plans it cannot translate stay managed. `QueryAsync` works without
-  threads.
-- `ProviderConformance`: a query corpus for checking execution providers against the managed engine.
+  and order as the managed engine; plans it cannot translate with the same meaning stay managed (text
+  ordering, `lower`/`upper`/`length`, `LIKE '_'`, float modulo and integer-vs-float comparisons are
+  among them). `QueryAsync` works without threads.
+- `ProviderConformance`: a query corpus (with non-ASCII text, integers beyond 2^53 and empty results)
+  for checking execution providers against the managed engine, and the plans a provider must decline.
 - `ArrowExchange.SchemaOf(Apache.Arrow.Schema)`.
 - `Tools~/webgl-smoke.sh`: builds a WebGL test scene with Unity in batch mode and runs it in headless
   Chromium (Playwright); not part of CI.
