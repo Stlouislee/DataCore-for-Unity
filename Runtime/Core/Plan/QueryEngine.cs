@@ -108,6 +108,17 @@ namespace AroAro.DataCore.Plan
 
         public bool TryGetNamed(string name, out PlanNode plan) => _named.TryGetValue(name, out plan);
 
+        internal ColumnCache ColumnCache { get; } = new ColumnCache();
+
+        /// <summary>
+        /// Most memory the columnar engine may keep for column vectors of unchanged datasets (default 256 MB;
+        /// 0 turns caching off). Vectors are rebuilt after a write.
+        /// </summary>
+        public long ColumnCacheBytes { get => ColumnCache.BudgetBytes; set { ColumnCache.BudgetBytes = Math.Max(0, value); if (value <= 0) ColumnCache.Clear(); } }
+
+        /// <summary>Memory the column cache holds now.</summary>
+        public long ColumnCacheUsedBytes => ColumnCache.Bytes;
+
         /// <summary>All saved named queries.</summary>
         public IReadOnlyDictionary<string, PlanNode> NamedQueries => new Dictionary<string, PlanNode>(_named, StringComparer.Ordinal);
 
@@ -400,7 +411,11 @@ namespace AroAro.DataCore.Plan
                     records = () => inner().Select(r => Security.Masking.Mask(r, masked));
                     detail += $" (masked: {string.Join(", ", masked)})";
                 }
-                PhysicalNode node = new DatasetScan(fields, records, detail);
+                // Full scans of committed data may reuse cached column vectors (never masked or in-transaction reads).
+                bool cacheable = masked.Count == 0 && _context.CurrentTransaction == null && detail.EndsWith(" full scan", StringComparison.Ordinal);
+                PhysicalNode node = cacheable
+                    ? new DatasetScan(fields, records, detail, _context.Name + "|" + dataset.Name + "|" + (s.Collection ?? ""), () => dataset.Version)
+                    : new DatasetScan(fields, records, detail);
                 if (residual != null) node = new FilterOp(node, exprs.CompilePredicate(residual, new Scope(fields), path), Describe(residual));
                 if (limit.HasValue) node = new LimitOp(node, limit, 0);
                 return node;

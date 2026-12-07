@@ -175,6 +175,76 @@ public class ColumnarTests : IDisposable
             Compare(Query.From("t").Where(w).Plan, w.ToString());
     }
 
+
+    // ── Aggregation, sorting, joins, distinct (9A-05) ─────────────
+
+    private static readonly string[] Numeric = { "i", "l", "d", "m", "u" };
+
+    [Fact]
+    public void Aggregates_Match_The_Row_Engine_For_Every_Key_And_Value_Type()
+    {
+        var aggs = new List<AggregateCall> { Agg.Count() };
+        foreach (var f in Numeric)
+            aggs.AddRange(new[] { Agg.Sum(f, "sum_" + f), Agg.Mean(f, "mean_" + f), Agg.Min(f, "min_" + f), Agg.Max(f, "max_" + f),
+                Agg.Variance(f, "var_" + f), Agg.Count(f, "n_" + f), Agg.CountDistinct(f), Agg.Median(f, "med_" + f) });
+        aggs.AddRange(new[] { Agg.Min("s", "min_s"), Agg.Max("ts", "max_ts"), Agg.CountDistinct("s") });
+        // The sum of l overflows int64 in some groups: both engines must fail alike, so sums of l run separately.
+        var safe = aggs.Where(a => a.Name != "sum_l" && a.Name != "mean_l").ToArray();
+        foreach (var keys in new[] { new string[0], new[] { "i" }, new[] { "l" }, new[] { "s" }, new[] { "b" }, new[] { "ts" }, new[] { "s", "b" }, new[] { "u", "s", "b" } })
+        {
+            Compare(Query.From("t").GroupBy(keys).Aggregate(safe).Plan, "group by " + string.Join(",", keys));
+            Compare(Query.From("t").Where(Query.Col("i") > 0).GroupBy(keys).Aggregate(Agg.Sum("l", "sum_l"), Agg.Mean("l", "mean_l")).Plan, "sum l by " + string.Join(",", keys));
+        }
+        Compare(Query.From("t").GroupBy(new NamedExpr("k", Query.Col("i") % 3)).Aggregate(Agg.Sum(Query.Col("d") * 2.0, "x")).Plan, "expression key");
+        Compare(Query.From("t").Where(Query.Col("i") > 1000).Aggregate(Agg.Count(), Agg.Sum("d", "x")).Plan, "global aggregate over no rows");
+    }
+
+    [Fact]
+    public void Sorts_Match_The_Row_Engine()
+    {
+        foreach (var f in new[] { "i", "l", "d", "m", "s", "b", "ts", "u" })
+            foreach (var desc in new[] { false, true })
+                foreach (var nullsFirst in new bool?[] { null, true, false })
+                    Compare(Query.From("t").OrderBy(new SortKey(Query.Col(f), desc, nullsFirst)).Plan, $"sort {f} desc={desc} nulls={nullsFirst}");
+        Compare(Query.From("t").OrderBy(new SortKey(Query.Col("s")), new SortKey(Query.Col("d"), true), new SortKey(Query.Col("id"))).Plan, "multi-key sort");
+        Compare(Query.From("t").Where(Query.Col("b")).OrderBy(new SortKey(Query.Col("l") * 2L)).Plan, "expression sort key");
+    }
+
+    [Fact]
+    public void Joins_Match_The_Row_Engine()
+    {
+        var dim = _ctx.Datasets.CreateTable("dim", Schema.Builder().Key("k", DataType.Int32).Add("s", DataType.String).Add("w", DataType.Float64).Build());
+        dim.InsertMany(Enumerable.Range(-30, 60).Select(k => (IDictionary<string, object>)new Dictionary<string, object> { ["k"] = k, ["s"] = k % 4 == 0 ? "alpha" : k % 4 == 1 ? "beta" : null, ["w"] = k * 0.5 }));
+        foreach (var kind in new[] { JoinKind.Inner, JoinKind.Left, JoinKind.Right, JoinKind.Full, JoinKind.Semi, JoinKind.Anti })
+        {
+            Compare(Query.From("t").Join(Query.From("dim", "d"), Query.Col("t.i").Eq(Query.Col("d.k")), kind).Plan, $"{kind} on int key");
+            Compare(Query.From("t").Where(Query.Col("l") > 0L).Join(Query.From("dim", "d"), Query.Col("t.s").Eq(Query.Col("d.s")) & (Query.Col("t.d") > Query.Col("d.w")), kind).Plan, $"{kind} on text key + condition");
+        }
+    }
+
+    [Fact]
+    public void Distinct_Matches_The_Row_Engine()
+    {
+        Compare(Query.From("t").Select("s", "b").Distinct().Plan, "distinct s,b");
+        Compare(Query.From("t").Select(new NamedExpr("k", Query.Col("i") % 5)).Distinct().GroupBy("k").Aggregate(Agg.Count()).Plan, "distinct then group");
+    }
+
+    [Fact]
+    public void Random_Grouped_Queries_Match_The_Row_Engine()
+    {
+        for (int seed = 0; seed < 100; seed++)
+        {
+            var g = new Gen(1000 + seed);
+            var r = new Random(seed);
+            var key = new[] { "i", "s", "b", "u" }[r.Next(4)];
+            var value = Numeric[r.Next(Numeric.Length)];
+            var plan = Query.From("t").Where(g.Predicate(2)).GroupBy(key)
+                .Aggregate(Agg.Count(), Agg.Sum(value, "sum"), Agg.Min(value, "min"), Agg.Max(value, "max"), Agg.Mean(value, "mean"))
+                .OrderBy(new SortKey(Query.Col(key))).Plan;
+            Compare(plan, $"seed {seed}: {plan.ToJsonText()}");
+        }
+    }
+
     // ── Semantics the kernels must keep ─────────────────────────
 
     [Fact]

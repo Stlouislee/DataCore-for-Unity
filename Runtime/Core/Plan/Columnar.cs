@@ -32,7 +32,8 @@ namespace AroAro.DataCore.Plan
     /// <summary>Values of one CLR value type, with a null mask and, when built from boxed values, the original boxes.</summary>
     internal sealed class Vec<T> : ColumnVector where T : struct
     {
-        public Vec(T[] values, bool[] nulls, object[] boxes) : base(values.Length) { Values = values; Nulls = nulls; Boxes = boxes; }
+        public Vec(T[] values, bool[] nulls, object[] boxes) : this(values.Length, values, nulls, boxes) { }
+        public Vec(int length, T[] values, bool[] nulls, object[] boxes) : base(length) { Values = values; Nulls = nulls; Boxes = boxes; }
         public readonly T[] Values;
         /// <summary>Null mask, or null when no value is missing.</summary>
         public readonly bool[] Nulls;
@@ -46,7 +47,7 @@ namespace AroAro.DataCore.Plan
     internal sealed class BoolVec : ColumnVector
     {
         private static readonly object True = true, False = false;
-        public BoolVec(int length) : base(length) { Values = new bool[length]; Nulls = new bool[length]; }
+        public BoolVec(int length) : base(length) { Values = Arena.Bools(length); Nulls = Arena.Bools(length); }
         public readonly bool[] Values;
         public readonly bool[] Nulls;
         public void Set(int i, object v)
@@ -76,6 +77,50 @@ namespace AroAro.DataCore.Plan
         public override bool IsNull(int i) => Value == null;
     }
 
+    /// <summary>
+    /// Scratch arrays for vectors that never leave the operator evaluating them (a filter's predicate):
+    /// handed out cleared, and reused for the next chunk after <see cref="Reset"/>. Anything else allocates.
+    /// </summary>
+    internal sealed class Arena
+    {
+        [ThreadStatic] private static Arena _current;
+
+        private readonly List<bool[]> _bools = new List<bool[]>();
+        private readonly List<int[]> _ints = new List<int[]>();
+        private readonly List<long[]> _longs = new List<long[]>();
+        private readonly List<double[]> _doubles = new List<double[]>();
+        private int _b, _i, _l, _d;
+
+        /// <summary>Makes this arena current for the calling thread until the returned scope ends.</summary>
+        public Scope Enter() { var s = new Scope(_current); _current = this; return s; }
+
+        /// <summary>No arena: what is evaluated now escapes (projections, keys kept by operators).</summary>
+        public static Scope None() { var s = new Scope(_current); _current = null; return s; }
+
+        public readonly struct Scope : IDisposable
+        {
+            private readonly Arena _previous;
+            public Scope(Arena previous) { _previous = previous; }
+            public void Dispose() => _current = _previous;
+        }
+
+        public void Reset() { _b = _i = _l = _d = 0; }
+
+        private static T[] Take<T>(List<T[]> pool, ref int used, int n)
+        {
+            if (n > Chunk.Size) return new T[n];
+            if (used == pool.Count) pool.Add(new T[Chunk.Size]);
+            var a = pool[used++];
+            Array.Clear(a, 0, n);
+            return a;
+        }
+
+        public static bool[] Bools(int n) { var a = _current; return a == null ? new bool[n] : Take(a._bools, ref a._b, n); }
+        public static int[] Ints(int n) { var a = _current; return a == null ? new int[n] : Take(a._ints, ref a._i, n); }
+        public static long[] Longs(int n) { var a = _current; return a == null ? new long[n] : Take(a._longs, ref a._l, n); }
+        public static double[] Doubles(int n) { var a = _current; return a == null ? new double[n] : Take(a._doubles, ref a._d, n); }
+    }
+
     /// <summary>Up to <see cref="Size"/> rows in columns, with the active rows named by <see cref="Sel"/>.</summary>
     internal sealed class Chunk
     {
@@ -103,6 +148,56 @@ namespace AroAro.DataCore.Plan
             for (int c = 0; c < r.Length; c++) r[c] = Columns[c].Get(i);
             return r;
         }
+    }
+
+    /// <summary>
+    /// Column vectors of full dataset scans, kept per snapshot so repeated queries on an unchanged dataset
+    /// do not rebuild them. An entry is valid while the dataset hands out the same immutable snapshot at
+    /// the same version; a write replaces the snapshot, so the next scan rebuilds. Bounded by a byte
+    /// budget, least recently used first out.
+    /// </summary>
+    internal sealed class ColumnCache
+    {
+        private sealed class Entry { public object Snapshot; public long Version; public List<Chunk> Chunks; public long Bytes; public long Used; }
+        private readonly Dictionary<string, Entry> _entries = new Dictionary<string, Entry>(StringComparer.Ordinal);
+        private long _bytes, _clock;
+
+        /// <summary>Most bytes all entries may hold (default 256 MB; 0 turns the cache off).</summary>
+        public long BudgetBytes { get; set; } = 256L * 1024 * 1024;
+        public long Bytes { get { lock (_entries) return _bytes; } }
+        public int Count { get { lock (_entries) return _entries.Count; } }
+
+        public List<Chunk> TryGet(string key, object snapshot, long version)
+        {
+            lock (_entries)
+            {
+                if (!_entries.TryGetValue(key, out var e)) return null;
+                if (!ReferenceEquals(e.Snapshot, snapshot) || e.Version != version) { Remove(key, e); return null; }
+                e.Used = ++_clock;
+                return e.Chunks;
+            }
+        }
+
+        public void Put(string key, object snapshot, long version, List<Chunk> chunks, long bytes)
+        {
+            lock (_entries)
+            {
+                if (_entries.TryGetValue(key, out var old)) Remove(key, old);
+                if (bytes > BudgetBytes) return;
+                while (_bytes + bytes > BudgetBytes && _entries.Count > 0)
+                {
+                    string lru = null; Entry le = null;
+                    foreach (var kv in _entries) if (le == null || kv.Value.Used < le.Used) { lru = kv.Key; le = kv.Value; }
+                    Remove(lru, le);
+                }
+                _entries[key] = new Entry { Snapshot = snapshot, Version = version, Chunks = chunks, Bytes = bytes, Used = ++_clock };
+                _bytes += bytes;
+            }
+        }
+
+        public void Clear() { lock (_entries) { _entries.Clear(); _bytes = 0; } }
+
+        private void Remove(string key, Entry e) { _entries.Remove(key); _bytes -= e.Bytes; }
     }
 
     internal static class Columnar
@@ -186,7 +281,7 @@ namespace AroAro.DataCore.Plan
             if (v is Vec<long> vl && vl.Nulls == null) return sel;
             if (v is Vec<double> vd && vd.Nulls == null) return sel;
             if (v is Vec<int> vi && vi.Nulls == null) return sel;
-            var output = new int[n];
+            var output = Arena.Ints(n);
             int m = 0;
             for (int k = 0; k < n; k++) { int i = sel == null ? k : sel[k]; if (!v.IsNull(i)) output[m++] = i; }
             n = m;
@@ -196,7 +291,7 @@ namespace AroAro.DataCore.Plan
         /// <summary>The selected rows where <paramref name="v"/> is (<paramref name="keepTrue"/>) or is not false/true, for AND/OR short-circuits.</summary>
         public static int[] Where(ColumnVector v, int[] sel, ref int n, Func<object, bool> keep)
         {
-            var output = new int[n];
+            var output = Arena.Ints(n);
             int m = 0;
             for (int k = 0; k < n; k++) { int i = sel == null ? k : sel[k]; if (keep(v.Get(i))) output[m++] = i; }
             n = m;
@@ -212,19 +307,38 @@ namespace AroAro.DataCore.Plan
                 case Vec<long> l: return l.Values;
                 case Vec<int> iv:
                     {
-                        var a = new long[iv.Length];
+                        var a = Arena.Longs(iv.Length);
                         for (int k = 0; k < n; k++) { int i = sel == null ? k : sel[k]; a[i] = iv.Values[i]; }
                         return a;
                     }
                 case ConstVec c when c.Value is long || c.Value is int:
                     {
                         long x = c.Value is long cl ? cl : (int)c.Value;
-                        var a = new long[c.Length];
+                        var a = Arena.Longs(c.Length);
                         for (int k = 0; k < n; k++) a[sel == null ? k : sel[k]] = x;
                         return a;
                     }
             }
             return null;
+        }
+
+        // ── Column cache (9A-04) ───────────────────────────────────────
+
+        /// <summary>Approximate bytes a chunk's vectors hold (values, masks and box arrays; not the boxed objects, which the records own).</summary>
+        public static long Bytes(Chunk ch)
+        {
+            long b = 0;
+            foreach (var c in ch.Columns)
+                b += c switch
+                {
+                    Vec<long> v => v.Length * (8L + (v.Boxes != null ? 8 : 0) + (v.Nulls != null ? 1 : 0)),
+                    Vec<double> v => v.Length * (8L + (v.Boxes != null ? 8 : 0) + (v.Nulls != null ? 1 : 0)),
+                    Vec<int> v => v.Length * (4L + (v.Boxes != null ? 8 : 0) + (v.Nulls != null ? 1 : 0)),
+                    Vec<decimal> v => v.Length * (16L + (v.Boxes != null ? 8 : 0) + (v.Nulls != null ? 1 : 0)),
+                    Vec<DateTimeOffset> v => v.Length * (16L + (v.Boxes != null ? 8 : 0) + (v.Nulls != null ? 1 : 0)),
+                    _ => c.Length * 9L
+                };
+            return b;
         }
 
         public static double[] Doubles(ColumnVector v, int[] sel, int n, bool widen)
@@ -233,15 +347,15 @@ namespace AroAro.DataCore.Plan
             {
                 case Vec<double> d: return d.Values;
                 case ConstVec c when c.Value is double:
-                    { double x = (double)c.Value; var a = new double[c.Length]; for (int k = 0; k < n; k++) a[sel == null ? k : sel[k]] = x; return a; }
+                    { double x = (double)c.Value; var a = Arena.Doubles(c.Length); for (int k = 0; k < n; k++) a[sel == null ? k : sel[k]] = x; return a; }
             }
             if (!widen) return null;
             switch (v)
             {
-                case Vec<long> l: { var a = new double[l.Length]; for (int k = 0; k < n; k++) { int i = sel == null ? k : sel[k]; a[i] = l.Values[i]; } return a; }
-                case Vec<int> iv: { var a = new double[iv.Length]; for (int k = 0; k < n; k++) { int i = sel == null ? k : sel[k]; a[i] = iv.Values[i]; } return a; }
+                case Vec<long> l: { var a = Arena.Doubles(l.Length); for (int k = 0; k < n; k++) { int i = sel == null ? k : sel[k]; a[i] = l.Values[i]; } return a; }
+                case Vec<int> iv: { var a = Arena.Doubles(iv.Length); for (int k = 0; k < n; k++) { int i = sel == null ? k : sel[k]; a[i] = iv.Values[i]; } return a; }
                 case ConstVec c when c.Value is long || c.Value is int:
-                    { double x = c.Value is long cl ? cl : (int)c.Value; var a = new double[c.Length]; for (int k = 0; k < n; k++) a[sel == null ? k : sel[k]] = x; return a; }
+                    { double x = c.Value is long cl ? cl : (int)c.Value; var a = Arena.Doubles(c.Length); for (int k = 0; k < n; k++) a[sel == null ? k : sel[k]] = x; return a; }
             }
             return null;
         }
@@ -249,7 +363,7 @@ namespace AroAro.DataCore.Plan
         private static T[] Exact<T>(ColumnVector v, int[] sel, int n) where T : struct
         {
             if (v is Vec<T> t) return t.Values;
-            if (v is ConstVec c && c.Value is T x) { var a = new T[c.Length]; for (int k = 0; k < n; k++) a[sel == null ? k : sel[k]] = x; return a; }
+            if (v is ConstVec c && c.Value is T x) { var a = new T[c.Length]; for (int k = 0; k < n; k++) a[sel == null ? k : sel[k]] = x; return a; } // rare types: plain allocation
             return null;
         }
 
@@ -276,6 +390,7 @@ namespace AroAro.DataCore.Plan
         {
             var r = new BoolVec(length);
             for (int i = 0; i < length; i++) r.Nulls[i] = true;
+            if (b is ConstVec cb && cb.Value != null && ScalarCompare(op, a, cb.Value, sel, n, r)) return r;
             bool done =
                 TypedCompare(op, Longs(a, sel, n), Longs(b, sel, n), b, sel, n, r) ||
                 TypedCompare(op, Exact<double>(a, sel, n), Exact<double>(b, sel, n), b, sel, n, r) ||
@@ -313,6 +428,31 @@ namespace AroAro.DataCore.Plan
             _ => c >= 0
         };
 
+        /// <summary>Column against a constant of the same family, compared on the unboxed scalar.</summary>
+        private static bool ScalarCompare(BinaryOperator op, ColumnVector a, object c, int[] sel, int n, BoolVec r)
+        {
+            switch (a)
+            {
+                case Vec<long> l when c is long || c is int: Scalar(op, l.Values, c is long cl ? cl : (int)c, sel, n, r); return true;
+                case Vec<int> iv when c is int ci: Scalar(op, iv.Values, ci, sel, n, r); return true;
+                case Vec<int> iv when c is long cl2: Scalar(op, Longs(iv, sel, n), cl2, sel, n, r); return true;
+                case Vec<double> d when c is double cd: Scalar(op, d.Values, cd, sel, n, r); return true;
+                case Vec<decimal> m when c is decimal cm: Scalar(op, m.Values, cm, sel, n, r); return true;
+                case Vec<DateTimeOffset> t when c is DateTimeOffset ct: Scalar(op, t.Values, ct, sel, n, r); return true;
+            }
+            return false;
+        }
+
+        private static void Scalar<T>(BinaryOperator op, T[] x, T c, int[] sel, int n, BoolVec r) where T : IComparable<T>
+        {
+            for (int k = 0; k < n; k++)
+            {
+                int i = sel == null ? k : sel[k];
+                r.Values[i] = Holds(op, x[i].CompareTo(c));
+                r.Nulls[i] = false;
+            }
+        }
+
         private static bool[] NullsOf(ColumnVector v) => v switch { Vec<long> l => l.Nulls, Vec<int> i => i.Nulls, Vec<double> d => d.Nulls, Vec<decimal> m => m.Nulls, Vec<DateTimeOffset> t => t.Nulls, _ => null };
 
         // For same-typed values, the row engine's equality is CompareTo == 0 and its order is CompareTo
@@ -320,6 +460,17 @@ namespace AroAro.DataCore.Plan
         private static bool TypedCompare<T>(BinaryOperator op, T[] x, T[] y, ColumnVector bv, int[] sel, int n, BoolVec r) where T : IComparable<T>
         {
             if (x == null || y == null) return false;
+            if (bv is ConstVec) // column against a constant: compare with the scalar
+            {
+                T c = y[sel == null ? 0 : sel[0]];
+                for (int k = 0; k < n; k++)
+                {
+                    int i = sel == null ? k : sel[k];
+                    r.Values[i] = Holds(op, x[i].CompareTo(c));
+                    r.Nulls[i] = false;
+                }
+                return true;
+            }
             for (int k = 0; k < n; k++)
             {
                 int i = sel == null ? k : sel[k];
@@ -356,8 +507,8 @@ namespace AroAro.DataCore.Plan
                 var y = x != null ? Doubles(b, sel, n, true) : null;
                 if (x != null && y != null)
                 {
-                    var values = new double[length];
-                    var nulls = new bool[length];
+                    var values = Arena.Doubles(length);
+                    var nulls = Arena.Bools(length);
                     for (int i = 0; i < length; i++) nulls[i] = true;
                     bool[] an = NullsOf(a), bn = NullsOf(b);
                     object ac = (a as ConstVec)?.Value, bc = (b as ConstVec)?.Value;
@@ -380,7 +531,7 @@ namespace AroAro.DataCore.Plan
                         values[i] = v;
                         nulls[i] = false;
                     }
-                    return new Vec<double>(values, nulls, null);
+                    return new Vec<double>(length, values, nulls, null);
                 }
             }
             else if (type.Kind == DataTypeKind.Int64 && op != BinaryOperator.Divide)
@@ -389,8 +540,8 @@ namespace AroAro.DataCore.Plan
                 var y = x != null ? Longs(b, sel, n) : null;
                 if (x != null && y != null)
                 {
-                    var values = new long[length];
-                    var nulls = new bool[length];
+                    var values = Arena.Longs(length);
+                    var nulls = Arena.Bools(length);
                     for (int i = 0; i < length; i++) nulls[i] = true;
                     bool[] an = NullsOf(a), bn = NullsOf(b);
                     for (int k = 0; k < n; k++)
@@ -412,7 +563,7 @@ namespace AroAro.DataCore.Plan
                         catch (OverflowException) { TypeRules.Apply(op, p, q, type); throw; } // the row engine's error
                         nulls[i] = false;
                     }
-                    return new Vec<long>(values, nulls, null);
+                    return new Vec<long>(length, values, nulls, null);
                 }
             }
             var output = new object[length];

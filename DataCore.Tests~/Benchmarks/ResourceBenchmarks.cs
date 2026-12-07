@@ -70,6 +70,40 @@ public class ResourceBenchmarks
     }
 
     [Fact]
+    public void Columnar_Execution_Is_Faster_Than_Row_By_Row_And_Allocates_Less()
+    {
+        using var ctx = DataContext.Create();
+        var t = ctx.Datasets.CreateTable("facts", Schema.Builder().Key("id", DataType.Int64).Add("v", DataType.Float64).Add("q", DataType.Int64).Add("tag", DataType.String).Build());
+        var tags = Enumerable.Range(0, 7).Select(i => "t" + i).ToArray();
+        t.InsertMany(Enumerable.Range(0, 1_000_000).Select(i => (IDictionary<string, object>)new Dictionary<string, object> { ["id"] = (long)i, ["v"] = (double)(i % 1000), ["q"] = (long)(i % 37), ["tag"] = tags[i % 7] }));
+        var plan = Query.From("facts").Where(Query.Col("v") < 500.0 & Query.Col("q") > 3L)
+            .GroupBy("tag").Aggregate(Agg.Count(), Agg.Sum("v", "sum"), Agg.Mean("q", "mean"), Agg.Max("v", "max")).Plan;
+
+        (double Ms, long Bytes, QueryResult Result) Measure(bool columnar)
+        {
+            var options = new QueryOptions { Columnar = columnar };
+            ctx.Queries.Execute(plan, options: options); // warm up
+            var best = double.MaxValue; long bytes = long.MaxValue; QueryResult r = null;
+            for (int i = 0; i < 3; i++)
+            {
+                long a0 = GC.GetAllocatedBytesForCurrentThread();
+                var sw = Stopwatch.StartNew();
+                r = ctx.Queries.Execute(plan, options: options);
+                best = Math.Min(best, sw.Elapsed.TotalMilliseconds);
+                bytes = Math.Min(bytes, GC.GetAllocatedBytesForCurrentThread() - a0);
+            }
+            return (best, bytes, r);
+        }
+        var row = Measure(false);
+        var col = Measure(true);
+        _out.WriteLine($"1,000,000-row filter + aggregate: row {row.Ms:0} ms / {row.Bytes / 1024 / 1024} MB allocated, columnar {col.Ms:0} ms / {col.Bytes / 1024 / 1024} MB allocated ({row.Ms / col.Ms:0.0}x faster)");
+        Assert.Equal(row.Result.Count, col.Result.Count);
+        for (int i = 0; i < row.Result.Count; i++) Assert.Equal(row.Result.Rows[i], col.Result.Rows[i]);
+        Assert.True(row.Ms / col.Ms >= 3, $"columnar only {row.Ms / col.Ms:0.0}x faster");
+        Assert.True(col.Bytes * 2 < row.Bytes, "columnar should allocate well under half as much");
+    }
+
+    [Fact]
     public void Continuous_Streams_Keep_Bounded_State_And_Constant_Cost_Per_Batch()
     {
         using var ctx = DataContext.Create();

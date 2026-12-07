@@ -29,6 +29,19 @@ namespace AroAro.DataCore.Plan
         object Result();
     }
 
+    /// <summary>
+    /// Built-in accumulators that take unboxed numbers from column chunks. Each method does exactly what
+    /// <see cref="IAccumulator.Add"/> does for a boxed <c>long</c> or <c>double</c>.
+    /// </summary>
+    internal interface ITypedAccumulator
+    {
+        void AddLong(long value);
+        void AddDouble(double value);
+
+        /// <summary>Keeps an input value as its result (min, max), so it must only be fed the column's own CLR type.</summary>
+        bool KeepsValue { get; }
+    }
+
     /// <summary>An aggregate function (SPEC §7.1 聚合, including custom aggregates).</summary>
     public interface IAggregateFunction
     {
@@ -491,10 +504,13 @@ namespace AroAro.DataCore.Plan
             public IAccumulator CreateAccumulator(DataType argType) => _create();
         }
 
-        private sealed class CountAcc : IAccumulator
+        private sealed class CountAcc : IAccumulator, ITypedAccumulator
         {
+            public bool KeepsValue => false;
             private long _n;
             public void Add(object v) { if (v != null || v == CountRows.Marker) _n++; }
+            public void AddLong(long v) => _n++;
+            public void AddDouble(double v) => _n++;
             public object Result() => _n;
         }
 
@@ -506,8 +522,16 @@ namespace AroAro.DataCore.Plan
         }
 
         /// <summary>Exact sums: integers in checked int64, decimals in decimal, floats with Kahan–Neumaier compensation.</summary>
-        private sealed class SumAcc : IAccumulator
+        private sealed class SumAcc : IAccumulator, ITypedAccumulator
         {
+            public bool KeepsValue => false;
+            public void AddDouble(double d) { AddFloat(d); _kind = 3; }
+            public void AddLong(long v)
+            {
+                try { _int = checked(_int + v); }
+                catch (OverflowException) { throw new QueryExecutionException("Integer overflow in sum; cast the values to decimal."); }
+                _kind = Math.Max(_kind, 1);
+            }
             private long _int; private decimal _dec; private double _sum, _comp;
             private int _kind; // 0 none, 1 int, 2 decimal, 3 float
             public void Add(object v)
@@ -539,11 +563,14 @@ namespace AroAro.DataCore.Plan
             };
         }
 
-        private sealed class MeanAcc : IAccumulator
+        private sealed class MeanAcc : IAccumulator, ITypedAccumulator
         {
+            public bool KeepsValue => false;
             private readonly SumAcc _sum = new SumAcc();
             private long _n;
             private bool _decimal = true;
+            public void AddLong(long v) { _decimal = false; _sum.AddLong(v); _n++; }
+            public void AddDouble(double v) { _decimal = false; _sum.AddDouble(v); _n++; }
             public void Add(object v)
             {
                 if (v == null) return;
@@ -558,23 +585,32 @@ namespace AroAro.DataCore.Plan
             }
         }
 
-        private sealed class ExtremeAcc : IAccumulator
+        private sealed class ExtremeAcc : IAccumulator, ITypedAccumulator
         {
+            public bool KeepsValue => true;
             private readonly int _sign; private object _best;
             public ExtremeAcc(int sign) { _sign = sign; }
+            // Only fed from int64 / float64 columns, so the kept value has the column's CLR type.
+            public void AddLong(long v) { if (_best == null || (_best is long b ? _sign * v.CompareTo(b) > 0 : _sign * DataValues.Compare(v, _best) > 0)) _best = v; }
+            public void AddDouble(double v) { if (_best == null || (_best is double b ? _sign * v.CompareTo(b) > 0 : _sign * DataValues.Compare(v, _best) > 0)) _best = v; }
             public void Add(object v) { if (v != null && (_best == null || _sign * DataValues.Compare(v, _best) > 0)) _best = v; }
             public object Result() => _best;
         }
 
         /// <summary>Welford's algorithm, sample (n − 1) variance.</summary>
-        private sealed class VarianceAcc : IAccumulator
+        private sealed class VarianceAcc : IAccumulator, ITypedAccumulator
         {
+            public bool KeepsValue => false;
             private readonly bool _sqrt; private long _n; private double _mean, _m2;
             public VarianceAcc(bool sqrt) { _sqrt = sqrt; }
+            public void AddLong(long v) => AddDouble(v);
             public void Add(object v)
             {
                 if (v == null) return;
-                double x = TypeRules.ToDouble(v);
+                AddDouble(TypeRules.ToDouble(v));
+            }
+            public void AddDouble(double x)
+            {
                 _n++;
                 double d = x - _mean;
                 _mean += d / _n;

@@ -316,7 +316,7 @@ namespace AroAro.DataCore.Plan
                             int m = n;
                             var rest = Columnar.Where(x, sel, ref m, undecided);
                             var y = Columnar.Eval(r, ch, rest, m);
-                            var open = new bool[ch.Count];
+                            var open = Arena.Bools(ch.Count);
                             for (int k = 0; k < m; k++) open[rest[k]] = true;
                             for (int k = 0; k < n; k++)
                             {
