@@ -1,0 +1,28 @@
+{
+  "name": "AroAro.DataCore.Entities",
+  "rootNamespace": "AroAro.DataCore.Ecs",
+  "references": [
+    "AroAro.DataCore.Core",
+    "AroAro.DataCore.Unity",
+    "Unity.Entities",
+    "Unity.Collections",
+    "Unity.Mathematics"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": true,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [
+    "DATACORE_ENTITIES"
+  ],
+  "versionDefines": [
+    {
+      "name": "com.unity.entities",
+      "expression": "1.0.0",
+      "define": "DATACORE_ENTITIES"
+    }
+  ],
+  "noEngineReferences": false
+}

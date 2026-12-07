@@ -385,6 +385,58 @@ var report = dc.Validation.Run();                    // issues also land in the 
 `McpServer` serves them over MCP (stdio) and `HttpApiAdapter` over HTTP. Agents act as a principal like
 anyone else, so policies, masking and audit apply to them too.
 
+## Drive ECS entities from a view
+
+Install `com.unity.entities` (1.0 or newer) and the optional `AroAro.DataCore.Entities` assembly compiles
+(namespace `AroAro.DataCore.Ecs`). A sync keeps one entity per view row, identified by a key field:
+
+```csharp
+public struct Machine : IComponentData { public float Temperature; public int Line; }
+public struct Hot : IComponentData { }   // a tag your systems query
+
+var map = new EntityFieldMap<Machine>()
+    .Float("temperature", (ref Machine m, float v) => m.Temperature = v)
+    .Int("line", (ref Machine m, int v) => m.Line = v);
+var hot = dc.Views.Define("hot", Query.From("machines").Where("temperature", CompareOp.Greater, 60.0).Plan);
+var sync = new DataViewEntitySync<Machine>(world, dc, hot, "machine_id", map,
+    new EntitySyncOptions { ExtraComponents = new[] { ComponentType.ReadWrite<Hot>() } });
+
+var selection = dc.Selections.Create("picked");
+var picked = new EntitySelectionSync<DataSelected>(sync, selection);
+
+// each frame, on the main thread (or DataCoreEntitySyncSystem.Register(sync) then Register(picked)):
+sync.Update();     // EntitySyncStats: Mode, Created, Updated, Destroyed, Elapsed
+picked.Update();
+```
+
+- **Updates.** New rows create entities, removed rows (deleted, or filtered out) destroy them, and only
+  rows whose component value changed are written. Entities are created and destroyed in batches; values
+  are written through an `EntityCommandBuffer` played back once per full comparison or per change set.
+  Extra components get default values (so do not add `LocalTransform` this way without setting it: its
+  default scale is 0). An entity destroyed outside the sync, or stripped of the mapped component, is
+  re-created when its row is next written or on the next full comparison.
+- **Change sets or full comparison.** The sync follows a table's change sets, evaluating only the changed
+  records, when the view scans one table (not a view, named query, source or graph) under filters,
+  projections and computed fields that use only the row (no parameters, selections, subqueries,
+  non-deterministic functions or qualified columns), and the key field is the table's single primary key
+  or a unique field, passed through unchanged (`sync.FollowsChangeSets`). Any other view is compared with
+  the entities by key on each new result (a duplicate key: the last row wins). Replacements, schema
+  changes, version gaps and more than `MaxPendingChangeSets` waiting change sets fall back to a full
+  comparison; a result older than what is already applied is never applied.
+  `EntitySyncOptions.UseChangeSets = false` forces the full comparison.
+- **Selections.** `EntitySelectionSync<TTag>` tags the entities of selected rows (graph selections: their
+  node ids; predicate, range and composite selections are evaluated over the view's current rows). When
+  your systems add or remove the tag, a point or empty selection becomes the tagged keys and a graph
+  selection gets them as node ids, keeping its edge ids; ids without an entity stay selected. Predicate,
+  range and composite selections are not converted into id lists: they stay as they are and the tags are
+  put back to match them. The sync remembers what it wrote on each side, per entity, so its own changes
+  are not read back and an entity re-created for a selected row is tagged again. If both sides changed
+  between two updates, the selection wins.
+- **`DataCoreEntitySyncSystem`** updates the syncs registered for its world each frame; a sync that throws
+  is logged and the others still run; disposed syncs are refused and dropped; registrations end with the
+  world and on domain reload.
+- Disposing a sync ends its subscriptions and, by default, destroys its entities.
+
 ## Use the editor
 
 **Window → DataCore → Studio** (or any tool under **Window → DataCore**). Pick a live context while

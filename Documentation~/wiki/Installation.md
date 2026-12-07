@@ -27,6 +27,7 @@ To pin a version, append a tag or commit: `…DataCore-for-Unity.git#<tag-or-sha
 | Unity | 2021.3 or newer; tested on 6000.4 |
 | Required module | `com.unity.modules.unitywebrequest` (declared by the package; Unity adds it) |
 | Optional | `com.unity.modules.uielements` on Unity 2023.2+ enables the UI Toolkit data sources |
+| Optional | `com.unity.entities` 1.0+ enables `AroAro.DataCore.Entities` (tested with 1.5.0 on 6000.2, and on 6000.4 with its built-in 6.4.0, which Unity 6.4 substitutes for registry versions) |
 | Scripting backends | Mono and IL2CPP. Core uses no reflection, threads or raw I/O, so it is safe under IL2CPP and WebGL |
 
 ## Assemblies
@@ -37,6 +38,7 @@ To pin a version, append a tag or commit: `…DataCore-for-Unity.git#<tag-or-sha
 | `AroAro.DataCore.LiteDb` | The LiteDB storage provider | none |
 | `AroAro.DataCore.Runtime` | Managed file system, HTTP client transport, WebSocket/SSE, Arrow IPC, DataFrame interop | none |
 | `AroAro.DataCore.Unity` | Components, bindings, the Unity host (logging, paths, main thread, frame pump, network), browser storage | UnityEngine |
+| `AroAro.DataCore.Entities` | Optional ECS integration: views → entities, selections ↔ tag components. Compiles only when `com.unity.entities` (1.0 or newer) is installed; the package does not depend on it | Unity.Entities, Unity.Collections, Unity.Mathematics |
 | `AroAro.DataCore.AgentAdapters` | MCP server and HTTP API for agents (opt-in, not auto-referenced) | none |
 | `AroAro.DataCore.Editor` | DataCore Studio and inspectors | UnityEditor |
 

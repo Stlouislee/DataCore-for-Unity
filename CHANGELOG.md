@@ -90,6 +90,17 @@
   WriteBack permission, and is audited.
 - **OPC UA through the Gateway**: documented bridge pattern (Usage-Guides). Clients use
   `GatewayConnector` and streams only; there is no OPC UA code in the package.
+- **ECS integration** (optional assembly `AroAro.DataCore.Entities`, namespace `AroAro.DataCore.Ecs`;
+  compiles only when `com.unity.entities` 1.0+ is installed — the package gains no dependency):
+  - `DataViewEntitySync<T>`: one entity per view row, keyed by a field; typed field → component mapping
+    (`EntityFieldMap<T>`); creates, writes only changed values, destroys removed rows; follows the
+    table's change sets for row-by-row views of a table keyed by its unique key, compares results by
+    key otherwise; never applies a result older than what it applied; re-creates entities destroyed
+    outside it.
+  - `EntitySelectionSync<TTag>` (default tag `DataSelected`): selection ↔ tagged entities, both ways,
+    without feedback loops; graph selections stay graph selections, predicate/range/composite
+    selections are not converted to id lists.
+  - `DataCoreEntitySyncSystem` updates the syncs registered for its world each frame.
 
 ### Behaviour changes
 - SQL sources in Synchronization mode now write updates and deletes back instead of refusing them.
@@ -132,6 +143,10 @@
   - Configuration errors (missing credential, bad settings) stop a subscription with `Failed`.
   - A second live subscription under a fixed `client_id` is refused.
   - Writes are bounded by `ConnectionOptions.Timeout` (default 30 s).
+
+### Tooling
+- `Tools~/unity-test.sh` honours `DATACORE_UNITY_HOST` (host project directory) and
+  `DATACORE_UNITY_PACKAGES` (extra host packages, e.g. `com.unity.entities@1.5.0`).
 
 ## 0.15.0 (P8 — sync, security, editor, platforms)
 
