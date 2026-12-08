@@ -47,6 +47,34 @@
 - Files with the extensions above, which Unity imported as plain files (`DefaultAsset`), are now imported as
   `DataAsset`s. A file that does not parse still imports, with its issues on the asset and a warning.
 
+### Content validation and build integration (P10 F)
+- `ContentValidator` (Core, `AroAro.DataCore.Tooling`) checks content for a target platform without running
+  the app, returning the same `PlatformIssue`s as `PlatformValidator`. It reads content lists (`ContentSet` of
+  `ContentItem`s: location, optional source, kind, dataset, platforms; JSON `datacore-content`), definitions,
+  packs (`.dcpack`), project folders and manifests. Rules: locations (`Assets/` paths, shipped files placed in
+  `persistent:`, missing files, escaping paths, protocols the target lacks), size budgets (`ContentBudget.For`:
+  Android 150 MB total / 64 MB in memory, WebGL 128 MB in memory; warnings by default), formats (no reader, or
+  the file does not parse), connections (connector, protocol and fallback/cache locations available on the
+  target; `credential_key`s have a secret when a store is given), secrets (secret-named options, URL user info,
+  secret query parameters, known token formats, connection-string passwords, secret-named columns and JSON
+  members; values are never shown, only their length), sensitive fields shipped in the clear, and schema
+  compatibility (data against its declared table; new definitions against the released ones, with the
+  migration listed).
+- `DataContentBuild.Prepare(target, options)` / `Cleanup(report)` (Editor): check the declared content, copy
+  each source to its `shipped:/` location under `StreamingAssets/DataCore`, write `manifest.json`, check every
+  shipped file, write `Library/DataCore/LastBuild.json` and log a one-line summary. At level `Error` (default)
+  errors throw `BuildFailedException` and nothing placed is left behind; `Warn` logs, `Off` skips the checks.
+  Files already in StreamingAssets are kept (a different file at a placed path is refused), and a build that
+  was not cleaned up is cleaned before the next one. Content is declared in Project Settings → DataCore
+  (`DataContentSettings`, `ProjectSettings/DataCoreContent.asset`: items or a content-list file, root, level,
+  budget overrides, content version, released definitions), with `DataContentBuild.Register` or with
+  `DataContentBuild.AddProvider`. The build hook is always registered and does nothing when nothing is declared.
+- `DataContentCli` for CI: `-executeMethod AroAro.DataCore.Editor.DataContentCli.Run validate|prepare|cleanup|pack|snapshot`
+  with `--target`, `--content`, `--project`, `--out`, `--source` …; exit codes 0 (ok), 1 (content errors or
+  failure), 2 (usage).
+- The Studio Platform tab shows context issues and content issues together (`PlatformChecks.Run/Draw`) and
+  works without a context. New menu `Tools/DataCore/Validate Content`.
+
 ### Snapshots, offline fallback and content updates (P10 G)
 - `SourceSnapshot.CaptureAsync(context, source, fileSystem, path, format = "parquet")` writes a registered
   source's current data to a file (Reference/CachedReference sources are read from the source; other modes

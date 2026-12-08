@@ -9,7 +9,7 @@
 set -e
 PLATFORM=${1:-PlayMode}
 VER=${2:-6000.4.0f1}
-FILTER=${3:-AroAro.DataCore.Tests.UnityComponentTests|AroAro.DataCore.Tests.UnityPlatformTests|AroAro.DataCore.Tests.ShippedContentTests|AroAro.DataCore.Tests.StudioTests|AroAro.DataCore.Tests.EditorProjectTests|AroAro.DataCore.Tests.EditorProjectReviewTests}
+FILTER=${3:-AroAro.DataCore.Tests.UnityComponentTests|AroAro.DataCore.Tests.UnityPlatformTests|AroAro.DataCore.Tests.ShippedContentTests|AroAro.DataCore.Tests.StudioTests|AroAro.DataCore.Tests.EditorProjectTests|AroAro.DataCore.Tests.EditorProjectReviewTests|AroAro.DataCore.Tests.ContentBuildTests}
 REPO=$(cd "$(dirname "$0")/.." && pwd -W 2>/dev/null || pwd)
 HOST=${DATACORE_UNITY_HOST:-${TMPDIR:-/tmp}/datacore-unity-host}
 mkdir -p "$HOST/Assets" "$HOST/Packages"
@@ -29,7 +29,7 @@ rm -f "$RESULTS"
 if [ ! -f "$RESULTS" ]; then grep "error CS" "$HOST/test.log" | sort -u; echo "no test results (see $HOST/test.log)"; exit 1; fi
 grep -o '<test-run [^>]*' "$RESULTS" | grep -o '\(total\|passed\|failed\|skipped\)="[0-9]*"' | tr '\n' ' '; echo
 if grep -q 'result="Failed"' "$RESULTS"; then
-  python - "$RESULTS" <<'PY'
+  PYTHONIOENCODING=utf-8 python - "$RESULTS" <<'PY'
 import sys, xml.etree.ElementTree as ET
 for t in ET.parse(sys.argv[1]).iter('test-case'):
     if t.get('result') == 'Failed':
