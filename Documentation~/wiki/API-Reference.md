@@ -96,7 +96,7 @@ your IDE shows them.
 - Streaming (`AroAro.DataCore.Streaming`): `DataStream`, `StreamOptions`, `StreamReplay`, `TimeRange`.
 - Workspaces (`AroAro.DataCore.Workspaces`):
   - `Workspace` and `MergeOptions`: `Checkpoint`, `Rollback`, `CompareToBase`, `Publish`, `ComputeAsync`, `SaveAsync`;
-  - `DataProject`: `Save`, `Open`;
+  - `DataProject`: `Save` (with `ProjectSaveOptions`), `Open` (with `out problems`); projects keep sources (format 2);
   - `ProjectExchange`: `Pack`, `Unpack` and their async forms;
   - `InMemoryFileSystem`;
   - content updates: `ContentUpdater.CheckAsync`, `ApplyAsync`, `Installed`, `SignManifest`, with

@@ -205,6 +205,9 @@ namespace AroAro.DataCore.Model
         public string ProjectPath { get; internal set; }
         internal AroAro.DataCore.Platform.IFileSystem ProjectFileSystem { get; set; }
 
+        /// <summary>Saved sources a project open could not register (kept as saved, so the next save does not drop them).</summary>
+        internal Dictionary<string, AroAro.DataCore.Serialization.JsonNode> UnrestoredConnections { get; } = new Dictionary<string, AroAro.DataCore.Serialization.JsonNode>(StringComparer.Ordinal);
+
         private AroAro.DataCore.Models.DataModelRegistry _models;
         private AroAro.DataCore.Models.AssetStore _assets;
 

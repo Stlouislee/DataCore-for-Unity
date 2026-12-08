@@ -18,6 +18,17 @@ namespace AroAro.DataCore.UnityIntegration
     public static class UnityHostBootstrap
     {
         private static bool _hostInstalled;
+        private static ICredentialStore _credentials;
+
+        /// <summary>
+        /// The credential store installed platforms get (default: one in memory, kept across <see cref="InstallHost"/>
+        /// calls). The editor sets <c>EditorCredentialStore</c>; apps may set a keychain-backed one, then call <see cref="InstallHost"/>.
+        /// </summary>
+        public static ICredentialStore Credentials
+        {
+            get => _credentials ??= new AroAro.DataCore.Model.InMemoryCredentialStore();
+            set => _credentials = value;
+        }
 
 #if UNITY_EDITOR
         [UnityEditor.InitializeOnLoadMethod]
@@ -95,9 +106,9 @@ namespace AroAro.DataCore.UnityIntegration
             const string name = "desktop"; const bool threads = true, files = true, sockets = true;
 #endif
             var caps = new PlatformCapabilities(name, threads, files, sockets, http: true, gpuCompute: SystemInfo.supportsComputeShaders);
-            // HTTP everywhere through UnityWebRequest (the browser's rules in WebGL); secrets in memory unless the app installs a keychain-backed store.
+            // HTTP everywhere through UnityWebRequest (the browser's rules in WebGL); secrets in Credentials (memory unless replaced).
             return new DataPlatform(caps, fileSystem: files ? new ManagedFileSystem(Application.persistentDataPath) : null,
-                network: new UnityWebRequestTransport(), credentials: new AroAro.DataCore.Model.InMemoryCredentialStore());
+                network: new UnityWebRequestTransport(), credentials: Credentials);
         }
 
         private static void OnFocusChanged(bool hasFocus)

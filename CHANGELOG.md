@@ -38,6 +38,38 @@
 - `ConnectionState` has a new last member, `ServingFallback`; `switch` statements over it may need a case.
 - `DataSource.StatusChanged` is now raised for Reference/CachedReference/refresh sources when they lose or
   regain the source (it was raised only by live subscriptions).
+### Editor and project format (P10 A)
+- **Projects keep connections** (format 2). `DataProject.Save` writes each source's connector, options, mode,
+  key, timeouts and credential key — never a secret — to `sources/sources.json`, and `Open` registers them
+  again without re-reading data an import brought in. Format 1 projects open as before (migration 1 → 2;
+  they had no connections to restore). `DataProject.Open(path, fs, options, out problems, connectors)` reports
+  sources and views that cannot be restored instead of throwing; unrestored sources are kept for the next save.
+  Views are restored in dependency order (a view over a later-named view used to fail to open).
+- `ProjectSaveOptions`: `Deterministic` (no save timestamp, records by key, datasets by name, no `open` event
+  in workspace histories on open: saving the same content gives the same bytes), `Datasets` (a subset),
+  `IncludeWorkspaces`, `IncludeLineage`, `IncludeConnections`. `ProjectExchange.Pack(context, name, options)`
+  (deterministic archives have fixed entry times).
+- **One connector registry.** `DataDefinitions.Apply`/`ApplyAsync` and `DataProject.Open` resolve connectors
+  from the argument, then `context.Connectors`, then `DataDefinitions.ConnectorFactories`, so `messages`,
+  `arrays` and code-registered `sql` apply without a factory. `ConnectorRegistry.Register` now replaces a
+  registration of the same name (it threw); `Contains`, `Describe(name)`.
+- `ConnectorDescriptor.Options` (`ConnectorOptionDescriptor`: key, type, description, default, required,
+  secret, choices) for every built-in connector, checked against the keys their code reads;
+  `RequiresCodeRegistration` marks `sql`. `ConnectionDefinition` carries all `SourceOptions` and is the
+  shared JSON shape of definitions and projects.
+- **Studio**: the Connection Manager lists `context.Connectors` and builds its form from the descriptors (the
+  unused `path` field is gone). Test (connect + discover), Discover, Preview, Register, Refresh and Apply
+  definitions run asynchronously with progress and Cancel — before, they waited on the main thread, which
+  froze the editor with `UnityWebRequest` (it completes on the main thread).
+- `EditorDataContexts` (Editor): scratch, project and storage contexts that survive domain reloads and editor
+  restarts (snapshots in `Library/DataCore`). The Studio's contexts are no longer disposed with its window.
+- `EditorCredentialStore` (EditorPrefs, keyed by a hash of the project path) is the editor platform's
+  credential store; `EnvironmentCredentialStore` (runtime) reads `DATACORE_SECRET_<KEY>` for CI and servers.
+  `UnityHostBootstrap.Credentials` sets the store installed platforms get, and keeps it across `InstallHost`.
+- **Breaking:** the California housing CSV moved from the package's `Runtime/.../Resources` (it went into every
+  build, 304 KB) to the "California Housing" sample (`Samples~`). Import the sample from the Package Manager —
+  it lands in a `Resources` folder, so `CaliforniaHousingDataset` and the legacy auto-load find it as before —
+  or call `CaliforniaHousingDataset.UseCsv(textAsset)`. Without it a 10-row fallback is used.
 
 ### Columnar execution (P9 A)
 - The query engine runs on column chunks of 4,096 rows: typed vectors (`long`, `double`, `decimal`, `bool`,

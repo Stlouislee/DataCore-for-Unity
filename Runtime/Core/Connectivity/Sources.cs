@@ -112,7 +112,8 @@ namespace AroAro.DataCore.Connectivity
 
         private DataContext Context => _owner.Context;
 
-        internal async Task StartAsync(CancellationToken ct)
+        /// <param name="restore">Restoring a saved source (a project): data already in the target dataset is kept, not read again.</param>
+        internal async Task StartAsync(CancellationToken ct, bool restore = false)
         {
             try { Status = await Connector.ConnectAsync(Options.Connection, ct).ConfigureAwait(false); }
             catch (Exception ex) when (HasFallback && !(ex is OperationCanceledException))
@@ -120,6 +121,7 @@ namespace AroAro.DataCore.Connectivity
                 LastError = ex;   // offline at start: the fallback serves until the source answers
                 Status = new ConnectionStatus(ConnectionState.Failed, ex.Message);
             }
+            bool read = !(restore && Context.Datasets.Contains(Target));
             switch (Mode)
             {
                 case SourceMode.Reference:
@@ -130,19 +132,19 @@ namespace AroAro.DataCore.Connectivity
                         Context.Queries.RegisterProvider(Provider = new GatewayExecutionProvider(this));
                     break;
                 case SourceMode.Import:
-                    await RefreshAsync(Options.IfExists, ct).ConfigureAwait(false);
+                    if (read) await RefreshAsync(Options.IfExists, ct).ConfigureAwait(false);
                     break;
                 case SourceMode.ScheduledRefresh:
-                    await RefreshAsync(Options.IfExists, ct).ConfigureAwait(false);
+                    if (read) await RefreshAsync(Options.IfExists, ct).ConfigureAwait(false);
                     _timer = Context.Platform.Scheduler.CreateTimer(OnTimer);
                     _timer.Schedule((int)Options.RefreshInterval.TotalMilliseconds);
                     break;
                 case SourceMode.Synchronization:
-                    await RefreshAsync(Options.IfExists, ct).ConfigureAwait(false);
+                    if (read) await RefreshAsync(Options.IfExists, ct).ConfigureAwait(false);
                     _local = Context.Changes.SubscribeRaw(Track, Target);
                     break;
                 case SourceMode.LiveSubscription:
-                    await RefreshAsync(Options.IfExists, ct).ConfigureAwait(false);
+                    if (read) await RefreshAsync(Options.IfExists, ct).ConfigureAwait(false);
                     _subscription = Connector.Subscribe(new SubscriptionRequest(Ref) { Since = _cursor });
                     _subscription.Changed += Apply;
                     _subscription.StatusChanged += s => { Status = s; StatusChanged?.Invoke(s); };
@@ -634,7 +636,11 @@ namespace AroAro.DataCore.Connectivity
         public DataSource Register(string name, IDataConnector connector, SourceOptions options = null)
             => RegisterAsync(name, connector, options).GetAwaiter().GetResult();
 
-        public async Task<DataSource> RegisterAsync(string name, IDataConnector connector, SourceOptions options = null, CancellationToken ct = default)
+        public Task<DataSource> RegisterAsync(string name, IDataConnector connector, SourceOptions options = null, CancellationToken ct = default)
+            => RegisterAsync(name, connector, options, restore: false, ct);
+
+        /// <summary>Registers a source; with <paramref name="restore"/> (opening a project) data already in its target is not read again.</summary>
+        internal async Task<DataSource> RegisterAsync(string name, IDataConnector connector, SourceOptions options, bool restore, CancellationToken ct)
         {
             if (string.IsNullOrEmpty(name)) throw new ArgumentException("A source needs a name.", nameof(name));
             if (connector == null) throw new ArgumentNullException(nameof(connector));
@@ -647,7 +653,7 @@ namespace AroAro.DataCore.Connectivity
                 if (_items.ContainsKey(name)) throw new InvalidOperationException($"A source named '{name}' already exists.");
                 _items[name] = src;
             }
-            try { await src.StartAsync(ct).ConfigureAwait(false); }
+            try { await src.StartAsync(ct, restore).ConfigureAwait(false); }
             catch
             {
                 lock (_items) _items.Remove(name);

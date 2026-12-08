@@ -1,0 +1,23 @@
+[
+  {
+    "name": "city_count",
+    "plan": {
+      "operator": "aggregate",
+      "input": {
+        "operator": "scan",
+        "dataset": "cities"
+      },
+      "groupBy": [],
+      "aggregations": [
+        {
+          "function": "count",
+          "as": "n"
+        }
+      ]
+    },
+    "refresh": "Auto",
+    "debounce_ms": 0,
+    "min_interval_ms": 0,
+    "interval_ms": 0
+  }
+]

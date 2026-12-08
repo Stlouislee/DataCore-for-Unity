@@ -96,16 +96,23 @@ namespace AroAro.DataCore.Workspaces
             => (options?.Platform?.Scheduler ?? DefaultScheduler.Instance).Run(() => Unpack(archive, options), ct);
 
         /// <summary>The project of a context as a zip archive (the same files <see cref="DataProject.Save"/> writes).</summary>
-        public static byte[] Pack(DataContext context, string name = null)
+        public static byte[] Pack(DataContext context, string name = null) => Pack(context, name, null);
+
+        /// <summary>
+        /// The project of a context as a zip archive, saved with <paramref name="options"/> (e.g. a deterministic
+        /// subset to ship). Deterministic archives also carry fixed entry times, so equal content gives equal bytes.
+        /// </summary>
+        public static byte[] Pack(DataContext context, string name, ProjectSaveOptions options)
         {
             var fs = new InMemoryFileSystem();
-            DataProject.Save(context, "project", name, fs);
+            DataProject.Save(context, "project", name, fs, options);
             using (var ms = new MemoryStream())
             {
                 using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
                     foreach (var f in fs.Files.Where(f => f.StartsWith("project/", StringComparison.Ordinal)).OrderBy(f => f, StringComparer.Ordinal))
                     {
                         var entry = zip.CreateEntry(f.Substring("project/".Length), CompressionLevel.Optimal);
+                        if (options?.Deterministic == true) entry.LastWriteTime = new DateTimeOffset(1980, 1, 1, 0, 0, 0, TimeSpan.Zero);
                         using (var w = entry.Open()) using (var r = fs.OpenRead(f)) r.CopyTo(w);
                     }
                 return ms.ToArray();

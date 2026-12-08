@@ -1,0 +1,25 @@
+{
+  "format": "dcproject",
+  "format_version": 1,
+  "name": "v1-fixture",
+  "saved": "2026-12-08T05:02:37.7145185+00:00",
+  "datacore_version": "0.15.0",
+  "datasets": [
+    {
+      "id": "cfc0311f127647bf861dc3d7640d50db",
+      "name": "cities",
+      "version": 1
+    },
+    {
+      "id": "98a43a9058784f7397e17ead8003dcac",
+      "name": "notes",
+      "version": 1
+    }
+  ],
+  "workspaces": [
+    {
+      "name": "draft",
+      "id": "2877a1135b0742c1b2fc9a1591c2b474"
+    }
+  ]
+}

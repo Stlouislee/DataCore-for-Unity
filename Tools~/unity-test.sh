@@ -9,7 +9,7 @@
 set -e
 PLATFORM=${1:-PlayMode}
 VER=${2:-6000.4.0f1}
-FILTER=${3:-AroAro.DataCore.Tests.UnityComponentTests|AroAro.DataCore.Tests.UnityPlatformTests|AroAro.DataCore.Tests.StudioTests}
+FILTER=${3:-AroAro.DataCore.Tests.UnityComponentTests|AroAro.DataCore.Tests.UnityPlatformTests|AroAro.DataCore.Tests.StudioTests|AroAro.DataCore.Tests.EditorProjectTests}
 REPO=$(cd "$(dirname "$0")/.." && pwd -W 2>/dev/null || pwd)
 HOST=${DATACORE_UNITY_HOST:-${TMPDIR:-/tmp}/datacore-unity-host}
 mkdir -p "$HOST/Assets" "$HOST/Packages"

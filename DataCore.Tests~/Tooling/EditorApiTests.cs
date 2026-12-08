@@ -75,7 +75,6 @@ public class EditorApiTests : IDisposable
         _ctx.Views.Define("order_total_x2", Query.From("order_total").Extend(new NamedExpr("x2", new BinaryExpr(BinaryOperator.Multiply, new ColumnExpr("total"), new LiteralExpr(2.0)))).Plan);
         var defs = DataDefinitions.Capture(_ctx);
         defs.Connections["orders_csv"] = new ConnectionDefinition { Connector = "file", Mode = SourceMode.Reference, Dataset = "orders.csv" };
-        defs.Connections["orders_csv"].Options["path"] = dir;
         string json = defs.ToJson(_ctx.Types).ToJson(true);
         Assert.DoesNotContain("secret", json);
 

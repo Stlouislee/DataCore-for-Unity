@@ -147,7 +147,32 @@ namespace AroAro.DataCore.Connectivity
         {
             Name = "messages", Description = "Live JSON messages over WebSocket, SSE, MQTT or other transports",
             Capabilities = ConnectorCapabilities.Read | ConnectorCapabilities.Subscribe | ConnectorCapabilities.Write, IsRemote = true,
-            Consistency = ConsistencyBoundary.PerRecord
+            Consistency = ConsistencyBoundary.PerRecord, Options = OptionList
+        };
+
+        /// <summary>
+        /// The properties this connector reads, and those it passes to the built-in transports
+        /// (<see cref="MqttTransport"/>; <c>subscribe_message</c> for WebSocket transports).
+        /// </summary>
+        internal static readonly IReadOnlyList<ConnectorOptionDescriptor> OptionList = new[]
+        {
+            new ConnectorOptionDescriptor("endpoint", "Where to connect, e.g. wss://host/feed, mqtt://broker, memory://plant", required: true),
+            new ConnectorOptionDescriptor("schema", "Fixed schema of the messages (JSON); default: inferred", OptionTypes.Json),
+            new ConnectorOptionDescriptor("client_id", "MQTT client id; a stable one keeps a persistent session"),
+            new ConnectorOptionDescriptor("clean_session", "MQTT: start a new session even with a client id", OptionTypes.Boolean, defaultValue: "false"),
+            new ConnectorOptionDescriptor("username", "MQTT user name (the password comes from the credential store)"),
+            new ConnectorOptionDescriptor("credential", "MQTT: credential key of the password, when Credential key is not used"),
+            new ConnectorOptionDescriptor("keep_alive", "MQTT keep-alive (s)", OptionTypes.Integer, defaultValue: "30"),
+            new ConnectorOptionDescriptor("connect_timeout", "MQTT connect timeout (s)", OptionTypes.Integer, defaultValue: "10"),
+            new ConnectorOptionDescriptor("retry_interval", "MQTT resend interval for unacknowledged messages (s)", OptionTypes.Integer, defaultValue: "10"),
+            new ConnectorOptionDescriptor("qos", "MQTT subscribe QoS", OptionTypes.Choice, false, "1", "0", "1", "2"),
+            new ConnectorOptionDescriptor("publish_qos", "MQTT publish QoS", OptionTypes.Choice, false, "1", "0", "1", "2"),
+            new ConnectorOptionDescriptor("retain", "MQTT: publish with the retain flag", OptionTypes.Boolean, defaultValue: "false"),
+            new ConnectorOptionDescriptor("will_topic", "MQTT last-will topic"),
+            new ConnectorOptionDescriptor("will_payload", "MQTT last-will payload"),
+            new ConnectorOptionDescriptor("will_qos", "MQTT last-will QoS", OptionTypes.Choice, false, "0", "0", "1", "2"),
+            new ConnectorOptionDescriptor("will_retain", "MQTT last-will retain flag", OptionTypes.Boolean, defaultValue: "false"),
+            new ConnectorOptionDescriptor("subscribe_message", "WebSocket: text sent after connecting to subscribe")
         };
 
         /// <summary>Transport properties: the connection properties plus the credential key.</summary>

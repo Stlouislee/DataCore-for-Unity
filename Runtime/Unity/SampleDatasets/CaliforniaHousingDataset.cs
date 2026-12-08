@@ -4,8 +4,10 @@ using System.Linq;
 namespace AroAro.DataCore.SampleDatasets
 {
     /// <summary>
-    /// Static California housing dataset provider
-    /// Contains built-in sample data for demonstration and testing
+    /// California housing sample data, loaded on demand. The CSV is no longer shipped inside the package's
+    /// Resources (it went into every build): import the "California Housing" sample from the Package Manager
+    /// (it lands in a Resources folder, so <see cref="GetSampleData"/> finds it), or pass any copy with
+    /// <see cref="UseCsv(TextAsset)"/>. Without either, a 10-row fallback is used.
     /// </summary>
     public static class CaliforniaHousingDataset
     {
@@ -18,18 +20,27 @@ namespace AroAro.DataCore.SampleDatasets
         {
             if (_cachedData != null) return _cachedData;
 
-            var csvFile = Resources.Load<TextAsset>("AroAro/DataCore/AutoLoad/california_housing_test");
+            var csvFile = Resources.Load<TextAsset>(ResourcePath);
             if (csvFile != null)
             {
                 _cachedData = ParseCsv(csvFile.text);
             }
             else
             {
-                Debug.LogWarning("Could not find California Housing CSV in Resources. Using fallback small dataset.");
+                Debug.LogWarning("California Housing CSV not found: import the 'California Housing' sample (Package Manager > Aroaro DataCore > Samples) or call CaliforniaHousingDataset.UseCsv. Using a 10-row fallback.");
                 _cachedData = GetFallbackData();
             }
             return _cachedData;
         }
+
+        /// <summary>Where the imported sample puts the CSV (a Resources path).</summary>
+        public const string ResourcePath = "AroAro/DataCore/AutoLoad/california_housing_test";
+
+        /// <summary>Uses this CSV (e.g. a TextAsset you reference) instead of looking in Resources.</summary>
+        public static void UseCsv(TextAsset csv) => UseCsv(csv != null ? csv.text : throw new System.ArgumentNullException(nameof(csv)));
+
+        /// <summary>Uses this CSV text instead of looking in Resources.</summary>
+        public static void UseCsv(string csvText) => _cachedData = ParseCsv(csvText ?? throw new System.ArgumentNullException(nameof(csvText)));
 
         /// <summary>
         /// Clear cache (for testing or forced reload)

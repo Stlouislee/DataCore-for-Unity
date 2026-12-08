@@ -3,15 +3,36 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using AroAro.DataCore.Connectivity;
 using AroAro.DataCore.Model;
 using AroAro.DataCore.Plan;
 using AroAro.DataCore.Platform;
 using AroAro.DataCore.Provenance;
 using AroAro.DataCore.Reactive;
 using AroAro.DataCore.Serialization;
+using AroAro.DataCore.Tooling;
 
 namespace AroAro.DataCore.Workspaces
 {
+    /// <summary>What <see cref="DataProject.Save(DataContext, string, string, IFileSystem, ProjectSaveOptions)"/> writes, and how.</summary>
+    public sealed class ProjectSaveOptions
+    {
+        /// <summary>
+        /// Saving the same content gives the same bytes: no save timestamp, records ordered by key, datasets by
+        /// name, and opening the project does not add an <c>open</c> event to workspace histories (version control friendly).
+        /// </summary>
+        public bool Deterministic { get; set; }
+
+        public bool IncludeWorkspaces { get; set; } = true;
+        public bool IncludeLineage { get; set; } = true;
+
+        /// <summary>Save the sources (connector, options, credential key — never the secret) so <c>Open</c> registers them again.</summary>
+        public bool IncludeConnections { get; set; } = true;
+
+        /// <summary>Which datasets to save (null: all). Use it to ship part of a project.</summary>
+        public Func<Dataset, bool> Datasets { get; set; }
+    }
+
     /// <summary>
     /// A saved data application environment (SPEC §11.3, <c>.dcproject</c>): datasets with their
     /// schemas, named queries, view definitions (dataflows), parameters, selections, entity
@@ -23,44 +44,56 @@ namespace AroAro.DataCore.Workspaces
     {
         public const string FormatName = "dcproject";
 
-        /// <summary>The format version written by this release. Older projects are migrated on open.</summary>
-        public const int FormatVersion = 1;
+        /// <summary>
+        /// The format version written by this release. Older projects are migrated on open.
+        /// Version 2 saves sources (connections) in <c>sources/sources.json</c> and may be deterministic.
+        /// </summary>
+        public const int FormatVersion = 2;
 
         /// <summary>Upgrades from format version <c>n</c> to <c>n + 1</c> (manifest and files), applied in order on open (SPEC §11.3 可迁移).</summary>
-        public static readonly Dictionary<int, Action<IFileSystem, string, JsonNode>> Migrations = new Dictionary<int, Action<IFileSystem, string, JsonNode>>();
+        public static readonly Dictionary<int, Action<IFileSystem, string, JsonNode>> Migrations = new Dictionary<int, Action<IFileSystem, string, JsonNode>>
+        {
+            // v1 → v2: v1 listed sources by name only (no connector or options), so there is nothing to restore;
+            // such entries are skipped on open. Nothing on disk changes (opening never writes).
+            [1] = (fs, path, manifest) => manifest.Set("format_version", 2L)
+        };
 
         // ── Save ───────────────────────────────────────────────────
 
-        /// <summary>Saves the context and its workspaces to <paramref name="path"/> (a directory, e.g. <c>Analysis.dcproject</c>).</summary>
-        public static void Save(DataContext context, string path, string name = null, IFileSystem fileSystem = null)
+        /// <summary>
+        /// Saves the context and its workspaces to <paramref name="path"/> (a directory, e.g. <c>Analysis.dcproject</c>).
+        /// Sources are saved with their connection settings and credential keys, never secrets.
+        /// </summary>
+        public static void Save(DataContext context, string path, string name = null, IFileSystem fileSystem = null, ProjectSaveOptions options = null)
         {
+            options ??= new ProjectSaveOptions();
             var fs = fileSystem ?? DataPlatform.RequireFileSystem(context.Platform);
             // Controlled export (SPEC §19): saving copies data out, so every dataset — and every sensitive field — must be exportable.
-            foreach (var d in context.Datasets.All)
+            foreach (var d in context.Datasets.All.Where(x => options.Datasets == null || options.Datasets(x)))
             {
                 context.Security.Demand(Security.DataAction.Export, "dataset", d.Name, audit: true);
                 var schemas = d is DataTable tt ? new[] { tt.Schema } : new[] { ((DataGraph)d).NodeSchema, ((DataGraph)d).EdgeSchema };
                 foreach (var f in schemas.SelectMany(x => x.Fields).Where(f => f.HasRole(FieldRoles.Sensitive))) context.Security.Demand(Security.DataAction.ReadSensitive, "dataset", d.Name, f.Name);
             }
             // Everything is found through index files, so files an earlier save left behind are ignored on open.
-            var datasets = WriteContext(fs, path, context, includeShared: true);
+            var datasets = WriteContext(fs, path, context, includeShared: true, options);
             var workspaces = JsonNode.Array();
             // Parents before children (they are restored in this order); directories are named by id,
             // never by user-chosen names, so names cannot collide or escape the project directory.
             int Depth(Workspace x) { int d = 0; for (var p = x.Parent; p != null; p = p.Parent) d++; return d; }
-            foreach (var w in context.Workspaces.All.OrderBy(Depth).ThenBy(x => x.Name, StringComparer.Ordinal))
+            foreach (var w in options.IncludeWorkspaces ? context.Workspaces.All.OrderBy(Depth).ThenBy(x => x.Name, StringComparer.Ordinal) : Enumerable.Empty<Workspace>())
             {
                 string dir = Combine(path, "workspaces", w.Id);
                 var meta = JsonNode.Object().Set("name", w.Name).Set("id", w.Id).SetIf("parent", w.Parent?.Name).Set("created", w.Created.ToString("o"));
-                WriteContext(fs, dir, w.Context, includeShared: false);
-                meta.Set("base", WriteStates(fs, Combine(dir, "base"), w.ForkPointSnapshot.Values, w.Context.Types));
+                WriteContext(fs, dir, w.Context, includeShared: false, options);
+                meta.Set("base", WriteStates(fs, Combine(dir, "base"), w.ForkPointSnapshot.Values, w.Context.Types, options.Deterministic));
                 var cps = JsonNode.Array();
                 int cpi = 0;
                 foreach (var cp in w.Checkpoints)
                 {
                     string cpDir = "cp" + (cpi++).ToString(System.Globalization.CultureInfo.InvariantCulture);
                     cps.Add(JsonNode.Object().Set("name", cp.Name).Set("dir", cpDir).SetIf("note", cp.Note).Set("at", cp.At.ToString("o"))
-                        .Set("datasets", WriteStates(fs, Combine(dir, "checkpoints", cpDir), cp.States.Values, w.Context.Types)));
+                        .Set("datasets", WriteStates(fs, Combine(dir, "checkpoints", cpDir), cp.States.Values, w.Context.Types, options.Deterministic)));
                 }
                 meta.Set("checkpoints", cps);
                 meta.Set("history", JsonNode.Array(w.History.Select(e => JsonNode.Object().Set("at", e.At.ToString("o")).Set("kind", e.Kind).Set("message", e.Message)
@@ -70,19 +103,20 @@ namespace AroAro.DataCore.Workspaces
             }
             var manifest = JsonNode.Object()
                 .Set("format", FormatName).Set("format_version", (long)FormatVersion)
-                .Set("name", name ?? context.Name ?? "project").Set("saved", DateTimeOffset.UtcNow.ToString("o"))
-                .Set("datacore_version", DataCoreInfo.Version)
-                .Set("datasets", datasets).Set("workspaces", workspaces);
+                .Set("name", name ?? context.Name ?? "project");
+            if (options.Deterministic) manifest.Set("deterministic", true);
+            else manifest.Set("saved", DateTimeOffset.UtcNow.ToString("o"));
+            manifest.Set("datacore_version", DataCoreInfo.Version).Set("datasets", datasets).Set("workspaces", workspaces);
             WriteJson(fs, Combine(path, "manifest.json"), manifest);   // last: a project is complete once its manifest is written
             context.ProjectPath = path;
             context.ProjectFileSystem = fileSystem;
         }
 
         /// <summary>Writes one context's content; returns the dataset names.</summary>
-        private static JsonNode WriteContext(IFileSystem fs, string dir, DataContext ctx, bool includeShared)
+        private static JsonNode WriteContext(IFileSystem fs, string dir, DataContext ctx, bool includeShared, ProjectSaveOptions options)
         {
-            var states = DatasetState.CaptureAll(ctx).Values.ToList();
-            var names = WriteStates(fs, Combine(dir, "datasets"), states, ctx.Types);
+            var states = DatasetState.CaptureAll(ctx, options.Datasets).Values.ToList();
+            var names = WriteStates(fs, Combine(dir, "datasets"), states, ctx.Types, options.Deterministic);
             foreach (var s in states) WriteJson(fs, Combine(dir, "schemas", s.Id + ".json"), StoredJson(s.Stored));
             WriteJson(fs, Combine(dir, "queries", "queries.json"), JsonNode.Array(ctx.Queries.NamedQueries.OrderBy(k => k.Key, StringComparer.Ordinal)
                 .Select(kv => JsonNode.Object().Set("name", kv.Key).Set("plan", kv.Value.ToJson()))));
@@ -99,8 +133,7 @@ namespace AroAro.DataCore.Workspaces
                 .Set("name", s.Name).SetIf("entity_type", s.EntityType).SetIf("description", s.Description).Set("state", s.ToJson()))));
             WriteJson(fs, Combine(dir, "identity.json"), JsonNode.Array(ctx.Identity.Mappings.Where(m => m.Origin == "registered").Select(m => JsonNode.Object()
                 .Set("entity_type", m.EntityType).Set("dataset", m.Dataset).Set("field", m.Field))));
-            WriteJson(fs, Combine(dir, "sources", "sources.json"), JsonNode.Array(ctx.Catalog.Search(new CatalogQuery { Kind = ResourceKinds.Connector })
-                .Select(e => JsonNode.Object().Set("name", e.Name).SetIf("description", e.Description))));
+            WriteJson(fs, Combine(dir, "sources", "sources.json"), WriteSources(ctx, options));
             // Pinned versions, lineage and artifacts.
             var pins = JsonNode.Array();
             int pi = 0;
@@ -111,7 +144,8 @@ namespace AroAro.DataCore.Workspaces
                 pins.Add(JsonNode.Object().Set("dataset", p.Dataset).Set("version", p.Version).Set("dir", pdir).SetIf("reason", p.Reason));
             }
             WriteJson(fs, Combine(dir, "versions", "pins.json"), pins);
-            WriteText(fs, Combine(dir, "lineage", "lineage.jsonl"), string.Join("\n", ctx.Lineage.History.AsEnumerable().Reverse().Select(r => r.ToJson().ToJson())));
+            if (options.IncludeLineage)
+                WriteText(fs, Combine(dir, "lineage", "lineage.jsonl"), string.Join("\n", ctx.Lineage.History.AsEnumerable().Reverse().Select(r => r.ToJson().ToJson())));
             var arts = JsonNode.Array();
             int ai = 0;
             foreach (var a in ctx.Artifacts.All)
@@ -133,9 +167,31 @@ namespace AroAro.DataCore.Workspaces
             return names;
         }
 
-        private static JsonNode WriteStates(IFileSystem fs, string dir, IEnumerable<DatasetState> states, TypeResolver types)
+        /// <summary>
+        /// The sources of a context as connection definitions (the same JSON shape as <see cref="DataDefinitions"/>
+        /// connections), plus those an earlier open could not restore, so saving again does not lose them.
+        /// </summary>
+        private static JsonNode WriteSources(DataContext ctx, ProjectSaveOptions options)
         {
             var list = JsonNode.Array();
+            if (!options.IncludeConnections) return list;
+            var written = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var src in ctx.Sources.All)
+            {
+                var entry = JsonNode.Object().Set("name", src.Name).SetIf("description", src.Descriptor.Description);
+                foreach (var m in ConnectionDefinition.FromSource(src).ToJson().Members) entry.Set(m.Key, m.Value);
+                list.Add(entry);
+                written.Add(src.Name);
+            }
+            foreach (var kv in ctx.UnrestoredConnections.OrderBy(k => k.Key, StringComparer.Ordinal))
+                if (written.Add(kv.Key)) list.Add(kv.Value);
+            return list;
+        }
+
+        private static JsonNode WriteStates(IFileSystem fs, string dir, IEnumerable<DatasetState> states, TypeResolver types, bool deterministic = false)
+        {
+            var list = JsonNode.Array();
+            if (deterministic) states = states.OrderBy(x => x.Name, StringComparer.Ordinal).ThenBy(x => x.Id, StringComparer.Ordinal);
             foreach (var s in states)
             {
                 string d = Combine(dir, s.Id);
@@ -144,7 +200,8 @@ namespace AroAro.DataCore.Workspaces
                 {
                     var sb = new StringBuilder();
                     var schema = c.Value.Schema;
-                    foreach (var r in c.Value.Records)
+                    var records = deterministic ? c.Value.Records.OrderBy(r => r.Key.ToStorageString(), StringComparer.Ordinal) : c.Value.Records;
+                    foreach (var r in records)
                     {
                         var v = JsonNode.Object();
                         foreach (var f in schema.Fields) v.Set(f.Name, DataValues.ToJson(r[f.Name], f.Type, types));
@@ -163,9 +220,23 @@ namespace AroAro.DataCore.Workspaces
         /// <summary>
         /// Opens a project into a new context (data in memory; save again with <see cref="Save"/>).
         /// Workspaces come back with their fork points and checkpoints, so they can still be compared and merged.
+        /// Sources are registered again; those that cannot be (no such connector, no credential …) are recorded
+        /// in <c>context.Diagnostics</c> and kept for the next save. Use the overload with <c>problems</c> to see them.
         /// </summary>
         public static DataContext Open(string path, IFileSystem fileSystem = null, DataContextOptions options = null)
+            => Open(path, fileSystem, options, out _);
+
+        /// <summary>
+        /// Opens a project, reporting what could not be restored (sources, views) in <paramref name="problems"/>
+        /// instead of failing. Connectors come from <paramref name="connectors"/>, then <c>context.Connectors</c>,
+        /// then <see cref="DataDefinitions.ConnectorFactories"/>. Sources whose data is already in the project are
+        /// not read again.
+        /// </summary>
+        public static DataContext Open(string path, IFileSystem fileSystem, DataContextOptions options, out IReadOnlyList<string> problems,
+            Func<string, IDataConnector> connectors = null)
         {
+            var found = new List<string>();
+            problems = found;
             options ??= new DataContextOptions();
             var fs = fileSystem ?? DataPlatform.RequireFileSystem(options.Platform ?? DataPlatform.Current);
             var manifest = ReadJson(fs, Combine(path, "manifest.json")) ?? throw new ResourceNotFoundException("data project", path);
@@ -180,12 +251,13 @@ namespace AroAro.DataCore.Workspaces
             }
             if (options.Storage == null) options.Storage = new EphemeralStorageProvider();
             options.Name ??= manifest.GetString("name");
+            bool deterministic = manifest.GetBoolean("deterministic");
             var ctx = DataContext.Create(options);
             ctx.ProjectPath = path;
             ctx.ProjectFileSystem = fileSystem;
             try
             {
-                ReadContext(fs, path, ctx);
+                ReadContext(fs, path, ctx, found, connectors);
                 foreach (var wn in manifest["workspaces"]?.Items ?? Array.Empty<JsonNode>())
                 {
                     string dir = Combine(path, "workspaces", CheckId(wn.Required("id").AsString()));
@@ -193,7 +265,7 @@ namespace AroAro.DataCore.Workspaces
                     var parent = meta.GetString("parent");
                     var w = ctx.Workspaces.Restore(meta.Required("name").AsString(), parent == null ? null : ctx.Workspaces[parent],
                         meta.GetString("id"), DateTimeOffset.Parse(meta.Required("created").AsString(), System.Globalization.CultureInfo.InvariantCulture));
-                    ReadContext(fs, dir, w.Context);
+                    ReadContext(fs, dir, w.Context, found, connectors);
                     w.ResetForkPoint(ReadStates(fs, Combine(dir, "base"), meta["base"], ctx.Types).ToDictionary(s => s.Id, StringComparer.Ordinal));
                     foreach (var cp in meta["checkpoints"]?.Items ?? Array.Empty<JsonNode>())
                         w.RestoreCheckpoint(new Checkpoint(cp.Required("name").AsString(), cp.GetString("note"),
@@ -202,8 +274,9 @@ namespace AroAro.DataCore.Workspaces
                     foreach (var e in meta["history"]?.Items ?? Array.Empty<JsonNode>())
                         w.RestoreEvent(new WorkspaceEvent(DateTimeOffset.Parse(e.Required("at").AsString(), System.Globalization.CultureInfo.InvariantCulture),
                             e.GetString("kind"), e.GetString("message"), e.GetString("dataset"), e.GetString("source")));
-                    w.Record("open", "opened from " + path);
+                    if (!deterministic) w.Record("open", "opened from " + path);
                 }
+                foreach (var p in found) ctx.Diagnostics.Record("project", p, path);
                 return ctx;
             }
             catch
@@ -213,7 +286,7 @@ namespace AroAro.DataCore.Workspaces
             }
         }
 
-        private static void ReadContext(IFileSystem fs, string dir, DataContext ctx)
+        private static void ReadContext(IFileSystem fs, string dir, DataContext ctx, List<string> problems, Func<string, IDataConnector> connectors)
         {
             foreach (var state in ReadStates(fs, Combine(dir, "datasets"), null, ctx.Types)) StateWriter.Install(ctx, state);
             foreach (var m in ReadJson(fs, Combine(dir, "identity.json"))?.Items ?? Array.Empty<JsonNode>())
@@ -232,16 +305,34 @@ namespace AroAro.DataCore.Workspaces
             foreach (var s in selections)
                 if (!ctx.Selections.TryGet(s.Required("name").AsString(), out _)) ctx.Selections.Create(s.Required("name").AsString(), s.GetString("entity_type"), s.GetString("description"));
             foreach (var s in selections) ctx.Selections[s.Required("name").AsString()].Restore(s.Required("state"), "project");
+            ReadSources(fs, dir, ctx, problems, connectors);
             foreach (var q in ReadJson(fs, Combine(dir, "queries", "queries.json"))?.Items ?? Array.Empty<JsonNode>())
-                ctx.Queries.SaveNamed(q.Required("name").AsString(), PlanNode.FromJson(q.Required("plan")));
-            foreach (var v in ReadJson(fs, Combine(dir, "dataflows", "views.json"))?.Items ?? Array.Empty<JsonNode>())
-                ctx.Views.Define(v.Required("name").AsString(), PlanNode.FromJson(v.Required("plan")), new RefreshPolicy
+            {
+                try { ctx.Queries.SaveNamed(q.Required("name").AsString(), PlanNode.FromJson(q.Required("plan"))); }
+                catch (QueryValidationException ex) { problems.Add($"query '{q.GetString("name")}': {ex.Message}"); }   // e.g. over a dataset a partial save left out
+            }
+            // Views may read other views (saved by name, not in dependency order): define what can be defined until nothing more can.
+            var pending = (ReadJson(fs, Combine(dir, "dataflows", "views.json"))?.Items ?? Array.Empty<JsonNode>()).ToList();
+            while (pending.Count > 0)
+            {
+                var failed = new List<(JsonNode View, string Error)>();
+                foreach (var v in pending)
                 {
-                    Mode = (RefreshMode)Enum.Parse(typeof(RefreshMode), v.GetString("refresh", "Auto")),
-                    Debounce = TimeSpan.FromMilliseconds(v.GetInt64("debounce_ms")),
-                    MinInterval = TimeSpan.FromMilliseconds(v.GetInt64("min_interval_ms")),
-                    Interval = TimeSpan.FromMilliseconds(v.GetInt64("interval_ms"))
-                });
+                    try
+                    {
+                        ctx.Views.Define(v.Required("name").AsString(), PlanNode.FromJson(v.Required("plan")), new RefreshPolicy
+                        {
+                            Mode = (RefreshMode)Enum.Parse(typeof(RefreshMode), v.GetString("refresh", "Auto")),
+                            Debounce = TimeSpan.FromMilliseconds(v.GetInt64("debounce_ms")),
+                            MinInterval = TimeSpan.FromMilliseconds(v.GetInt64("min_interval_ms")),
+                            Interval = TimeSpan.FromMilliseconds(v.GetInt64("interval_ms"))
+                        });
+                    }
+                    catch (QueryValidationException ex) { failed.Add((v, ex.Message)); }
+                }
+                if (failed.Count == pending.Count) { problems.AddRange(failed.Select(f => $"dataflow '{f.View.GetString("name")}': {f.Error}")); break; }
+                pending = failed.Select(f => f.View).ToList();
+            }
             foreach (var p in ReadJson(fs, Combine(dir, "versions", "pins.json"))?.Items ?? Array.Empty<JsonNode>())
             {
                 string pd = Combine(dir, "versions", CheckId(p.Required("dir").AsString()));
@@ -261,6 +352,28 @@ namespace AroAro.DataCore.Workspaces
                 ctx.Artifacts.Save(new DataArtifact(a.Required("name").AsString(), (ArtifactKind)Enum.Parse(typeof(ArtifactKind), a.Required("kind").AsString()),
                     a.GetString("media_type"), content, a.GetString("dataset"), a.Has("dataset_version") ? a.GetInt64("dataset_version") : (long?)null,
                     a.GetString("description"), a.GetString("lineage_id"), md, DateTimeOffset.Parse(a.Required("created").AsString(), System.Globalization.CultureInfo.InvariantCulture)));
+            }
+        }
+
+        /// <summary>Registers the saved sources again (format 2); entries without a connector (format 1) are only catalog notes.</summary>
+        private static void ReadSources(IFileSystem fs, string dir, DataContext ctx, List<string> problems, Func<string, IDataConnector> connectors)
+        {
+            foreach (var e in ReadJson(fs, Combine(dir, "sources", "sources.json"))?.Items ?? Array.Empty<JsonNode>())
+            {
+                if (!e.Has("connector")) continue;
+                var name = e.Required("name").AsString();
+                if (ctx.Sources.TryGet(name, out _)) continue;
+                ConnectionDefinition def;
+                try { def = ConnectionDefinition.FromJson(e); }
+                catch (Exception ex) when (ex is FormatException || ex is DataCoreException || ex is InvalidOperationException) { problems.Add($"connection '{name}': {ex.Message}"); continue; }
+                var connector = def.CreateConnector(ctx, connectors, out var problem);
+                if (connector == null) { problems.Add($"connection '{name}': {problem}"); ctx.UnrestoredConnections[name] = e; continue; }
+                try { ctx.Sources.RegisterAsync(name, connector, def.ToSourceOptions(), restore: true, default).GetAwaiter().GetResult(); }
+                catch (Exception ex) when (!(ex is OutOfMemoryException))
+                {
+                    problems.Add($"connection '{name}': {ex.Message}");
+                    ctx.UnrestoredConnections[name] = e;
+                }
             }
         }
 

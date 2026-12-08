@@ -1,0 +1,26 @@
+{
+  "id": "98a43a9058784f7397e17ead8003dcac",
+  "name": "notes",
+  "kind": "table",
+  "version": 1,
+  "definition": {
+    "collections": {
+      "rows": {
+        "version": 1,
+        "fields": [
+          {
+            "name": "id",
+            "type": "int32",
+            "nullable": false,
+            "role": "primary_key"
+          },
+          {
+            "name": "text",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "sequences": {}
+  }
+}

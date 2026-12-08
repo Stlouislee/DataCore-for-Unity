@@ -48,7 +48,19 @@ namespace AroAro.DataCore.Connectivity
         public override ConnectorDescriptor Describe() => new ConnectorDescriptor
         {
             Name = "file", Description = "Local files: CSV, TSV, JSON, JSONL, GeoJSON, GraphML, Excel",
-            Capabilities = ConnectorCapabilities.Read | ConnectorCapabilities.Write, Consistency = ConsistencyBoundary.PerRequest
+            Capabilities = ConnectorCapabilities.Read | ConnectorCapabilities.Write, Consistency = ConsistencyBoundary.PerRequest,
+            Options = OptionList
+        };
+
+        /// <summary>The properties this connector reads (<see cref="ConnectorDescriptor.Options"/>).</summary>
+        internal static readonly IReadOnlyList<ConnectorOptionDescriptor> OptionList = new[]
+        {
+            new ConnectorOptionDescriptor("root", "Directory the dataset paths are relative to (on the platform file system; default: its root)"),
+            new ConnectorOptionDescriptor("format", "Format name when the file extension does not say it (csv, tsv, json, jsonl, geojson, graphml, xlsx, parquet …)"),
+            new ConnectorOptionDescriptor("encoding", "Text encoding", defaultValue: "utf-8"),
+            new ConnectorOptionDescriptor("delimiter", "Field delimiter for delimited text (\\t for tab)"),
+            new ConnectorOptionDescriptor("header", "First row holds the field names", OptionTypes.Boolean, defaultValue: "true"),
+            new ConnectorOptionDescriptor("sheet", "Worksheet to read (Excel)")
         };
 
         private IFileSystem Fs => DataPlatform.RequireFileSystem(Platform ?? DataPlatform.Current);
@@ -118,8 +130,28 @@ namespace AroAro.DataCore.Connectivity
         {
             Name = "http", Description = "REST/JSON APIs with paging, authentication, retry and incremental reads",
             Capabilities = ConnectorCapabilities.Read | ConnectorCapabilities.Paging | ConnectorCapabilities.Incremental | ConnectorCapabilities.Subscribe,
-            IsRemote = true, Consistency = ConsistencyBoundary.PerRequest
+            IsRemote = true, Consistency = ConsistencyBoundary.PerRequest, Options = OptionList
         };
+
+        /// <summary>Authentication properties (shared with the gateway connector, which sends its requests through this one).</summary>
+        internal static readonly IReadOnlyList<ConnectorOptionDescriptor> AuthOptions = new[]
+        {
+            new ConnectorOptionDescriptor("auth", "Authentication; the secret comes from the credential store (Credential key)", OptionTypes.Choice, false, null, "bearer", "api-key", "basic"),
+            new ConnectorOptionDescriptor("auth_header", "Header for auth=api-key", defaultValue: "X-API-Key")
+        };
+
+        /// <summary>The properties this connector reads (<see cref="ConnectorDescriptor.Options"/>).</summary>
+        internal static readonly IReadOnlyList<ConnectorOptionDescriptor> OptionList = new[]
+        {
+            new ConnectorOptionDescriptor("url", "Base URL; a dataset's path is appended", required: true),
+            new ConnectorOptionDescriptor("datasets", "Comma-separated dataset paths that Discover lists"),
+            new ConnectorOptionDescriptor("paging", "How pages follow each other", OptionTypes.Choice, false, "none", "none", "link", "offset", "page", "cursor"),
+            new ConnectorOptionDescriptor("page_size", "Rows per page", OptionTypes.Integer, defaultValue: "100"),
+            new ConnectorOptionDescriptor("max_pages", "Stop after this many pages", OptionTypes.Integer, defaultValue: "10000"),
+            new ConnectorOptionDescriptor("since_param", "Query parameter for incremental reads (the last cursor)"),
+            new ConnectorOptionDescriptor("cursor_field", "Field whose largest value is the incremental cursor"),
+            new ConnectorOptionDescriptor("poll_ms", "Polling interval of live subscriptions (ms)", OptionTypes.Integer, defaultValue: "5000")
+        }.Concat(AuthOptions).ToArray();
 
         private INetworkTransport Net => DataPlatform.RequireNetwork(Platform ?? DataPlatform.Current);
 
@@ -330,8 +362,12 @@ namespace AroAro.DataCore.Connectivity
         {
             Name = "gateway", Description = "DataCore HTTP Gateway: remote datasets with pushdown and remote query execution",
             Capabilities = ConnectorCapabilities.Read | ConnectorCapabilities.Paging | ConnectorCapabilities.Pushdown | ConnectorCapabilities.QueryExecution,
-            IsRemote = true
+            IsRemote = true, Options = OptionList
         };
+
+        /// <summary>The properties this connector reads (<see cref="ConnectorDescriptor.Options"/>).</summary>
+        internal static readonly IReadOnlyList<ConnectorOptionDescriptor> OptionList =
+            new[] { new ConnectorOptionDescriptor("url", "Base URL of the DataCore gateway", required: true) }.Concat(HttpConnector.AuthOptions).ToArray();
 
         public override async Task<ConnectionStatus> ConnectAsync(ConnectionOptions options, CancellationToken ct)
         {
