@@ -38,6 +38,66 @@
 - `ConnectionState` has a new last member, `ServingFallback`; `switch` statements over it may need a case.
 - `DataSource.StatusChanged` is now raised for Reference/CachedReference/refresh sources when they lose or
   regain the source (it was raised only by live subscriptions).
+### Editor and project format (P10 A)
+- **Projects keep connections** (format 2). `DataProject.Save` writes each source's connector, options, mode,
+  key, timeouts, fallback/persistent cache and credential key — never a secret — to `sources/sources.json`.
+  Format 1 projects open as before (migration 1 → 2; they had no connections to restore).
+- **Opening a project never connects.** `DataProject.Open`, `ProjectExchange.Unpack`/`OpenAsync` and the editor
+  register saved sources *detached*: no network or file access, no credential used (a project names the address
+  a stored credential would be sent to). `DataSource.IsStarted` is false and the status says not connected (with
+  the time of the local data for imports). Connect explicitly with `context.Sources.ConnectAllAsync()` or
+  `source.StartAsync()`; data the project holds is kept, not imported again. Until then a query over a Reference
+  source throws `SourceNotConnectedException` (`source_not_connected`), and views and named queries over such
+  sources wait (they are defined on connect, and saved as they were).
+- **Nothing is lost silently.** `DataProject.Open(path, fs, options, out problems, connectors)` reports sources,
+  views and queries that cannot be restored (missing connector, dataset left out by a partial save, malformed or
+  out-of-range entries) and keeps them as saved, so saving again does not drop them. The overloads without
+  `problems` — `Open(path, fs, options)`, `ProjectExchange.Unpack(archive)`, `OpenAsync` — throw
+  `ProjectRestoreException` listing them; `Unpack(archive, options, out problems)` is new. Views are restored in
+  dependency order (a view over a later-named view used to fail to open).
+- **No secrets in saved files.** Saving projects, definitions (`DataDefinitions.Capture`) and editor snapshots
+  leaves out options whose descriptor marks them `Secret` or whose name looks like a secret
+  (`ConnectionDefinition.LooksLikeSecretName`: password, token, api_key, key, sig …), URL user info and
+  secret-named URL query parameters. `DataProject.Save` now returns what it left out (also in
+  `context.Diagnostics`); `DataDefinitions.Warnings` likewise. No built-in option holds a secret value.
+- `DataDefinitions.Apply`/`ApplyAsync`: a source whose target dataset already exists keeps that data (it used to
+  import again and fail with "already exists"), named queries are defined after the sources they read, and any
+  failure is returned as a problem, never thrown. `ApplyAsync(..., connectSources: false)` registers detached.
+- Pending Synchronization edits (not yet pushed) are not saved in projects or snapshots.
+- `ProjectSaveOptions`: `Deterministic` (no save timestamp, records by key, datasets by name, no `open` event
+  in workspace histories on open: saving the same content gives the same bytes), `Datasets` (a subset),
+  `IncludeWorkspaces`, `IncludeLineage`, `IncludeConnections`. `ProjectExchange.Pack(context, name, options)`
+  (deterministic archives have fixed entry times).
+- **One connector registry.** `DataDefinitions.Apply`/`ApplyAsync` and `DataProject.Open` resolve connectors
+  from the argument, then `context.Connectors`, then `DataDefinitions.ConnectorFactories`, so `messages`,
+  `arrays` and code-registered `sql` apply without a factory. `ConnectorRegistry.Register` now replaces a
+  registration of the same name (it threw) and reports replacing a built-in type in `context.Diagnostics` (and the
+  log, except for `sql`, which is meant to be replaced); `Contains`, `Describe(name)`.
+- `ConnectorDescriptor.Options` (`ConnectorOptionDescriptor`: key, type, description, default, required,
+  secret, choices) for every built-in connector, checked against the keys their code reads;
+  `RequiresCodeRegistration` marks `sql`. `ConnectionDefinition` carries all `SourceOptions` and is the
+  shared JSON shape of definitions and projects.
+- **Studio**: the Connection Manager lists `context.Connectors` and builds its form from the descriptors (the
+  unused `path` field is gone). Test (connect + discover), Discover, Preview, Register, Refresh and Apply
+  definitions run asynchronously with progress and Cancel — before, they waited on the main thread, which
+  froze the editor with `UnityWebRequest` (it completes on the main thread).
+- `EditorDataContexts` (Editor): scratch, project and storage contexts that survive domain reloads and editor
+  restarts (snapshots in `Library/DataCore`, written to a temporary folder and swapped in, so a failed snapshot
+  keeps the previous one). Reopening never connects a source; the Studio's Connections tab offers "Connect
+  sources". A context that cannot be reopened is reported once and dropped. Running Studio operations are
+  cancelled before a reload. The Studio's contexts are no longer disposed with its window; "Open (import)" shows
+  restore problems as a warning, and the form refuses "other options" that look like secrets.
+- `EditorCredentialStore` (EditorPrefs, keyed by a hash of the project path, not encrypted) is the editor
+  platform's credential store. In Play mode the platform gets a `PlayModeCredentialStore` over it: the app reads
+  the editor's secrets, but its own `Set`/`Remove` stay in memory and end with Play mode (a secret typed in the
+  Studio during Play mode is still kept). `EnvironmentCredentialStore` (runtime) reads `DATACORE_SECRET_<KEY>`
+  (letters and digits upper-cased, anything else `_`) for CI and servers; it refuses a key whose variable another
+  key already used, and `TryGet(null)` is false. `UnityHostBootstrap.Credentials` sets the store installed
+  platforms get, and keeps it across `InstallHost`.
+- **Breaking:** the California housing CSV moved from the package's `Runtime/.../Resources` (it went into every
+  build, 304 KB) to the "California Housing" sample (`Samples~`). Import the sample from the Package Manager —
+  it lands in a `Resources` folder, so `CaliforniaHousingDataset` and the legacy auto-load find it as before —
+  or call `CaliforniaHousingDataset.UseCsv(textAsset)`. Without it a 10-row fallback is used.
 
 ### Columnar execution (P9 A)
 - The query engine runs on column chunks of 4,096 rows: typed vectors (`long`, `double`, `decimal`, `bool`,

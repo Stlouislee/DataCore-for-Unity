@@ -235,6 +235,37 @@ public class WikiSnippetTests : IDisposable
     }
 
     [Fact]
+    public async Task Projects_Keep_Their_Connections()
+    {
+        var fs = new ManagedFileSystem(_dir);
+        var options = new DataContextOptions { Platform = new DataPlatform(fileSystem: fs) };
+        using (var dc = DataContext.Create(options))
+        {
+            dc.Sources.Register("cities", new FileConnector(), new SourceOptions { Mode = SourceMode.Import, Dataset = "sales.csv", Key = new[] { "id" } });
+            DataProject.Save(dc, "City.dcproject", fileSystem: fs);
+            // ── wiki: Projects keep connections ──
+            using var city = DataProject.Open("City.dcproject", fs, options, out var problems);
+            foreach (var p in problems) Console.WriteLine(p);    // e.g. "connection 'orders': connector 'sql': … needs a connection factory"
+            foreach (var s in city.Sources.All) Console.WriteLine($"{s.Name} → {s.Options.Connection["url"] ?? s.Options.Dataset}");
+            await city.Sources.ConnectAllAsync();                // explicit: connects, reads, uses credentials
+
+            // Version control and shipping: same content → same bytes; only what you choose.
+            DataProject.Save(dc, "City.dcproject", fileSystem: fs, options: new ProjectSaveOptions { Deterministic = true });
+            byte[] seed = ProjectExchange.Pack(dc, "seed", new ProjectSaveOptions
+            {
+                Deterministic = true, Datasets = d => d.Name == "cities", IncludeWorkspaces = false, IncludeLineage = false
+            });
+            // ────
+            Assert.Empty(problems);
+            Assert.True(city.Sources["cities"].IsStarted);
+            using var shipped = ProjectExchange.Unpack(seed);
+            Assert.Equal(3, shipped.Datasets.GetTable("cities").Count);
+        }
+        var store = new EnvironmentCredentialStore();
+        Assert.Equal("DATACORE_SECRET_ORDERS_API", store.VariableFor("orders-api"));
+    }
+
+    [Fact]
     public async Task Feeding_A_Stream_From_Mqtt()
     {
         var broker = new DataCore.Tests.Connectivity.FakeMqttBroker();

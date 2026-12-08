@@ -112,14 +112,47 @@ namespace AroAro.DataCore.Connectivity
 
         private DataContext Context => _owner.Context;
 
-        internal async Task StartAsync(CancellationToken ct)
+        /// <summary>The message of a source registered without connecting (restored from a project or definitions).</summary>
+        public const string NotConnectedMessage = "not connected: restored without connecting; connect with context.Sources.ConnectAllAsync() or source.StartAsync()";
+
+        /// <summary>False for a source registered without connecting (restored from a project): it has its settings but has not connected, read or used a credential.</summary>
+        public bool IsStarted { get; private set; }
+
+        private NotConnectedQuerySource _placeholder;
+
+        /// <summary>Registered detached: status says not connected; queries over a Reference source report <see cref="SourceNotConnectedException"/>.</summary>
+        internal void Detach(DateTimeOffset? dataTime)
         {
+            LastRefresh = dataTime;
+            Status = new ConnectionStatus(ConnectionState.Disconnected, NotConnectedMessage + (dataTime.HasValue ? $"; local data from {dataTime.Value:o}" : ""), dataTime);
+            if (Mode == SourceMode.Reference || Mode == SourceMode.CachedReference)
+                Context.Queries.RegisterSource(_placeholder = new NotConnectedQuerySource(Name), listInCatalog: false);
+        }
+
+        /// <summary>
+        /// Connects a source registered without connecting (restored from a project): an explicit step, because
+        /// connecting sends the source's credential to the source's address. Data already in its target is kept.
+        /// Nothing happens if it is already started.
+        /// </summary>
+        public async Task StartAsync(CancellationToken ct = default)
+        {
+            if (IsStarted) return;
+            await StartCoreAsync(ct, restore: true).ConfigureAwait(false);
+            AroAro.DataCore.Workspaces.DataProject.DefineDeferred(Context);
+        }
+
+        /// <param name="restore">Restoring a saved source (a project): data already in the target dataset is kept, not read again.</param>
+        internal async Task StartCoreAsync(CancellationToken ct, bool restore = false)
+        {
+            if (_placeholder != null) { Context.Queries.UnregisterSource(Name); _placeholder = null; }
             try { Status = await Connector.ConnectAsync(Options.Connection, ct).ConfigureAwait(false); }
             catch (Exception ex) when (HasFallback && !(ex is OperationCanceledException))
             {
                 LastError = ex;   // offline at start: the fallback serves until the source answers
                 Status = new ConnectionStatus(ConnectionState.Failed, ex.Message);
             }
+            bool read = !(restore && Context.Datasets.Contains(Target));
+            IsStarted = true;
             switch (Mode)
             {
                 case SourceMode.Reference:
@@ -130,19 +163,19 @@ namespace AroAro.DataCore.Connectivity
                         Context.Queries.RegisterProvider(Provider = new GatewayExecutionProvider(this));
                     break;
                 case SourceMode.Import:
-                    await RefreshAsync(Options.IfExists, ct).ConfigureAwait(false);
+                    if (read) await RefreshAsync(Options.IfExists, ct).ConfigureAwait(false);
                     break;
                 case SourceMode.ScheduledRefresh:
-                    await RefreshAsync(Options.IfExists, ct).ConfigureAwait(false);
+                    if (read) await RefreshAsync(Options.IfExists, ct).ConfigureAwait(false);
                     _timer = Context.Platform.Scheduler.CreateTimer(OnTimer);
                     _timer.Schedule((int)Options.RefreshInterval.TotalMilliseconds);
                     break;
                 case SourceMode.Synchronization:
-                    await RefreshAsync(Options.IfExists, ct).ConfigureAwait(false);
+                    if (read) await RefreshAsync(Options.IfExists, ct).ConfigureAwait(false);
                     _local = Context.Changes.SubscribeRaw(Track, Target);
                     break;
                 case SourceMode.LiveSubscription:
-                    await RefreshAsync(Options.IfExists, ct).ConfigureAwait(false);
+                    if (read) await RefreshAsync(Options.IfExists, ct).ConfigureAwait(false);
                     _subscription = Connector.Subscribe(new SubscriptionRequest(Ref) { Since = _cursor });
                     _subscription.Changed += Apply;
                     _subscription.StatusChanged += s => { Status = s; StatusChanged?.Invoke(s); };
@@ -617,6 +650,25 @@ namespace AroAro.DataCore.Connectivity
             => p is ScanNode s ? new ScanNode(_src.Ref.Path, s.Alias) : p.WithInputs(p.Inputs.Select(Rename).ToList());
     }
 
+    /// <summary>A query reached a source that is registered but not connected (restored from a project).</summary>
+    public sealed class SourceNotConnectedException : DataCoreException
+    {
+        public SourceNotConnectedException(string source)
+            : base($"Source '{source}' is not connected (restored without connecting). Connect it with context.Sources.ConnectAllAsync() or source.StartAsync().") { Source = source; }
+        public string Source { get; }
+        public override string Code => "source_not_connected";
+    }
+
+    /// <summary>Stands in for a Reference source until it connects: queries fail with a clear message instead of reaching the network.</summary>
+    internal sealed class NotConnectedQuerySource : IQuerySource
+    {
+        public NotConnectedQuerySource(string name) { Name = name; }
+        public string Name { get; }
+        public Schema Schema => throw new SourceNotConnectedException(Name);
+        public bool IsRemote => false;   // sends nothing anywhere: it only refuses
+        public IEnumerable<object[]> Scan(CancellationToken ct) => throw new SourceNotConnectedException(Name);
+    }
+
     /// <summary>The external sources of a context (SPEC §22 <c>dc.Sources.Register</c>).</summary>
     public sealed class SourceCollection : IDisposable
     {
@@ -634,7 +686,11 @@ namespace AroAro.DataCore.Connectivity
         public DataSource Register(string name, IDataConnector connector, SourceOptions options = null)
             => RegisterAsync(name, connector, options).GetAwaiter().GetResult();
 
-        public async Task<DataSource> RegisterAsync(string name, IDataConnector connector, SourceOptions options = null, CancellationToken ct = default)
+        public Task<DataSource> RegisterAsync(string name, IDataConnector connector, SourceOptions options = null, CancellationToken ct = default)
+            => RegisterAsync(name, connector, options, restore: false, ct);
+
+        /// <summary>Registers a source; with <paramref name="restore"/> (opening a project) data already in its target is not read again.</summary>
+        internal async Task<DataSource> RegisterAsync(string name, IDataConnector connector, SourceOptions options, bool restore, CancellationToken ct)
         {
             if (string.IsNullOrEmpty(name)) throw new ArgumentException("A source needs a name.", nameof(name));
             if (connector == null) throw new ArgumentNullException(nameof(connector));
@@ -647,17 +703,67 @@ namespace AroAro.DataCore.Connectivity
                 if (_items.ContainsKey(name)) throw new InvalidOperationException($"A source named '{name}' already exists.");
                 _items[name] = src;
             }
-            try { await src.StartAsync(ct).ConfigureAwait(false); }
+            try { await src.StartCoreAsync(ct, restore).ConfigureAwait(false); }
             catch
             {
                 lock (_items) _items.Remove(name);
                 src.Dispose();
                 throw;
             }
+            RegisterInCatalog(src);
+            return src;
+        }
+
+        /// <summary>
+        /// Registers a source with its settings but does not connect it: no network or file access, no credential
+        /// used (projects and definitions restore their sources this way). Connect it with
+        /// <see cref="DataSource.StartAsync"/> or <see cref="ConnectAllAsync"/>.
+        /// </summary>
+        internal DataSource RegisterDetached(string name, IDataConnector connector, SourceOptions options, DateTimeOffset? dataTime = null)
+        {
+            if (string.IsNullOrEmpty(name)) throw new ArgumentException("A source needs a name.", nameof(name));
+            if (connector == null) throw new ArgumentNullException(nameof(connector));
+            options ??= new SourceOptions();
+            if (connector is DataConnectorBase b) b.Attach(Context.Platform);
+            if (connector is FileConnector f) f.Formats = Context.Formats;
+            var src = new DataSource(this, name, connector, options);
+            lock (_items)
+            {
+                if (_items.ContainsKey(name)) throw new InvalidOperationException($"A source named '{name}' already exists.");
+                _items[name] = src;
+            }
+            src.Detach(dataTime);
+            RegisterInCatalog(src);
+            return src;
+        }
+
+        /// <summary>
+        /// Connects every source that is not started yet (e.g. after opening a project), then defines the saved views
+        /// and queries that were waiting for them. A source that fails stays registered and not connected; the
+        /// failures are returned, one line each.
+        /// </summary>
+        public async Task<IReadOnlyList<string>> ConnectAllAsync(CancellationToken ct = default)
+        {
+            var problems = new List<string>();
+            foreach (var s in All.Where(x => !x.IsStarted))
+            {
+                try { await s.StartCoreAsync(ct, restore: true).ConfigureAwait(false); }
+                catch (Exception ex) when (!(ex is OperationCanceledException))
+                {
+                    problems.Add($"source '{s.Name}': {ex.Message}");
+                    if (!s.IsStarted) s.Detach(s.LastRefresh);
+                }
+            }
+            problems.AddRange(AroAro.DataCore.Workspaces.DataProject.DefineDeferred(Context));
+            return problems;
+        }
+
+        private void RegisterInCatalog(DataSource src)
+        {
+            var name = src.Name;
             Context.Catalog.Register(new CatalogEntry(ResourceKinds.Connector, "source:" + name, name, src, src.Descriptor.Description,
                 new[] { src.Descriptor.Name, src.Mode.ToString().ToLowerInvariant() },
                 new Dictionary<string, string> { ["connector"] = src.Descriptor.Name, ["mode"] = src.Mode.ToString(), ["remote"] = src.Descriptor.IsRemote ? "true" : "false" }));
-            return src;
         }
 
         /// <summary>Registers a connector type from the registry by name (e.g. <c>file</c>, <c>http</c>, <c>gateway</c>).</summary>

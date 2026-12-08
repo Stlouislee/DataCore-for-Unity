@@ -1,0 +1,33 @@
+{
+  "id": "cfc0311f127647bf861dc3d7640d50db",
+  "name": "cities",
+  "kind": "table",
+  "version": 1,
+  "definition": {
+    "description": "From source 'cities' (file)",
+    "collections": {
+      "rows": {
+        "version": 1,
+        "fields": [
+          {
+            "name": "id",
+            "type": "int64",
+            "nullable": false
+          },
+          {
+            "name": "name",
+            "type": "string"
+          },
+          {
+            "name": "pop",
+            "type": "int64"
+          }
+        ],
+        "primary_key": [
+          "id"
+        ]
+      }
+    },
+    "sequences": {}
+  }
+}

@@ -86,6 +86,7 @@ namespace AroAro.DataCore.Workspaces
         public static Task SaveAsync(DataContext context, string path, string name = null, IFileSystem fileSystem = null, CancellationToken ct = default)
             => context.Platform.Scheduler.Run(() => { DataProject.Save(context, path, name, fileSystem); return true; }, ct);
 
+        /// <summary>Opens a project off the calling thread; like <see cref="DataProject.Open(string, IFileSystem, DataContextOptions)"/> it throws <see cref="ProjectRestoreException"/> if parts cannot be restored, and connects no source.</summary>
         public static Task<DataContext> OpenAsync(string path, IFileSystem fileSystem = null, DataContextOptions options = null, CancellationToken ct = default)
             => (options?.Platform?.Scheduler ?? DefaultScheduler.Instance).Run(() => DataProject.Open(path, fileSystem, options), ct);
 
@@ -96,27 +97,47 @@ namespace AroAro.DataCore.Workspaces
             => (options?.Platform?.Scheduler ?? DefaultScheduler.Instance).Run(() => Unpack(archive, options), ct);
 
         /// <summary>The project of a context as a zip archive (the same files <see cref="DataProject.Save"/> writes).</summary>
-        public static byte[] Pack(DataContext context, string name = null)
+        public static byte[] Pack(DataContext context, string name = null) => Pack(context, name, null);
+
+        /// <summary>
+        /// The project of a context as a zip archive, saved with <paramref name="options"/> (e.g. a deterministic
+        /// subset to ship). Deterministic archives also carry fixed entry times, so equal content gives equal bytes.
+        /// </summary>
+        public static byte[] Pack(DataContext context, string name, ProjectSaveOptions options)
         {
             var fs = new InMemoryFileSystem();
-            DataProject.Save(context, "project", name, fs);
+            DataProject.Save(context, "project", name, fs, options);
             using (var ms = new MemoryStream())
             {
                 using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
                     foreach (var f in fs.Files.Where(f => f.StartsWith("project/", StringComparison.Ordinal)).OrderBy(f => f, StringComparer.Ordinal))
                     {
                         var entry = zip.CreateEntry(f.Substring("project/".Length), CompressionLevel.Optimal);
+                        if (options?.Deterministic == true) entry.LastWriteTime = new DateTimeOffset(1980, 1, 1, 0, 0, 0, TimeSpan.Zero);
                         using (var w = entry.Open()) using (var r = fs.OpenRead(f)) r.CopyTo(w);
                     }
                 return ms.ToArray();
             }
         }
 
-        /// <summary>Opens a packed project into a new context on this device (any platform: no disk needed).</summary>
         /// <summary>Largest total size an archive may expand to (protects against zip bombs). Default 2 GB.</summary>
         public static long MaxUnpackedBytes { get; set; } = 2L * 1024 * 1024 * 1024;
 
+        /// <summary>
+        /// Opens a packed project into a new context. Its sources are registered without connecting (see
+        /// <see cref="DataProject.Open(string, IFileSystem, DataContextOptions, out IReadOnlyList{string}, Func{string, Connectivity.IDataConnector})"/>);
+        /// throws <see cref="ProjectRestoreException"/> if parts cannot be restored — use the overload with <c>problems</c> to open it anyway.
+        /// </summary>
         public static DataContext Unpack(byte[] archive, DataContextOptions options = null)
+        {
+            var ctx = Unpack(archive, options, out var problems);
+            if (problems.Count == 0) return ctx;
+            ctx.Dispose();
+            throw new ProjectRestoreException("archive", problems);
+        }
+
+        /// <summary>Opens a packed project, reporting what could not be restored instead of throwing.</summary>
+        public static DataContext Unpack(byte[] archive, DataContextOptions options, out IReadOnlyList<string> problems)
         {
             var fs = new InMemoryFileSystem();
             long total = 0;
@@ -135,7 +156,7 @@ namespace AroAro.DataCore.Workspaces
                         }
                     }
                 }
-            return DataProject.Open("project", fs, options);
+            return DataProject.Open("project", fs, options, out problems);
         }
     }
 }

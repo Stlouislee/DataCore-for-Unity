@@ -1,0 +1,25 @@
+[
+  {
+    "name": "big",
+    "plan": {
+      "operator": "filter",
+      "input": {
+        "operator": "scan",
+        "dataset": "cities"
+      },
+      "predicate": {
+        "expr": "binary",
+        "op": "greater",
+        "left": {
+          "expr": "column",
+          "name": "pop"
+        },
+        "right": {
+          "expr": "literal",
+          "type": "int64",
+          "value": 1000000
+        }
+      }
+    }
+  }
+]

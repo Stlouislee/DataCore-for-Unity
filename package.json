@@ -7,6 +7,13 @@
   "dependencies": {
     "com.unity.modules.unitywebrequest": "1.0.0"
   },
+  "samples": [
+    {
+      "displayName": "California Housing",
+      "description": "The California housing CSV (304 KB) used by CaliforniaHousingDataset and the legacy auto-load. Import it to put the file in your project; otherwise it is not part of any build.",
+      "path": "Samples~/CaliforniaHousing"
+    }
+  ],
   "author": {
     "name": "stederlee"
   }

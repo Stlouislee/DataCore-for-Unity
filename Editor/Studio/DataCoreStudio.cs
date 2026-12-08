@@ -22,11 +22,14 @@ namespace AroAro.DataCore.Editor.Studio
         public Plan.PlanNode CurrentPlan;
         public string Status;
         public bool StatusIsError;
-        /// <summary>Contexts the studio opened (projects, scratch); disposed with the window.</summary>
-        public readonly List<DataContext> Owned = new List<DataContext>();
 
-        public void Info(string message) { Status = message; StatusIsError = false; }
-        public void Fail(Exception ex) { Status = ex.Message; StatusIsError = true; }
+        /// <summary>Asks the window to redraw (operations finishing in the background).</summary>
+        public Action Repaint;
+
+        public bool StatusIsWarning;
+        public void Info(string message) { Status = message; StatusIsError = false; StatusIsWarning = false; }
+        public void Warn(string message) { Status = message; StatusIsError = false; StatusIsWarning = true; }
+        public void Fail(Exception ex) { Status = ex.Message; StatusIsError = true; StatusIsWarning = false; }
 
         /// <summary>Runs an action; errors go to the status line instead of breaking the editor (SPEC §16-19 异常安全).</summary>
         public void Try(Action action, string done = null)
@@ -46,6 +49,9 @@ namespace AroAro.DataCore.Editor.Studio
     public sealed class DataCoreStudio : EditorWindow
     {
         private readonly StudioState _state = new StudioState();
+
+        /// <summary>The editor context shown (its <see cref="EditorContextInfo.Key"/>), kept across domain reloads.</summary>
+        [SerializeField] private string _editorContext;
         private IStudioTool[] _tools;
         private int _tab;
         private Vector2 _scroll;
@@ -97,11 +103,8 @@ namespace AroAro.DataCore.Editor.Studio
         public DataContext Context
         {
             get => _state.Context;
-            set { _state.Context = value; _state.Dataset = null; Repaint(); }
+            set { _state.Context = value; _state.Dataset = null; _editorContext = EditorDataContexts.InfoOf(value)?.Key; Repaint(); }
         }
-
-        /// <summary>Takes ownership of a context the studio opened; it is disposed with the window.</summary>
-        internal void Own(DataContext c) { _state.Owned.Add(c); Context = c; }
 
         private void OnEnable()
         {
@@ -111,14 +114,15 @@ namespace AroAro.DataCore.Editor.Studio
                 new QueryTool(), new DebuggerTool(), new DataflowTool(), new ParametersTool(), new SelectionsTool(), new WorkspacesTool(),
                 new BindingsTool(), new MonitorTool(), new PlatformTool(), new ProjectTool()
             };
+            _state.Repaint = Repaint;
             EditorApplication.playModeStateChanged += OnPlayMode;
+            // Contexts the editor opened outlive the window and domain reloads (EditorDataContexts); show the same one again.
+            if (_state.Context == null && _editorContext != null && EditorDataContexts.Find(_editorContext)?.Context is DataContext c) _state.Context = c;
         }
 
         private void OnDisable()
         {
             EditorApplication.playModeStateChanged -= OnPlayMode;
-            foreach (var c in _state.Owned) { try { c.Dispose(); } catch (Exception ex) { Debug.LogException(ex); } }
-            _state.Owned.Clear();
         }
 
         private void OnPlayMode(PlayModeStateChange change)
@@ -149,19 +153,35 @@ namespace AroAro.DataCore.Editor.Studio
             }
             EditorGUILayout.EndScrollView();
             if (!string.IsNullOrEmpty(_state.Status))
-                EditorGUILayout.HelpBox(_state.Status, _state.StatusIsError ? MessageType.Error : MessageType.Info);
+                EditorGUILayout.HelpBox(_state.Status, _state.StatusIsError ? MessageType.Error : _state.StatusIsWarning ? MessageType.Warning : MessageType.Info);
         }
 
         private void DrawContextBar()
         {
             EditorGUILayout.BeginHorizontal(EditorStyles.toolbar);
             var live = DataContext.Live.Where(c => !c.Name?.StartsWith("workspace:", StringComparison.Ordinal) ?? true).ToList();
-            var labels = live.Select((c, i) => $"{c.Name ?? "context"} #{i + 1}{(_state.Owned.Contains(c) ? " (editor)" : "")}").ToArray();
+            var labels = live.Select((c, i) => $"{c.Name ?? "context"} #{i + 1}{(EditorDataContexts.InfoOf(c) is EditorContextInfo e ? $" ({e.Kind.ToString().ToLowerInvariant()})" : "")}").ToArray();
             int current = live.IndexOf(_state.Context);
             int chosen = EditorGUILayout.Popup(current, labels, EditorStyles.toolbarPopup, GUILayout.Width(240));
             if (chosen != current && chosen >= 0) Context = live[chosen];
-            if (GUILayout.Button("New scratch context", EditorStyles.toolbarButton, GUILayout.Width(140)))
-                Own(DataContext.Create(new DataContextOptions { Name = "editor" }));
+            if (GUILayout.Button(new GUIContent("New scratch", "A scratch context kept in Library/DataCore across reloads and restarts"), EditorStyles.toolbarButton, GUILayout.Width(90)))
+            {
+                int n = 1;
+                while (EditorDataContexts.Entries.Any(x => x.Name == "scratch-" + n)) n++;
+                Context = EditorDataContexts.OpenScratch("scratch-" + n);
+            }
+            if (GUILayout.Button(new GUIContent("Open storage…", "A LiteDB file or storage folder, e.g. one pulled from a device"), EditorStyles.toolbarButton, GUILayout.Width(100)))
+            {
+                var p = EditorUtility.OpenFilePanel("Open LiteDB storage", "", "");
+                if (!string.IsNullOrEmpty(p)) _state.Try(() => Context = EditorDataContexts.OpenStorage(p), "Opened storage.");
+            }
+            using (new EditorGUI.DisabledScope(EditorDataContexts.InfoOf(_state.Context) == null))
+                if (GUILayout.Button(new GUIContent("Close", "Close this editor context (a scratch context's data is discarded)"), EditorStyles.toolbarButton, GUILayout.Width(50)))
+                {
+                    var c = _state.Context;
+                    Context = null;
+                    EditorDataContexts.Close(c);
+                }
             GUILayout.FlexibleSpace();
             if (_state.Context != null) GUILayout.Label($"{_state.Context.Datasets.All.Count()} datasets · storage {_state.Context.StorageInfo.Name}", EditorStyles.miniLabel);
             EditorGUILayout.EndHorizontal();

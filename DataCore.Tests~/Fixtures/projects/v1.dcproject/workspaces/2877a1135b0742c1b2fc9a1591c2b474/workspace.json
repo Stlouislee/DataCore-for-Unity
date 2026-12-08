@@ -1,0 +1,31 @@
+{
+  "name": "draft",
+  "id": "2877a1135b0742c1b2fc9a1591c2b474",
+  "created": "2026-12-08T05:02:37.6331846+00:00",
+  "base": [
+    {
+      "id": "cfc0311f127647bf861dc3d7640d50db",
+      "name": "cities",
+      "version": 1
+    },
+    {
+      "id": "98a43a9058784f7397e17ead8003dcac",
+      "name": "notes",
+      "version": 1
+    }
+  ],
+  "checkpoints": [],
+  "history": [
+    {
+      "at": "2026-12-08T05:02:37.6397241+00:00",
+      "kind": "fork",
+      "message": "forked from root (2 datasets)"
+    },
+    {
+      "at": "2026-12-08T05:02:37.6430694+00:00",
+      "kind": "change",
+      "message": "Patch 1 record(s) → v2",
+      "dataset": "notes"
+    }
+  ]
+}

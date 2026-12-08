@@ -38,6 +38,9 @@ namespace AroAro.DataCore.LiteDb
             _ownsDatabase = true;
         }
 
+        /// <summary>A provider for a database file, for callers that do not reference LiteDB.dll themselves (e.g. editor tools).</summary>
+        public static IStorageProvider ForFile(string path) => new LiteDbStorageProvider(path);
+
         /// <summary>Uses an already-open database (e.g. an in-memory LiteDB stream in tests). The caller disposes it.</summary>
         public LiteDbStorageProvider(LiteDatabase database)
         {

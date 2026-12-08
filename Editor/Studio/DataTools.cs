@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using AroAro.DataCore.Connectivity;
 using AroAro.DataCore.Model;
 using AroAro.DataCore.Quality;
@@ -54,18 +55,51 @@ namespace AroAro.DataCore.Editor.Studio
         }
     }
 
-    /// <summary>Connection Manager (SPEC §16): configure a connector, test it, preview remote datasets and schemas, register a source.</summary>
+    /// <summary>
+    /// Connection Manager (SPEC §16): configure a connector, test it, preview remote datasets and schemas, register a
+    /// source. Connector types come from <c>context.Connectors</c> (the same registry the runtime and
+    /// <see cref="DataDefinitions.Apply"/> use); the form is built from each type's option descriptors
+    /// (<see cref="ConnectorDescriptor.Options"/>). Every network operation runs asynchronously with progress
+    /// (<see cref="EditorOperation"/>); nothing waits on the main thread.
+    /// </summary>
     internal sealed class ConnectionsTool : IStudioTool
     {
         public string Title => "Connections";
-        private int _connector, _mode;
-        private string _name = "", _credentialKey = "", _secret = "", _dataset = "";
-        private readonly List<(string Key, string Value)> _options = new List<(string, string)> { ("url", ""), ("path", ""), ("format", "") };
+        private int _mode;
+        private string _connector, _name = "", _credentialKey = "", _secret = "", _dataset = "";
+        private ConnectorDescriptor _descriptor;
+        private readonly Dictionary<string, string> _values = new Dictionary<string, string>(StringComparer.Ordinal);
+        private readonly List<(string Key, string Value)> _extra = new List<(string, string)>();
         private IDataConnector _probe;
-        private string _status;
-        private IReadOnlyList<DatasetDescriptor> _found;
-        private Schema _schema;
-        private static readonly string[] Connectors = { "file", "http", "gateway" };
+        private DataContext _probeContext;
+
+        /// <summary>The operation in progress (one at a time), if any.</summary>
+        internal EditorOperation Running { get; private set; }
+        internal string Status { get; private set; }
+        internal IReadOnlyList<DatasetDescriptor> Found { get; private set; }
+        internal Schema Preview { get; private set; }
+
+        /// <summary>The connector types the form offers: exactly the context's registry.</summary>
+        internal static IReadOnlyList<string> ConnectorNames(StudioState s) => s.Context.Connectors.Names;
+
+        /// <summary>The fields the form shows for the selected connector type.</summary>
+        internal IReadOnlyList<ConnectorOptionDescriptor> Fields => _descriptor?.Options ?? Array.Empty<ConnectorOptionDescriptor>();
+        internal string Connector => _connector;
+        internal ConnectorDescriptor Descriptor => _descriptor;
+
+        internal void Select(StudioState s, string connector)
+        {
+            if (connector == _connector && _descriptor != null) return;
+            _connector = connector;
+            _descriptor = s.Context.Connectors.Describe(connector);
+            _values.Clear();
+            _probe = null; Found = null; Preview = null; Status = null;
+        }
+
+        internal void SetOption(string key, string value) => _values[key] = value;
+        internal void SetDataset(string dataset) => _dataset = dataset;
+        internal void SetName(string name) => _name = name;
+        internal void SetMode(SourceMode mode) => _mode = (int)mode;
 
         public void Draw(StudioState s)
         {
@@ -74,70 +108,224 @@ namespace AroAro.DataCore.Editor.Studio
                 EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
                 GUILayout.Label($"{src.Name}  [{src.Descriptor.Name}, {src.Mode}] {src.Status.State} {src.Status.Message}", GUILayout.Width(420));
                 if (src.LastError != null) GUILayout.Label(src.LastError.Message, EditorStyles.miniLabel);
-                if (GUILayout.Button("Refresh", GUILayout.Width(70))) s.Try(() => src.RefreshAsync().GetAwaiter().GetResult(), $"Refreshed '{src.Name}'.");
+                using (new EditorGUI.DisabledScope(Running?.IsRunning == true))
+                {
+                    if (!src.IsStarted)
+                    {
+                        if (GUILayout.Button(new GUIContent("Connect", "Connects with its settings and credential key (restored sources never connect by themselves)."), GUILayout.Width(70)))
+                            StartConnect(s, src);
+                    }
+                    else if (GUILayout.Button("Refresh", GUILayout.Width(70)))
+                        Run(s, $"Refreshing '{src.Name}'", ct => src.RefreshAsync(ct: ct), _ => s.Info($"Refreshed '{src.Name}'."));
+                }
                 if (GUILayout.Button("Remove", GUILayout.Width(70))) s.Try(() => s.Context.Sources.Remove(src.Name), $"Removed '{src.Name}'.");
                 EditorGUILayout.EndHorizontal();
             }
+            int detached = s.Context.Sources.All.Count(x => !x.IsStarted);
+            if (detached > 0)
+            {
+                EditorGUILayout.HelpBox($"{detached} source(s) restored without connecting: nothing was read and no credential used. Check where they point, then connect.", MessageType.Info);
+                using (new EditorGUI.DisabledScope(Running?.IsRunning == true))
+                    if (GUILayout.Button("Connect sources", GUILayout.Width(130))) StartConnectAll(s);
+            }
             Gui.Header("New connection");
             _name = EditorGUILayout.TextField("Source name", _name);
-            _connector = EditorGUILayout.Popup("Connector", _connector, Connectors);
-            for (int i = 0; i < _options.Count; i++)
+            var names = ConnectorNames(s).ToArray();
+            if (names.Length == 0) { EditorGUILayout.HelpBox("No connector types are registered in this context.", MessageType.Info); return; }
+            int current = Math.Max(0, Array.IndexOf(names, _connector));
+            Select(s, names[EditorGUILayout.Popup("Connector", current, names)]);
+            if (_descriptor.Description != null) EditorGUILayout.LabelField(_descriptor.Description, EditorStyles.wordWrappedMiniLabel);
+            if (_descriptor.RequiresCodeRegistration)
             {
-                EditorGUILayout.BeginHorizontal();
-                var k = EditorGUILayout.TextField(_options[i].Key, GUILayout.Width(120));
-                var v = EditorGUILayout.TextField(_options[i].Value);
-                _options[i] = (k, v);
-                if (GUILayout.Button("−", GUILayout.Width(22))) { _options.RemoveAt(i); i--; }
-                EditorGUILayout.EndHorizontal();
+                EditorGUILayout.HelpBox($"'{_connector}' needs code registration: it cannot be built from settings alone.\n" +
+                    "e.g. context.Connectors.Register(\"sql\", () => new SqlConnector(() => new NpgsqlConnection(cs), SqlDialect.PostgreSql));", MessageType.Info);
+                return;
             }
-            if (GUILayout.Button("+ option", GUILayout.Width(90))) _options.Add(("", ""));
+            DrawFields();
             _credentialKey = EditorGUILayout.TextField(new GUIContent("Credential key", "Saved with the configuration; the secret is not."), _credentialKey);
-            _secret = EditorGUILayout.PasswordField(new GUIContent("Secret", "Kept in the platform credential store only."), _secret);
+            _secret = EditorGUILayout.PasswordField(new GUIContent("Secret", "Kept in the platform credential store only (in the editor: EditorPrefs of this user)."), _secret);
             _mode = EditorGUILayout.Popup("Mode", _mode, Enum.GetNames(typeof(SourceMode)));
             _dataset = EditorGUILayout.TextField("Remote dataset", _dataset);
 
+            bool busy = Running?.IsRunning == true;
             EditorGUILayout.BeginHorizontal();
-            if (GUILayout.Button("Test connection")) s.Try(() =>
+            using (new EditorGUI.DisabledScope(busy))
             {
-                _probe = NewConnector();
-                StoreSecret(s);
-                var st = s.Context.Sources.TestAsync(_probe, Options()).GetAwaiter().GetResult();
-                _status = $"{st.State} {st.Message}";
-            }, "Connection tested.");
-            using (new EditorGUI.DisabledScope(_probe == null))
-            {
-                if (GUILayout.Button("Discover datasets")) s.Try(() => _found = s.Context.Sources.DiscoverAsync(_probe).GetAwaiter().GetResult());
-                if (GUILayout.Button("Preview schema")) s.Try(() => _schema = s.Context.Sources.PreviewSchemaAsync(_probe, _dataset).GetAwaiter().GetResult());
+                if (GUILayout.Button("Test connection")) StartTest(s);
+                using (new EditorGUI.DisabledScope(_probe == null))
+                {
+                    if (GUILayout.Button("Discover datasets")) StartDiscover(s);
+                    if (GUILayout.Button("Preview schema")) StartPreview(s);
+                }
             }
             EditorGUILayout.EndHorizontal();
-            if (_status != null) EditorGUILayout.LabelField("Status", _status);
-            if (_found != null)
-                foreach (var d in _found)
+            if (busy)
+            {
+                EditorGUILayout.BeginHorizontal(EditorStyles.helpBox);
+                GUILayout.Label($"{Running.Label}… {Running.Elapsed.TotalSeconds:0.0} s");
+                if (GUILayout.Button("Cancel", GUILayout.Width(70))) Running.Cancel();
+                EditorGUILayout.EndHorizontal();
+            }
+            if (Status != null) EditorGUILayout.LabelField("Status", Status);
+            if (Found != null)
+                foreach (var d in Found)
                     if (GUILayout.Button($"{d.Dataset.Name} ({d.Kind}{(d.EstimatedRows.HasValue ? ", ~" + d.EstimatedRows + " rows" : "")})", EditorStyles.linkLabel)) _dataset = d.Dataset.Path;
-            if (_schema != null) foreach (var f in _schema.Fields) EditorGUILayout.LabelField("  " + f.Name, f.Type.ToString());
-            using (new EditorGUI.DisabledScope(string.IsNullOrWhiteSpace(_name)))
-                if (GUILayout.Button("Register source"))
-                    s.Try(() =>
-                    {
-                        StoreSecret(s);
-                        s.Context.Sources.Register(_name, NewConnector(), new SourceOptions { Mode = (SourceMode)_mode, Dataset = _dataset, Connection = Options() });
-                    }, $"Registered '{_name}'.");
+            if (Preview != null) foreach (var f in Preview.Fields) EditorGUILayout.LabelField("  " + f.Name, f.Type.ToString());
+            using (new EditorGUI.DisabledScope(string.IsNullOrWhiteSpace(_name) || busy || Missing().Any()))
+                if (GUILayout.Button("Register source")) StartRegister(s);
+            foreach (var m in Missing()) EditorGUILayout.HelpBox($"'{m}' is required.", MessageType.None);
         }
 
-        private IDataConnector NewConnector() => DataDefinitions.ConnectorFactories[Connectors[_connector]]();
+        private void DrawFields()
+        {
+            foreach (var o in Fields)
+            {
+                _values.TryGetValue(o.Key, out var v);
+                var label = new GUIContent(o.Key + (o.Required ? " *" : ""), o.Description + (o.Default != null ? $" (default: {o.Default})" : ""));
+                switch (o.Type)
+                {
+                    case OptionTypes.Choice:
+                    case OptionTypes.Boolean:
+                    {
+                        var choices = o.Type == OptionTypes.Boolean ? new[] { "true", "false" } : o.Choices.ToArray();
+                        var shown = new[] { o.Default != null ? $"(default: {o.Default})" : "(not set)" }.Concat(choices).ToArray();
+                        int i = EditorGUILayout.Popup(label, v == null ? 0 : Array.IndexOf(choices, v) + 1, shown);
+                        v = i <= 0 ? null : choices[i - 1];
+                        break;
+                    }
+                    case OptionTypes.Json:
+                        EditorGUILayout.LabelField(label);
+                        v = EditorGUILayout.TextArea(v ?? "", GUILayout.MinHeight(36));
+                        break;
+                    default:
+                        v = o.Secret ? EditorGUILayout.PasswordField(label, v ?? "") : EditorGUILayout.TextField(label, v ?? "");
+                        if (o.Type == OptionTypes.Integer && !string.IsNullOrEmpty(v) && !long.TryParse(v, out _))
+                            EditorGUILayout.HelpBox($"'{o.Key}' must be a whole number.", MessageType.Warning);
+                        break;
+                }
+                if (string.IsNullOrEmpty(v)) _values.Remove(o.Key); else _values[o.Key] = v;
+            }
+            // Properties a connector does not describe (third-party ones, or transport settings) can still be set.
+            for (int i = 0; i < _extra.Count; i++)
+            {
+                EditorGUILayout.BeginHorizontal();
+                var k = EditorGUILayout.TextField(_extra[i].Key, GUILayout.Width(120));
+                var v = EditorGUILayout.TextField(_extra[i].Value);
+                _extra[i] = (k, v);
+                if (GUILayout.Button("−", GUILayout.Width(22))) { _extra.RemoveAt(i); i--; }
+                EditorGUILayout.EndHorizontal();
+                if (ConnectionDefinition.LooksLikeSecretName(k))
+                    EditorGUILayout.HelpBox($"'{k}' looks like a secret and is not used: options are saved with projects. Put the secret in Secret and name it with Credential key.", MessageType.Error);
+                else if (Fields.Count > 0 && !string.IsNullOrWhiteSpace(k) && Fields.All(f => f.Key != k))
+                    EditorGUILayout.HelpBox($"'{_connector}' does not describe an option '{k}'; it may be ignored.", MessageType.Warning);
+            }
+            if (GUILayout.Button("+ other option", GUILayout.Width(110))) _extra.Add(("", ""));
+        }
+
+        private IEnumerable<string> Missing() => Fields.Where(f => f.Required && !_values.ContainsKey(f.Key)).Select(f => f.Key);
+
+        private void Run(StudioState s, string label, Func<CancellationToken, Task> work, Action<Task> ok)
+        {
+            Running = EditorOperation.Start(label, work, t =>
+            {
+                if (t.IsCanceled) s.Info(label + ": cancelled.");
+                else if (t.IsFaulted) { var ex = t.Exception.InnerExceptions.Count == 1 ? t.Exception.InnerException : t.Exception; s.Fail(ex); Status = "Failed: " + ex.Message; }
+                else ok(t);
+            }, s.Repaint);
+        }
+
+        /// <summary>Connects with the settings and lists the datasets (a real round trip for remote connectors).</summary>
+        internal EditorOperation StartTest(StudioState s)
+        {
+            var probe = NewConnector(s);
+            StoreSecret(s);
+            var options = Options();
+            Status = null; Found = null; Preview = null;
+            Run(s, "Testing connection", async ct =>
+            {
+                var st = await s.Context.Sources.TestAsync(probe, options, ct).ConfigureAwait(false);
+                IReadOnlyList<DatasetDescriptor> found = null;
+                if (st.State == ConnectionState.Connected) found = await s.Context.Sources.DiscoverAsync(probe, ct).ConfigureAwait(false);
+                return (st, found);
+            }, t =>
+            {
+                var (st, found) = ((Task<(ConnectionStatus, IReadOnlyList<DatasetDescriptor>)>)t).Result;
+                _probe = probe; _probeContext = s.Context; Found = found;
+                Status = $"{st.State} {st.Message}".Trim() + (found != null ? $" · {found.Count} datasets" : "");
+                s.Info("Connection tested.");
+            });
+            return Running;
+        }
+
+        private void Run<T>(StudioState s, string label, Func<CancellationToken, Task<T>> work, Action<Task> ok) => Run(s, label, ct => (Task)work(ct), ok);
+
+        internal EditorOperation StartDiscover(StudioState s)
+        {
+            var probe = Probe(s);
+            Run(s, "Discovering datasets", ct => s.Context.Sources.DiscoverAsync(probe, ct), t => { Found = ((Task<IReadOnlyList<DatasetDescriptor>>)t).Result; s.Info($"{Found.Count} datasets."); });
+            return Running;
+        }
+
+        internal EditorOperation StartPreview(StudioState s)
+        {
+            var probe = Probe(s);
+            var dataset = _dataset;
+            Run(s, "Reading schema", ct => s.Context.Sources.PreviewSchemaAsync(probe, dataset, ct), t => { Preview = ((Task<Schema>)t).Result; s.Info($"Schema of '{dataset}'."); });
+            return Running;
+        }
+
+        internal EditorOperation StartRegister(StudioState s)
+        {
+            StoreSecret(s);
+            var name = _name;
+            var connector = NewConnector(s);
+            var options = new SourceOptions { Mode = (SourceMode)_mode, Dataset = string.IsNullOrWhiteSpace(_dataset) ? null : _dataset, Connection = Options() };
+            Run(s, $"Registering '{name}'", ct => s.Context.Sources.RegisterAsync(name, connector, options, ct), _ => s.Info($"Registered '{name}'."));
+            return Running;
+        }
+
+        private IDataConnector Probe(StudioState s)
+            => _probe != null && ReferenceEquals(_probeContext, s.Context) ? _probe : throw new InvalidOperationException("Test the connection first.");
+
+        private IDataConnector NewConnector(StudioState s) => s.Context.Connectors.Create(_connector ?? throw new InvalidOperationException("Choose a connector."));
 
         private ConnectionOptions Options()
         {
             var o = new ConnectionOptions { CredentialKey = string.IsNullOrWhiteSpace(_credentialKey) ? null : _credentialKey };
-            foreach (var (k, v) in _options) if (!string.IsNullOrWhiteSpace(k) && !string.IsNullOrEmpty(v)) o[k] = v;
+            foreach (var kv in _values) o[kv.Key] = kv.Value;
+            foreach (var (k, v) in _extra) if (!string.IsNullOrWhiteSpace(k) && !string.IsNullOrEmpty(v) && !ConnectionDefinition.LooksLikeSecretName(k)) o[k] = v;
             return o;
         }
 
         private void StoreSecret(StudioState s)
         {
             if (string.IsNullOrEmpty(_secret) || string.IsNullOrWhiteSpace(_credentialKey)) return;
-            (s.Context.Platform.Credentials ?? throw new InvalidOperationException("The platform has no credential store.")).Set(_credentialKey, _secret);
+            var store = s.Context.Platform.Credentials ?? throw new InvalidOperationException("The platform has no credential store.");
+            store.Set(_credentialKey, _secret);
+            if (store is PlayModeCredentialStore play) play.Persistent.Set(_credentialKey, _secret);   // typed in the Studio: keep it after Play mode
             _secret = "";
+        }
+
+        /// <summary>The "other option" keys the form refuses because they look like secrets.</summary>
+        internal IEnumerable<string> RefusedOptions => _extra.Select(x => x.Key).Where(ConnectionDefinition.LooksLikeSecretName);
+        internal void AddOtherOption(string key, string value) => _extra.Add((key, value));
+        internal ConnectionOptions BuildOptions() => Options();
+
+        internal EditorOperation StartConnect(StudioState s, DataSource src)
+        {
+            Run(s, $"Connecting '{src.Name}'", ct => src.StartAsync(ct), _ => s.Info($"Connected '{src.Name}'."));
+            return Running;
+        }
+
+        internal EditorOperation StartConnectAll(StudioState s)
+        {
+            var ctx = s.Context;
+            Run(s, "Connecting sources", ct => ctx.Sources.ConnectAllAsync(ct), t =>
+            {
+                var problems = ((Task<IReadOnlyList<string>>)t).Result;
+                if (problems.Count == 0) s.Info("Sources connected."); else s.Warn(string.Join("\n", problems));
+            });
+            return Running;
         }
     }
 

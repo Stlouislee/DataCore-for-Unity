@@ -385,7 +385,26 @@ namespace AroAro.DataCore.Connectivity
         {
             Name = "sql:" + _dialect.Name, Description = "SQL database via ADO.NET (" + _dialect.Name + ")",
             Capabilities = ConnectorCapabilities.Read | ConnectorCapabilities.Write | ConnectorCapabilities.Paging | ConnectorCapabilities.Pushdown | ConnectorCapabilities.Incremental | ConnectorCapabilities.Subscribe,
-            Consistency = ConsistencyBoundary.PerRequest, IsRemote = Options["remote"] == "true"
+            Consistency = ConsistencyBoundary.PerRequest, IsRemote = Options["remote"] == "true", Options = OptionList
+        };
+
+        /// <summary>The properties this connector reads (<see cref="ConnectorDescriptor.Options"/>).</summary>
+        internal static readonly IReadOnlyList<ConnectorOptionDescriptor> OptionList = new[]
+        {
+            new ConnectorOptionDescriptor("remote", "The database is outside the device (sensitive data checks)", OptionTypes.Boolean, defaultValue: "false"),
+            new ConnectorOptionDescriptor("command_timeout", "Command timeout (s) when no connection timeout is set", OptionTypes.Integer),
+            new ConnectorOptionDescriptor("page_size", "Rows per page (paged reads)", OptionTypes.Integer),
+            new ConnectorOptionDescriptor("cursor_field", "Column whose largest value is the incremental cursor"),
+            new ConnectorOptionDescriptor("version_field", "Optimistic-concurrency column (numeric, or SQL Server rowversion)"),
+            new ConnectorOptionDescriptor("poll_ms", "Polling interval of live subscriptions (ms)", OptionTypes.Integer, defaultValue: "5000")
+        };
+
+        /// <summary>How the <c>sql</c> registry entry is described before code registers a configured connector.</summary>
+        internal static ConnectorDescriptor Placeholder() => new ConnectorDescriptor
+        {
+            Name = "sql", Description = "SQL database via ADO.NET: register a connection factory in code", RequiresCodeRegistration = true,
+            Capabilities = ConnectorCapabilities.Read | ConnectorCapabilities.Write | ConnectorCapabilities.Paging | ConnectorCapabilities.Pushdown | ConnectorCapabilities.Incremental | ConnectorCapabilities.Subscribe,
+            Options = OptionList
         };
 
         private DbConnection Open()

@@ -321,6 +321,33 @@ byte[] archive = ProjectExchange.Pack(dc);           // one zip, e.g. to send to
 using var elsewhere = ProjectExchange.Unpack(archive);
 ```
 
+Projects keep their sources: connector, options, mode and credential key (never a secret: URL user info and
+token-like options are left out and reported). **Opening a project never connects**: sources are registered
+with their settings but do not read anything or use a credential until you connect them — a project you
+received decides where a stored credential would be sent, so check it first. Data the project holds (imports)
+is there right away; views over unconnected sources are defined once they connect. What cannot be restored
+(no such connector here, e.g. `sql` without code registration) is reported and kept for the next save; the
+overload without `problems` throws `ProjectRestoreException` instead:
+
+```csharp
+using var city = DataProject.Open("City.dcproject", fs, options, out var problems);
+foreach (var p in problems) Console.WriteLine(p);    // e.g. "connection 'orders': connector 'sql': … needs a connection factory"
+foreach (var s in city.Sources.All) Console.WriteLine($"{s.Name} → {s.Options.Connection["url"] ?? s.Options.Dataset}");
+await city.Sources.ConnectAllAsync();                // explicit: connects, reads, uses credentials
+
+// Version control and shipping: same content → same bytes; only what you choose.
+DataProject.Save(dc, "City.dcproject", fileSystem: fs, options: new ProjectSaveOptions { Deterministic = true });
+byte[] seed = ProjectExchange.Pack(dc, "seed", new ProjectSaveOptions
+{
+    Deterministic = true, Datasets = d => d.Name == "cities", IncludeWorkspaces = false, IncludeLineage = false
+});
+```
+
+Connector types come from `context.Connectors`. `DataDefinitions.Apply` and `DataProject.Open` look there
+first (then in `DataDefinitions.ConnectorFactories`); register a configured connector under the same name to
+replace a built-in one, e.g. `dc.Connectors.Register("sql", () => new SqlConnector(factory, SqlDialect.PostgreSql))`.
+`dc.Connectors.Describe(name).Options` lists the connection properties each type reads.
+
 ## Live data with streams
 
 ```csharp
@@ -529,6 +556,21 @@ picked.Update();
 ## Use the editor
 
 **Window → DataCore → Studio** (or any tool under **Window → DataCore**). Pick a live context while
-playing, open a project, or start a scratch context. Saved queries, dataflows, schemas and connections
-end up in the project. **Project → Export definitions** writes a JSON file that the runtime loads with
+playing, open a project, open a storage file (a LiteDB file pulled from a device), or start a scratch
+context. Contexts the editor opens (`EditorDataContexts.OpenScratch/OpenProject/OpenStorage`) survive
+script reloads and editor restarts: they are snapshotted under `Library/DataCore`; a project folder changes
+only when you save it.
+
+**Project → Save** writes the context as a DataProject: datasets, saved queries, dataflows, schemas and
+connections (sources with their credential keys; secrets never). Tick *Deterministic* for version control.
+**Project → Export definitions** writes a JSON file (no data) that the runtime loads with
 `DataDefinitions.Parse(json).Apply(context)`.
+
+**Connections** lists every connector type registered in the context (`context.Connectors`) and builds the
+form from its option descriptors. Test, Discover, Preview, Register, Refresh and Connect run in the background
+with progress and Cancel; the editor never waits on the network. Opened projects and reloaded contexts never
+connect by themselves: **Connect sources** does it when you choose. A secret typed there goes to the platform's credential
+store — in the editor `EditorCredentialStore` (this user's EditorPrefs, per project, not encrypted), so it
+survives reloads and never lands in `Assets/` or `ProjectSettings/`. In Play mode, what the running app sets
+stays in memory. In CI or on a server, `new EnvironmentCredentialStore()`
+reads key `orders-api` from `DATACORE_SECRET_ORDERS_API`.

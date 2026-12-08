@@ -75,7 +75,7 @@ The Unity host installs the services for each platform:
 - the main-thread dispatcher;
 - a per-frame work pump with a time budget;
 - HTTP through `UnityWebRequest`;
-- an in-memory credential store (replace it with a keychain-backed `ICredentialStore` for lasting secrets);
+- a credential store (`UnityHostBootstrap.Credentials`): in the editor `EditorCredentialStore` (EditorPrefs, per project), in players one in memory unless you set a keychain-backed `ICredentialStore`;
 - the persistent data path as the file system.
 
 On WebGL there are no threads or raw sockets:

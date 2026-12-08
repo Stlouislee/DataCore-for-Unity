@@ -39,6 +39,53 @@ namespace AroAro.DataCore.Connectivity
         Eventual
     }
 
+    /// <summary>
+    /// One connection property a connector reads (<see cref="ConnectionOptions.Properties"/>): what editors
+    /// build forms from and what validation checks keys against (SPEC §16 Connection Manager).
+    /// </summary>
+    public sealed class ConnectorOptionDescriptor
+    {
+        public ConnectorOptionDescriptor() { }
+        public ConnectorOptionDescriptor(string key, string description, string type = OptionTypes.String, bool required = false, string defaultValue = null, params string[] choices)
+        {
+            Key = key; Description = description; Type = type; Required = required; Default = defaultValue; Choices = choices ?? Array.Empty<string>();
+        }
+
+        public string Key { get; set; }
+
+        /// <summary>One of <see cref="OptionTypes"/>.</summary>
+        public string Type { get; set; } = OptionTypes.String;
+        public string Description { get; set; }
+
+        /// <summary>The value used when the property is not set (null: none).</summary>
+        public string Default { get; set; }
+        public bool Required { get; set; }
+
+        /// <summary>
+        /// The value is itself a secret: editors mask it and it is never saved in projects or definitions.
+        /// Built-in connectors have none (they name a credential with <see cref="ConnectionOptions.CredentialKey"/> instead).
+        /// </summary>
+        public bool Secret { get; set; }
+
+        /// <summary>Allowed values for <see cref="OptionTypes.Choice"/>.</summary>
+        public IReadOnlyList<string> Choices { get; set; } = Array.Empty<string>();
+
+        public JsonNode ToJson() => JsonNode.Object().Set("key", Key).Set("type", Type).SetIf("description", Description).SetIf("default", Default)
+            .Set("required", Required).Set("secret", Secret).Set("choices", JsonNode.Array((Choices ?? Array.Empty<string>()).Select(JsonNode.From)));
+    }
+
+    /// <summary>Value types of <see cref="ConnectorOptionDescriptor.Type"/>.</summary>
+    public static class OptionTypes
+    {
+        public const string String = "string";
+        public const string Integer = "integer";
+        public const string Boolean = "boolean";
+        /// <summary>One of <see cref="ConnectorOptionDescriptor.Choices"/>.</summary>
+        public const string Choice = "choice";
+        /// <summary>A JSON document (e.g. a schema).</summary>
+        public const string Json = "json";
+    }
+
     public sealed class ConnectorDescriptor
     {
         public string Name { get; set; }
@@ -53,12 +100,23 @@ namespace AroAro.DataCore.Connectivity
         /// <summary>Platforms it runs on (<c>any</c>, <c>desktop</c>, <c>webgl</c> …); others reach the backend through a gateway.</summary>
         public IReadOnlyList<string> Platforms { get; set; } = new[] { "any" };
 
+        /// <summary>The connection properties the connector reads (empty: none, or not described).</summary>
+        public IReadOnlyList<ConnectorOptionDescriptor> Options { get; set; } = Array.Empty<ConnectorOptionDescriptor>();
+
+        /// <summary>
+        /// True when the registered factory cannot build the connector by itself (e.g. <c>sql</c> needs a
+        /// connection factory): register a configured one in code with <see cref="ConnectorRegistry.Register(string, Func{IDataConnector}, ConnectorDescriptor)"/>.
+        /// </summary>
+        public bool RequiresCodeRegistration { get; set; }
+
         public bool Can(ConnectorCapabilities c) => (Capabilities & c) == c;
 
         public JsonNode ToJson() => JsonNode.Object().Set("name", Name).Set("version", Version).SetIf("description", Description)
             .Set("capabilities", JsonNode.Array(Enum.GetValues(typeof(ConnectorCapabilities)).Cast<ConnectorCapabilities>()
                 .Where(c => c != ConnectorCapabilities.None && Can(c)).Select(c => JsonNode.From(c.ToString().ToLowerInvariant()))))
-            .Set("consistency", Consistency.ToString()).Set("remote", IsRemote).Set("platforms", JsonNode.Array(Platforms.Select(JsonNode.From)));
+            .Set("consistency", Consistency.ToString()).Set("remote", IsRemote).Set("platforms", JsonNode.Array(Platforms.Select(JsonNode.From)))
+            .Set("options", JsonNode.Array((Options ?? Array.Empty<ConnectorOptionDescriptor>()).Select(o => o.ToJson())))
+            .Set("requires_code_registration", RequiresCodeRegistration);
     }
 
     /// <summary>Connection settings. Secrets are never put here: name a credential (<see cref="CredentialKey"/>) kept in the platform's <c>ICredentialStore</c>.</summary>
@@ -307,6 +365,7 @@ namespace AroAro.DataCore.Connectivity
     {
         private readonly DataContext _context;
         private readonly Dictionary<string, Func<IDataConnector>> _factories = new Dictionary<string, Func<IDataConnector>>(StringComparer.Ordinal);
+        private readonly Dictionary<string, ConnectorDescriptor> _descriptors = new Dictionary<string, ConnectorDescriptor>(StringComparer.Ordinal);
 
         internal ConnectorRegistry(DataContext context)
         {
@@ -314,25 +373,69 @@ namespace AroAro.DataCore.Connectivity
             Register("file", () => new FileConnector());
             Register("http", () => new HttpConnector());
             Register("gateway", () => new GatewayConnector());
-            Register("sql", () => throw new InvalidOperationException("The SQL connector needs a connection factory: new SqlConnector(factory)."));
+            Register("sql", () => throw new InvalidOperationException(SqlNeedsCode), SqlConnector.Placeholder());
             Register("messages", () => new MessageConnector(context.Transports));
             Register("arrays", () => new ArrayConnector());
+            _builtIn = new HashSet<string>(_factories.Keys, StringComparer.Ordinal);
         }
 
-        /// <summary>Registers a connector type by name; each source gets its own instance.</summary>
-        public void Register(string name, Func<IDataConnector> factory)
+        private readonly HashSet<string> _builtIn;
+
+        internal const string SqlNeedsCode = "The SQL connector needs a connection factory: register one in code, e.g. context.Connectors.Register(\"sql\", () => new SqlConnector(factory, SqlDialect.PostgreSql)).";
+
+        /// <summary>Registers a connector type by name (replacing one of the same name); each source gets its own instance.</summary>
+        public void Register(string name, Func<IDataConnector> factory) => Register(name, factory, null);
+
+        /// <summary>
+        /// Registers a connector type by name with its description (used by <see cref="Describe"/> without
+        /// building an instance, e.g. when the factory needs configuration first).
+        /// </summary>
+        public void Register(string name, Func<IDataConnector> factory, ConnectorDescriptor descriptor)
         {
-            lock (_factories) _factories[name] = factory ?? throw new ArgumentNullException(nameof(factory));
+            if (factory == null) throw new ArgumentNullException(nameof(factory));
+            if (_builtIn != null && _builtIn.Contains(name))
+            {
+                // Replacing a built-in type changes what every later source of that name gets; sources already registered keep their connector.
+                var message = $"connector type '{name}' (built in) replaced by a registration in code; sources registered before keep the previous connector.";
+                _context.Diagnostics.Record("connectors", message, name);
+                if (name != "sql") Platform.DataCoreLog.Warning("[DataCore] " + message);   // 'sql' is meant to be replaced (it needs a connection factory)
+            }
+            lock (_factories)
+            {
+                _factories[name] = factory;
+                if (descriptor != null) _descriptors[name] = descriptor; else _descriptors.Remove(name);
+            }
+            _context.Extensions.Unregister(ExtensionPoints.Connector, name);   // a later registration replaces an earlier one (e.g. sql with its connection factory)
             _context.Extensions.Register(new ExtensionDescriptor(ExtensionPoints.Connector, name, "1.0.0", "Connector type " + name), factory);
         }
 
         public IReadOnlyList<string> Names { get { lock (_factories) return _factories.Keys.OrderBy(k => k, StringComparer.Ordinal).ToList(); } }
+
+        public bool Contains(string name) { lock (_factories) return name != null && _factories.ContainsKey(name); }
 
         public IDataConnector Create(string name)
         {
             Func<IDataConnector> f;
             lock (_factories) if (!_factories.TryGetValue(name, out f)) throw new ResourceNotFoundException("connector", name);
             return f();
+        }
+
+        /// <summary>
+        /// What a registered connector type is and which options it reads (for forms and validation). A type
+        /// whose factory cannot build a connector on its own is described with <see cref="ConnectorDescriptor.RequiresCodeRegistration"/>.
+        /// </summary>
+        public ConnectorDescriptor Describe(string name)
+        {
+            lock (_factories)
+            {
+                if (_descriptors.TryGetValue(name ?? "", out var d)) return d;
+                if (!_factories.ContainsKey(name ?? "")) throw new ResourceNotFoundException("connector", name);
+            }
+            try { return Create(name).Describe(); }
+            catch (InvalidOperationException ex)
+            {
+                return new ConnectorDescriptor { Name = name, Description = ex.Message, RequiresCodeRegistration = true, Capabilities = ConnectorCapabilities.None };
+            }
         }
     }
 }

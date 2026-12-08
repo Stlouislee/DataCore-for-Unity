@@ -120,21 +120,22 @@ namespace AroAro.DataCore.Editor.Studio
             EditorGUILayout.BeginHorizontal();
             using (new EditorGUI.DisabledScope(s.Context == null || string.IsNullOrWhiteSpace(_path)))
                 if (GUILayout.Button(exists ? "Save (overwrite)" : "Save"))
-                    s.Try(() => Save(s.Context, _path), $"Saved to {_path}. Runtime: DataProject.Open(path).");
+                    s.Try(() => Report(s, Save(s.Context, _path), $"Saved to {_path}. Runtime: DataProject.Open(path)."));
             using (new EditorGUI.DisabledScope(!exists))
                 if (GUILayout.Button("Open (import)"))
                     s.Try(() =>
                     {
-                        var ctx = Open(_path);
-                        s.Owned.Add(ctx);
-                        s.Context = ctx;
+                        s.Context = EditorDataContexts.OpenProject(_path, out var problems);
                         s.Dataset = null;
-                    }, "Opened in a new editor context.");
+                        const string done = "Opened in an editor context (kept across reloads; the folder changes only when you save). Sources are not connected: Connections → Connect sources.";
+                        if (problems.Count == 0) s.Info(done);
+                        else s.Warn($"Opened with {problems.Count} problem(s); what could not be restored is kept and saved again as it was:\n- " + string.Join("\n- ", problems));
+                    });
             using (new EditorGUI.DisabledScope(s.Context == null))
                 if (GUILayout.Button("Export copy…"))
                 {
                     var p = EditorUtility.SaveFolderPanel("Export DataProject", Application.dataPath, "Export.dcproject");
-                    if (!string.IsNullOrEmpty(p)) s.Try(() => Save(s.Context, p), $"Exported to {p}.");
+                    if (!string.IsNullOrEmpty(p)) s.Try(() => Report(s, Save(s.Context, p), $"Exported to {p}."));
                 }
             EditorGUILayout.EndHorizontal();
 
@@ -144,8 +145,12 @@ namespace AroAro.DataCore.Editor.Studio
                 if (GUILayout.Button("Export definitions…"))
                 {
                     var p = EditorUtility.SaveFilePanel("Definitions", Application.dataPath, "datacore.definitions", "json");
-                    if (!string.IsNullOrEmpty(p)) s.Try(() => File.WriteAllText(p, DataDefinitions.Capture(s.Context).ToJson(s.Context.Types).ToJson(true)),
-                        "Saved; at runtime: DataDefinitions.Parse(text).Apply(context).");
+                    if (!string.IsNullOrEmpty(p)) s.Try(() =>
+                    {
+                        var defs = DataDefinitions.Capture(s.Context);
+                        File.WriteAllText(p, defs.ToJson(s.Context.Types).ToJson(true));
+                        Report(s, defs.Warnings, "Saved; at runtime: DataDefinitions.Parse(text).Apply(context).");
+                    });
                 }
             using (new EditorGUI.DisabledScope(s.Context == null))
                 if (GUILayout.Button("Apply definitions…"))
@@ -153,19 +158,39 @@ namespace AroAro.DataCore.Editor.Studio
                     var p = EditorUtility.OpenFilePanel("Definitions", Application.dataPath, "json");
                     if (!string.IsNullOrEmpty(p)) s.Try(() =>
                     {
-                        var problems = DataDefinitions.Parse(File.ReadAllText(p), s.Context.Types).Apply(s.Context);
-                        s.Info(problems.Count == 0 ? "Applied." : string.Join("\n", problems));
+                        var defs = DataDefinitions.Parse(File.ReadAllText(p), s.Context.Types);
+                        var ctx = s.Context;
+                        _apply = EditorOperation.Start("Applying definitions", ct => defs.ApplyAsync(ctx, null, ct), t =>
+                        {
+                            if (t.IsFaulted) s.Fail(t.Exception.InnerException ?? t.Exception);
+                            else if (!t.IsCanceled) { var problems = ((System.Threading.Tasks.Task<IReadOnlyList<string>>)t).Result; s.Info(problems.Count == 0 ? "Applied." : string.Join("\n", problems)); }
+                        }, s.Repaint);
                     });
                 }
             EditorGUILayout.EndHorizontal();
+            if (_apply?.IsRunning == true) EditorGUILayout.HelpBox($"{_apply.Label}… {_apply.Elapsed.TotalSeconds:0.0} s", MessageType.None);
+            _deterministic = EditorGUILayout.ToggleLeft(new GUIContent("Deterministic save (version control: same content, same bytes)", "ProjectSaveOptions.Deterministic"), _deterministic);
         }
 
-        /// <summary>Saves a context as a DataProject in a folder (the same call the runtime uses).</summary>
-        public static void Save(DataContext context, string folder)
+        private EditorOperation _apply;
+        private static bool _deterministic = true;
+
+        /// <summary>Saves a context as a DataProject in a folder (the same call the runtime uses), with its sources (credential keys, never secrets).</summary>
+        public static IReadOnlyList<string> Save(DataContext context, string folder) => Save(context, folder, new ProjectSaveOptions { Deterministic = _deterministic });
+
+        /// <returns>What was left out because it looked like a secret.</returns>
+        public static IReadOnlyList<string> Save(DataContext context, string folder, ProjectSaveOptions options)
         {
             var parent = Path.GetDirectoryName(Path.GetFullPath(folder));
-            DataProject.Save(context, Path.GetFileName(folder), fileSystem: new ManagedFileSystem(parent));
+            var warnings = DataProject.Save(context, Path.GetFileName(folder), fileSystem: new ManagedFileSystem(parent), options: options);
             if (folder.Replace('\\', '/').StartsWith(Application.dataPath, StringComparison.Ordinal)) AssetDatabase.Refresh();
+            return warnings;
+        }
+
+        private static void Report(StudioState s, IReadOnlyList<string> warnings, string done)
+        {
+            if (warnings.Count == 0) s.Info(done);
+            else s.Warn(done + "\nNot saved because they looked like secrets (use a credential key):\n- " + string.Join("\n- ", warnings));
         }
 
         public static DataContext Open(string folder)
