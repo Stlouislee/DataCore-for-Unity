@@ -29,7 +29,7 @@
   failing one are delivered first and the error is the row engine's first error. So result caps, streams
   stopped early and multiple failing rows behave exactly as before.
 
-### Behaviour changes
+### Behaviour changes — columnar execution
 - `QueryOptions.MemoryBudgetMB`, which until now only bounded compute operators, also bounds sorts,
   group-bys and hash-join build sides: past it they spill to disk, or fail with `capability_not_supported`
   where there is no file system (WebGL) or the join has no equality condition.
@@ -41,7 +41,7 @@
 - Streams and cooperative (WebGL) view refreshes read ahead one chunk (4,096 rows) when the pipeline runs in
   columns, so a slice of work is coarser than before.
 
-### New Features
+### Real databases, MQTT and ECS (P9 B, C, E)
 - **Real databases** (`SqlConnector`, P9 9B): tested against PostgreSQL 16, MySQL 8 and SQL Server 2022
   as CI service containers, and against SQLite.
   - **Dialect presets**: `SqlDialect.PostgreSql`, `.MySql`, `.SqlServer` and `.Sqlite`, each with
@@ -102,7 +102,7 @@
     selections are not converted to id lists.
   - `DataCoreEntitySyncSystem` updates the syncs registered for its world each frame.
 
-### Behaviour changes
+### Behaviour changes — databases and message sources
 - SQL sources in Synchronization mode now write updates and deletes back instead of refusing them.
   A push either applies completely or not at all. Before, the appends went through and the rest was
   refused.

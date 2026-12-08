@@ -15,12 +15,12 @@ in plain .NET (servers, tools, tests).
 | Area | What you get |
 | --- | --- |
 | Data | Tables and graphs with typed schemas (keys, constraints, units, roles); time series, spatial (GeoJSON, CRS), JSON documents, vectors, tensors, assets; transactions and versions |
-| Sources | Files (CSV, TSV, JSON, JSONL, GeoJSON, GraphML, Excel, Arrow IPC, Parquet), HTTP APIs, SQL databases, a DataCore gateway, message streams; import, reference, cached, scheduled, live and write-back modes |
-| Queries | A serializable query IR (filter, join, aggregate, window, pivot, graph traversal, spatial and text functions…) built from C#, SQL or JSON; validated, explained, profiled, pushed down to sources; Substrait export/import |
-| Computation | Operators with typed inputs and outputs (statistics, ML, time series, spatial, graph, optimization, simulation) run as jobs with progress, cancellation and provenance; extensible |
+| Sources | Files (CSV, TSV, JSON, JSONL, GeoJSON, GraphML, Excel, Arrow IPC, Parquet), HTTP APIs, SQL databases (PostgreSQL, MySQL, SQL Server, SQLite), MQTT 3.1.1 (also over WebSocket on WebGL), a DataCore gateway (e.g. for OPC UA), message streams; import, reference, cached, scheduled, live and write-back modes |
+| Queries | A serializable query IR (filter, join, aggregate, window, pivot, graph traversal, spatial and text functions…) built from C#, SQL or JSON; validated, explained, profiled, pushed down to sources; Substrait export/import. A columnar engine (typed column chunks) runs them, spilling sorts, group-bys and joins to disk past a memory budget; DuckDB-Wasm can run them on WebGL |
+| Computation | Operators with typed inputs and outputs (statistics, ML, time series, spatial, graph, optimization, simulation) run as jobs with progress, cancellation and provenance; extensible. Without threads (WebGL) heavy operators run in frame-budgeted slices or in Web Workers |
 | Reactivity | Parameters, selections and views form a dependency graph: change data, a parameter or a selection and the dependent views update (incrementally where possible); linked views by stable entity identity |
 | Analysis | Workspaces (fork, checkpoint, compare, merge), sessions, portable DataProjects, version pins, lineage, artifacts; data profiles and validation |
-| Unity | Components for contexts, views, bindings (transform, material, visibility…), selections, parameters, sources, streams, operators, workspaces; UI Toolkit data sources |
+| Unity | Components for contexts, views, bindings (transform, material, visibility…), selections, parameters, sources, streams, operators, workspaces; UI Toolkit data sources; optional ECS integration (views → entities, selections ↔ tag components) when `com.unity.entities` is installed |
 | Sharing | Cross-device sync (offline, delta, resumable, conflict rules), remote and browser storage, project exchange between platforms |
 | Security | Principals, role policies, masked sensitive fields, audit log, controlled export and write-back, isolated execution for untrusted operators |
 | Agents | The same operations as tools for AI agents: in C#, over MCP, or over HTTP |
