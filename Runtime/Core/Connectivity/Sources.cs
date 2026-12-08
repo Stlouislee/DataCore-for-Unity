@@ -773,6 +773,7 @@ namespace AroAro.DataCore.Connectivity
         public Task<ConnectionStatus> TestAsync(IDataConnector connector, ConnectionOptions options, CancellationToken ct = default)
         {
             if (connector is DataConnectorBase b) b.Attach(Context.Platform);
+            if (connector is FileConnector f && f.Formats == null) f.Formats = Context.Formats;   // so Discover can recognise files
             return connector.ConnectAsync(options ?? new ConnectionOptions(), ct);
         }
 

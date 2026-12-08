@@ -9,7 +9,7 @@ namespace AroAro.DataCore
     /// <see cref="IFileSystem"/> over <c>System.IO</c>, for hosts with a real file system
     /// (desktop, mobile app sandboxes, servers). Relative paths resolve against <see cref="Root"/>.
     /// </summary>
-    public sealed class ManagedFileSystem : IFileSystem
+    public sealed class ManagedFileSystem : IFileSystem, IDirectoryListing
     {
         public ManagedFileSystem(string root = null)
         {
@@ -48,6 +48,12 @@ namespace AroAro.DataCore
         {
             var full = Resolve(directory);
             return Directory.Exists(full) ? Directory.GetFiles(full, pattern) : Array.Empty<string>();
+        }
+
+        public IEnumerable<string> ListDirectories(string directory)
+        {
+            var full = Resolve(directory);
+            return Directory.Exists(full) ? Array.ConvertAll(Directory.GetDirectories(full), d => Path.GetFileName(d)) : Array.Empty<string>();
         }
     }
 }

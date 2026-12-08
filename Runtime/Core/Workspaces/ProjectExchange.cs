@@ -16,7 +16,7 @@ namespace AroAro.DataCore.Workspaces
     /// use <c>/</c>; a file being written is invisible until its stream is disposed, and only one writer
     /// may hold a file (as on disk, so storage locks behave the same).
     /// </summary>
-    public sealed class InMemoryFileSystem : IFileSystem
+    public sealed class InMemoryFileSystem : IFileSystem, IDirectoryListing
     {
         private readonly Dictionary<string, byte[]> _files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         private readonly HashSet<string> _writing = new HashSet<string>(StringComparer.Ordinal);
@@ -59,6 +59,15 @@ namespace AroAro.DataCore.Workspaces
             var re = new Regex("^" + Regex.Escape(pattern).Replace(@"\*", ".*").Replace(@"\?", ".") + "$", RegexOptions.IgnoreCase);
             lock (_files)
                 return _files.Keys.Where(f => (f.LastIndexOf('/') < 0 ? "" : f.Substring(0, f.LastIndexOf('/'))) == dir && re.IsMatch(f.Substring(f.LastIndexOf('/') + 1))).ToList();
+        }
+
+        public IEnumerable<string> ListDirectories(string directory)
+        {
+            var dir = Resolve(string.IsNullOrWhiteSpace(directory) ? "." : directory);
+            var prefix = dir.Length == 0 ? "" : dir + "/";
+            lock (_files)
+                return _files.Keys.Where(f => f.StartsWith(prefix, StringComparison.Ordinal) && f.IndexOf('/', prefix.Length) > 0)
+                    .Select(f => f.Substring(prefix.Length, f.IndexOf('/', prefix.Length) - prefix.Length)).Distinct(StringComparer.Ordinal).ToList();
         }
 
         public void Write(string path, byte[] content) { using (var s = OpenWrite(path)) s.Write(content, 0, content.Length); }

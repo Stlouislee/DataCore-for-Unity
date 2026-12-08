@@ -5,7 +5,8 @@
   "description": "Cross-platform, multi-model, reactive data application runtime for Unity: typed tables and graphs, a serializable query IR, operators and jobs, reactive views, selections and parameters, workspaces and projects, connectors and streams, sync, security, agent tools and editor tools.",
   "unity": "2021.3",
   "dependencies": {
-    "com.unity.modules.unitywebrequest": "1.0.0"
+    "com.unity.modules.unitywebrequest": "1.0.0",
+    "com.unity.modules.androidjni": "1.0.0"
   },
   "samples": [
     {
