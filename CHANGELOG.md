@@ -47,6 +47,65 @@
 - Files with the extensions above, which Unity imported as plain files (`DefaultAsset`), are now imported as
   `DataAsset`s. A file that does not parse still imports, with its issues on the asset and a warning.
 
+### Content validation and build integration (P10 F)
+- `ContentValidator` (Core, `AroAro.DataCore.Tooling`) checks content for a target platform without running
+  the app, returning the same `PlatformIssue`s as `PlatformValidator`. It reads content lists (`ContentSet` of
+  `ContentItem`s: location, optional source, kind, dataset, platforms, `AllowFields`, `IgnoreSecretRules`; JSON
+  `datacore-content`), definitions, packs (`.dcpack`), project folders and manifests. Rules:
+  - locations: `Assets/` paths, shipped files placed in `persistent:`, sources on anything but `shipped:/` (which
+    the build cannot place), a single file on the `shipped:/` root, missing files, escaping paths, protocols the
+    target lacks;
+  - size budgets (`ContentBudget.For`: Android 150 MB total / 64 MB in memory, WebGL 128 MB in memory; warnings
+    by default);
+  - formats: no reader, or the file does not parse (a `.json` that is not a table, with no kind or dataset
+    declared, ships as a plain file: information only);
+  - connections: connector, protocol and fallback/cache locations available on the target; `credential_key`s have
+    a secret when a store is given;
+  - secrets. Errors anywhere: known token formats (AWS access and secret keys, GitHub, GitLab, Slack, Google, Stripe,
+    `sk-…`, JWT, PEM private keys) and URLs with user info or secret query parameters (on every target). In
+    definitions, secret-named options are errors. In data files a secret-like column or member name (JSON members,
+    XML attributes, YAML `name: value`, `.env` `NAME=value`, `Password = '…'`, connection-string passwords) is a
+    warning, and an error only when its value also looks like a credential (16+ characters, varied, not a number,
+    flag or placeholder). Items can list `AllowFields`, or skip the rules with `IgnoreSecretRules` (a reason is
+    required and shown in reports). Values are never shown, only their length, and every issue redacts URL user
+    info and secret query values. Binary files (Parquet, xlsx) are not scanned byte by byte (their columns are
+    checked after reading), and files over `MaxReadBytes` (64 MB) are not read or scanned at all: both are
+    reported as information;
+  - sensitive fields shipped in the clear;
+  - schema compatibility: data against its declared table; new definitions against the released ones (removed or
+    retyped fields, new required fields, fields that became required), with the migration listed.
+  DataCore's internal datasets (`_datacore_…`) are never checked as app content, and content declared to fill
+  one is an error. Packs are unpacked only up to the read limit (entry sizes and a running total).
+- `DataContentBuild.Prepare(target, options)` / `Cleanup(report)` (Editor): check the declared content, copy
+  each source to its `shipped:/` location under `StreamingAssets/<Root>` (a folder on `shipped:/` fills the root),
+  write `manifest.json`, check every shipped file, write `Library/DataCore/LastBuild.json` and log a one-line
+  summary. At level `Error` (default) errors throw `BuildFailedException` and nothing placed is left behind;
+  `Warn` logs, `Off` skips the checks. The build never damages or leaves junk in the project:
+  - placements are recorded in `LastBuild.json` and in a record next to the content (`.datacore-placed.json`,
+    written atomically, never in the manifest), so recovery works without `Library/`;
+  - a placed file is removed only while it still has the bytes the build placed, copies of read-only
+    (version-controlled) sources are made writable, and what cannot be removed is reported, kept on record and
+    removed by a later cleanup; cleanup never throws and never hides the original error;
+  - a failed or cancelled build is undone after it (next editor update), on editor load and at the start of
+    every build, also with nothing declared, and the project's own `manifest.json` is restored;
+  - files already in StreamingAssets are kept (a different file at a placed path is refused);
+  - `Root` must be a relative folder (no `..`, absolute, drive or UNC paths; not empty).
+  Content is declared in Project Settings → DataCore (`DataContentSettings`, `ProjectSettings/DataCoreContent.asset`:
+  items or a content-list file, root, level, budget overrides, content version, released definitions; missing
+  files are reported as issues), with `DataContentBuild.Register` or with `DataContentBuild.AddProvider`. The
+  build hook is always registered and places nothing when nothing is declared. `DataContentBuild.Recover` undoes
+  an earlier build on demand.
+- Data assets (P10 E) ship with the content: `DataContentBuildOptions.DataAssets` (filled by `FromSettings` from
+  `DataAssets.ShippedToStreamingAssets` over `DataContentBuild.BuildRoots`: the enabled build scenes, `Resources`
+  assets and the declared content's project sources) are copied to `StreamingAssets/<Root>/<ShippedPath>` and listed in
+  the manifest; assets with `FailedValues > 0` (values that load as null) are reported as warnings.
+- `DataContentCli` for CI: `-executeMethod AroAro.DataCore.Editor.DataContentCli.Run validate|prepare|cleanup|pack|snapshot`
+  with `--target`, `--content`, `--level`, `--root`, `--project`, `--out`, `--source` …; exit codes 0 (ok), 1 (content
+  errors at level Error, or failure), 2 (usage). CI flow: `prepare`, then the build, then `cleanup`. While a CLI
+  preparation is active the build hook places nothing, removes nothing and only checks that content.
+- The Studio Platform tab shows context issues and content issues together (`PlatformChecks.Run/Draw`) and
+  works without a context. New menu `Tools/DataCore/Validate Content`.
+
 ### Snapshots, offline fallback and content updates (P10 G)
 - `SourceSnapshot.CaptureAsync(context, source, fileSystem, path, format = "parquet")` writes a registered
   source's current data to a file (Reference/CachedReference sources are read from the source; other modes

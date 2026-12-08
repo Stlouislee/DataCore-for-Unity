@@ -99,6 +99,9 @@ namespace AroAro.DataCore.Editor.Studio
 
         public string SelectedTool => ToolNames[_tab];
 
+        /// <summary>A tool by name (tests).</summary>
+        internal IStudioTool Tool(string name) => _tools?[Array.IndexOf(ToolNames, name)];
+
         /// <summary>The context the tools act on.</summary>
         public DataContext Context
         {
@@ -152,7 +155,7 @@ namespace AroAro.DataCore.Editor.Studio
             _tab = GUILayout.SelectionGrid(_tab, ToolNames, 8, EditorStyles.toolbarButton);
             EditorGUILayout.Space();
             _scroll = EditorGUILayout.BeginScrollView(_scroll);
-            if (_state.Context == null && ToolNames[_tab] != "Project" && ToolNames[_tab] != "Bindings")
+            if (_state.Context == null && ToolNames[_tab] != "Project" && ToolNames[_tab] != "Bindings" && ToolNames[_tab] != "Platform")
                 EditorGUILayout.HelpBox("Choose a context above: a live one (enter play mode), a new scratch context, or open a project (Project tab).", MessageType.Info);
             else
             {

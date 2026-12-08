@@ -75,27 +75,44 @@ namespace AroAro.DataCore.Editor.Studio
         }
     }
 
-    /// <summary>Platform Validator (SPEC §16): what the context uses that a target platform cannot run, and what to do instead.</summary>
+    /// <summary>
+    /// Platform Validator (SPEC §16, DX K8): for a target, what the context uses that the target cannot run and what is
+    /// wrong with the declared content (locations, budgets, formats, connections, secrets …), in one list
+    /// (<see cref="PlatformChecks"/>). Works without a context: then only the content is checked.
+    /// </summary>
     internal sealed class PlatformTool : IStudioTool
     {
         public string Title => "Platform";
         private int _target;
-        private IReadOnlyList<PlatformIssue> _issues;
-        private static readonly string[] Targets = { "WebGL", "Desktop", "Android", "iOS" };
+        private IReadOnlyList<PlatformCheck> _checks;
+        private DataContext _checked;
+        private int _declared;
+
+        /// <summary>The last checks drawn (tests).</summary>
+        internal IReadOnlyList<PlatformCheck> Checks => _checks;
 
         public void Draw(StudioState s)
         {
-            int t = EditorGUILayout.Popup("Target", _target, Targets);
-            if (t != _target || _issues == null || GUILayout.Button("Check again"))
+            var names = PlatformChecks.Targets.Select(x => x.Name).ToArray();
+            int t = EditorGUILayout.Popup("Target", _target, names);
+            EditorGUILayout.BeginHorizontal();
+            EditorGUILayout.LabelField("Content", _declared == 0 ? "none declared" : $"{_declared} items declared");
+            if (GUILayout.Button("Edit…", GUILayout.Width(60))) SettingsService.OpenProjectSettings("Project/DataCore");
+            EditorGUILayout.EndHorizontal();
+            // Checks (and the declared content, which may call providers and read files) are refreshed on change or on request, not every repaint.
+            if (t != _target || _checks == null || _checked != s.Context || GUILayout.Button("Check again"))
             {
                 _target = t;
-                var caps = new[] { PlatformValidator.WebGL, PlatformValidator.Desktop, PlatformValidator.Mobile, PlatformValidator.Ios }[_target];
-                _issues = PlatformValidator.Validate(s.Context, caps);
+                _checked = s.Context;
+                try
+                {
+                    _declared = DataContentBuild.Declared().Sum(d => d.Items.Count);
+                    _checks = PlatformChecks.Run(PlatformChecks.Targets[_target].Target, s.Context);
+                }
+                catch (Exception ex) when (!(ex is ExitGUIException)) { _checks = Array.Empty<PlatformCheck>(); s.Fail(ex); }
             }
-            if (!_issues.Any(i => i.Severity == PlatformIssueSeverity.Error)) EditorGUILayout.HelpBox($"Nothing in this context is unavailable on {Targets[_target]}.", MessageType.Info);
-            foreach (var i in _issues.OrderByDescending(x => x.Severity))
-                EditorGUILayout.HelpBox($"{i.Kind} '{i.Name}': {i.Message}{(i.Remedy != null ? "\n→ " + i.Remedy : "")}",
-                    i.Severity == PlatformIssueSeverity.Error ? MessageType.Error : i.Severity == PlatformIssueSeverity.Warning ? MessageType.Warning : MessageType.Info);
+            if (s.Context == null) EditorGUILayout.HelpBox("No context chosen: only the declared content is checked.", MessageType.None);
+            PlatformChecks.Draw(_checks, names[_target]);
         }
     }
 

@@ -11,7 +11,10 @@ namespace AroAro.DataCore.Tooling
     public sealed class PlatformIssue
     {
         internal PlatformIssue(string kind, string name, PlatformIssueSeverity severity, string message, string remedy = null)
-        { Kind = kind; Name = name; Severity = severity; Message = message; Remedy = remedy; }
+        {
+            // URLs in any part never show user info or secret query values (ContentValidator.RedactText).
+            Kind = kind; Name = ContentValidator.RedactText(name); Severity = severity; Message = ContentValidator.RedactText(message); Remedy = ContentValidator.RedactText(remedy);
+        }
         /// <summary><c>storage</c>, <c>source</c>, <c>transport</c>, <c>operator</c>, <c>compute</c>, <c>scheduler</c>.</summary>
         public string Kind { get; }
         public string Name { get; }
