@@ -99,6 +99,63 @@
   it lands in a `Resources` folder, so `CaliforniaHousingDataset` and the legacy auto-load find it as before —
   or call `CaliforniaHousingDataset.UseCsv(textAsset)`. Without it a 10-row fallback is used.
 
+### Mounts and shipped content (P10 B)
+- Locations with a mount prefix (`shipped:/data/cities.csv`, `persistent:/…`, `memory:/…`): `DataLocation`
+  (`Parse`, `Format`, `Combine`, `NeedsFileSystem`, `NormalizeRelative`). `MountedFileSystem` is an
+  `IFileSystem` made of mounts (`Mount`, `Unmount`, `TryGetMount`, `Mounts`); plain paths go to its default
+  mount as before. `ReadOnlyFileSystem` confines and protects another file system: writes, deletes,
+  absolute, UNC and device paths, `..` above the root and any segment containing `:` (checked after
+  normalising, so `./C:/x` and `x/../C:/x` are refused too) throw `AccessDeniedException`. The same rules apply
+  to every named mount and to `persistent:`. `new ManagedFileSystem(root, confined: true)` adds a final check
+  that every resolved path is inside its root; shipped content uses it.
+- Mount names: `shipped`, `memory` and any name passed to `DataLocation.RegisterContentMount` or
+  `MountedFileSystem.Mount` are content mounts (`IsContentMount`); other `name:` prefixes are plain paths.
+  `DataLocation.IsReachable(platform, location)` tells optional readers whether a location can be used.
+  `DataLocation.RequireResolvable` gives a "not mounted" error, with how to mount, when a host's file system
+  has no mounts.
+- `FileConnector` reads mounted content through its existing `root` option (`root: shipped:/data`), and
+  needs the `file-system` capability only when its root is on a content mount, so a `shipped:` file source
+  passes `PlatformValidator` for WebGL while an unknown prefix (`ab:data`) is still flagged.
+- `ContentManifest` (`AroAro.DataCore.Workspaces`): the files of shipped content with size, SHA-256, kind,
+  platforms and a content version. `Build(fs, root, version)` walks a directory, `Verify` lists missing or
+  changed files, `ToJson`/`FromJson`/`Parse`; written as `manifest.json` next to the content. Every written
+  manifest has a content version (the `Fingerprint` when none is given), which `ContentUpdater` reads.
+  Reading refuses entries outside the root, without a SHA-256 or size, or differing only in case; `Build`
+  skips the manifest in any case, does not follow directory links and stops at `MaxDepth`.
+- `ShippedContent.MountAsync(options)` (Unity): mounts `StreamingAssets/DataCore` as `shipped:` on every
+  platform. `Materialize`: `Direct` (desktop, editor, iOS: read in place), `Memory` (Android up to
+  `MemoryLimitBytes`, default 64 MB, and WebGL: fetched with UnityWebRequest from `jar:`/HTTP),
+  `PersistentCache` (Android above the limit: copied once to `persistentDataPath`, files with an unchanged
+  SHA-256 are not copied again), `Auto` picks per platform. `SimulatePlatform = "android"`/`"webgl"` runs the
+  device paths in the editor through `file://` URLs. Sizes and (by default) hashes are checked against the
+  manifest. `ShippedFileSystem` (the result) exposes `Mode`, `Manifest`, `CopiedFiles`, `NotLoaded` and
+  `LoadAsync` (Memory mode with `Preload`).
+- `TextAssetFileSystem` (Unity): a read-only file system over `TextAsset`s for small content, readable on
+  every platform.
+- `IDirectoryListing` (optional on `IFileSystem`): `ListDirectories`; implemented by `ManagedFileSystem`,
+  `InMemoryFileSystem` and the new file systems.
+- `Tools~/webgl-smoke.sh` also reads shipped Parquet and CSV from StreamingAssets over HTTP and queries them
+  (`SMOKE_SKIP_WORKER=true` skips the DuckDB part). New `Tools~/android-smoke.sh` builds an APK with shipped
+  content, checks the content and manifest inside it and, with a device attached, runs it.
+
+### Behaviour changes — mounts
+- `UnityHostBootstrap.CreatePlatform()` installs a `MountedFileSystem` (default mount: a `ManagedFileSystem`
+  on `persistentDataPath`) instead of the bare `ManagedFileSystem`. Plain paths behave as before. In WebGL the
+  platform's `FileSystem` is now a `MountedFileSystem` with no default mount instead of `null`; the platform
+  still reports no file system, and plain paths still fail with `capability_not_supported` when used. Code
+  that tested `platform.FileSystem == null` to skip optional file work must test
+  `platform.Capabilities.FileSystem` (or `DataLocation.IsReachable`) instead; `ContentUpdater.Installed` and
+  the source cache and fallback (`SourceOptions.PersistentCache`, `Fallback`) now do, so they work on WebGL.
+- `ContentUpdater` recognises its signed envelope only by a string `format`, so an unsigned manifest written by
+  `ContentManifest` (numeric `format`) no longer fails to parse.
+- `FileConnector.Requires` depends on the connector's `root` (see above).
+- Android (and other non-WebGL IL2CPP) player builds no longer fail to link: `BrowserWebSocket` declared its
+  jslib imports (`DataCore_Ws*`) on every platform. Found by the first Android build (`Tools~/android-smoke.sh`).
+- `package.json` depends on the built-in `com.unity.modules.androidjni`: `PlatformFile` uses `AndroidJavaClass`
+  in Android players, and projects without that module failed to compile for Android.
+- `context.Sources.TestAsync` gives a `FileConnector` the context's formats, so a following
+  `DiscoverAsync` recognises files (it threw before).
+
 ### Columnar execution (P9 A)
 - The query engine runs on column chunks of 4,096 rows: typed vectors (`long`, `double`, `decimal`, `bool`,
   timestamps; boxed for other types) with a selection vector. Scans, filters, projections, distinct,

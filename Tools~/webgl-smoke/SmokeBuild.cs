@@ -1,4 +1,5 @@
-// Editor side of the WebGL smoke run (Tools~/webgl-smoke.sh): a one-object scene and a WebGL build.
+// Editor side of the WebGL smoke run (Tools~/webgl-smoke.sh): a one-object scene, shipped content in
+// StreamingAssets (10B-05, ShippedSmokeContent) and a WebGL build.
 using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
@@ -9,6 +10,7 @@ public static class SmokeBuild
 {
     public static void Build()
     {
+        ShippedSmokeContent.Write();
         var scene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
         new GameObject("Smoke").AddComponent<WebGLSmoke>();
         EditorSceneManager.SaveScene(scene, "Assets/Smoke/Smoke.unity");

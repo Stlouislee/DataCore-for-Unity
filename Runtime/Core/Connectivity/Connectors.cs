@@ -38,12 +38,17 @@ namespace AroAro.DataCore.Connectivity
     /// GraphML, Excel — any registered <see cref="IDataFormatProvider"/>. Properties: <c>root</c>
     /// (directory), <c>format</c> (override), <c>encoding</c>, <c>delimiter</c>, <c>header</c>, <c>sheet</c>.
     /// Discover lists files under <c>root</c>; a dataset's path is its file name.
+    /// <c>root</c> may be a location on a mount (<c>shipped:/data</c>, see <see cref="DataLocation"/>); then the
+    /// connector reads through the platform's <see cref="MountedFileSystem"/> and needs no file system of its own.
     /// </summary>
     public sealed class FileConnector : DataConnectorBase, Platform.IPlatformRequirements
     {
         internal FormatRegistry Formats { get; set; }
 
-        public IReadOnlyList<string> Requires { get; } = new[] { AroAro.DataCore.Platform.PlatformRequirement.FileSystem };
+        private static readonly IReadOnlyList<string> NeedsFiles = new[] { AroAro.DataCore.Platform.PlatformRequirement.FileSystem };
+
+        /// <summary><c>file-system</c>, unless <c>root</c> is on a content mount such as <c>shipped:</c> (readable on every platform).</summary>
+        public IReadOnlyList<string> Requires => DataLocation.NeedsFileSystem(Options["root"]) ? NeedsFiles : Array.Empty<string>();
 
         public override ConnectorDescriptor Describe() => new ConnectorDescriptor
         {
@@ -63,7 +68,7 @@ namespace AroAro.DataCore.Connectivity
             new ConnectorOptionDescriptor("sheet", "Worksheet to read (Excel)")
         };
 
-        private IFileSystem Fs => DataPlatform.RequireFileSystem(Platform ?? DataPlatform.Current);
+        private IFileSystem Fs => DataLocation.RequireResolvable(DataPlatform.RequireFileSystem(Platform ?? DataPlatform.Current), Options["root"]);
         private string Path(DatasetRef d) => Options["root"] == null ? d.Path : Options["root"].TrimEnd('/', '\\') + "/" + d.Path;
 
         internal FormatOptions FormatOptions() => new FormatOptions

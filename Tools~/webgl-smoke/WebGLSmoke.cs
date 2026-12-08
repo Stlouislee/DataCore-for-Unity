@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Linq;
 using AroAro.DataCore;
 using AroAro.DataCore.Compute;
+using AroAro.DataCore.Connectivity;
 using AroAro.DataCore.Model;
 using AroAro.DataCore.Platform;
 using AroAro.DataCore.Reactive;
@@ -18,6 +19,7 @@ public sealed class WebGLSmoke : MonoBehaviour
 {
     private const string DuckDbModule = "@DUCKDB_MODULE@";
     private const bool SkipSliced = @SKIP_SLICED@;
+    private const bool SkipWorker = @SKIP_WORKER@;
     private readonly List<double> _pump = new List<double>();
     private readonly List<double> _delta = new List<double>();
     private bool _recording;
@@ -64,9 +66,46 @@ public sealed class WebGLSmoke : MonoBehaviour
         yield return null;
         var caps = DataPlatform.Current.Capabilities;
         Log($"START platform={caps} threads={DataCoreScheduler.UsesBackgroundThreads} budget_ms={DataCoreFrameLoop.Budget.TotalMilliseconds}");
+        yield return Shipped();
         if (!SkipSliced) yield return Sliced();
-        yield return Worker();
+        if (!SkipWorker) yield return Worker();
         Log($"DONE ok={_ok}");
+    }
+
+    // ── 10B-05: shipped content from StreamingAssets over HTTP ─────
+    private IEnumerator Shipped()
+    {
+        var sw = Stopwatch.StartNew();
+        var mount = ShippedContent.MountAsync();
+        yield return Wait(mount, "shipped-mount", () => mount.Status.ToString());
+        if (!mount.IsCompleted || mount.IsFaulted) { _ok = false; Log($"SHIPPED mount error={mount.Exception?.GetBaseException()} ok=False"); yield break; }
+        var fs = (ShippedFileSystem)mount.Result;
+        double mountMs = sw.Elapsed.TotalMilliseconds;
+        string line;
+        try
+        {
+            using (var ctx = DataContext.Create())
+            {
+                var options = SourceOptions.Import();
+                options.Connection["root"] = "shipped:/";
+                options.Dataset = "cities.parquet";
+                ctx.Sources.Register("cities", new FileConnector(), options);
+                var notes = SourceOptions.Import();
+                notes.Connection["root"] = "shipped:/tables";
+                notes.Dataset = "notes.csv";
+                ctx.Sources.Register("notes", new FileConnector(), notes);
+                var r = ctx.Queries.Execute(AroAro.DataCore.Plan.Query.From("cities").Where("pop", AroAro.DataCore.Plan.CompareOp.Greater, 4_990_000L).OrderBy("id").Plan);
+                int cities = ctx.Datasets.GetTable("cities").Count, noteRows = ctx.Datasets.GetTable("notes").Count;
+                var errors = AroAro.DataCore.Tooling.PlatformValidator.Validate(ctx, DataPlatform.Current.Capabilities).Count(i => i.Severity == AroAro.DataCore.Tooling.PlatformIssueSeverity.Error);
+                bool ok = fs.Mode == Materialize.Memory && cities == 5000 && noteRows == 2 && r.Count == 10 && (string)r[0, "name"] == "city4991" && errors == 0
+                    && fs.Source.StartsWith("http", StringComparison.Ordinal) && ShippedContent.IsMounted;
+                line = $"SHIPPED mode={fs.Mode} platform={fs.Platform} source={fs.Source} files={fs.Manifest.Files.Count} bytes={fs.Manifest.TotalBytes} version={fs.Manifest.ContentVersion} "
+                    + $"mount_ms={mountMs:F0} cities={cities} notes={noteRows} query_rows={r.Count} first={r[0, "name"]} validator_errors={errors} ok={ok}";
+                if (!ok) _ok = false;
+            }
+        }
+        catch (Exception e) { _ok = false; line = $"SHIPPED error={e} ok=False"; }
+        Log(line);
     }
 
     // ── 9D-01: sliced operators on the frame loop ──────────────────

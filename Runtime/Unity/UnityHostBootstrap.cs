@@ -107,7 +107,10 @@ namespace AroAro.DataCore.UnityIntegration
 #endif
             var caps = new PlatformCapabilities(name, threads, files, sockets, http: true, gpuCompute: SystemInfo.supportsComputeShaders);
             // HTTP everywhere through UnityWebRequest (the browser's rules in WebGL); secrets in Credentials (memory unless replaced).
-            return new DataPlatform(caps, fileSystem: files ? new ManagedFileSystem(Application.persistentDataPath) : null,
+            // Files through mounts (DX K1): plain paths and persistent:/ go to persistentDataPath; ShippedContent.MountAsync
+            // adds shipped:/. WebGL has no persistent mount, so file features there still report capability_not_supported.
+            var mounts = new MountedFileSystem(files ? new ManagedFileSystem(Application.persistentDataPath) : null);
+            return new DataPlatform(caps, fileSystem: mounts,
                 network: new UnityWebRequestTransport(), credentials: Credentials);
         }
 

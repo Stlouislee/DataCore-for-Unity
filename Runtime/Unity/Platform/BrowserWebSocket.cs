@@ -107,11 +107,20 @@ namespace AroAro.DataCore.UnityIntegration
         private static readonly MessageCallback MessageCb = OnMessage;
         private static readonly CloseCallback CloseCb = OnClose;
 
-        // Declared on every platform so the editor compiles them; only called in WebGL players (IsAvailable).
+#if UNITY_WEBGL && !UNITY_EDITOR
+        // The jslib functions exist only in WebGL players; only called there (IsAvailable).
         [DllImport("__Internal")] private static extern void DataCore_WsInit(OpenCallback onOpen, MessageCallback onMessage, CloseCallback onClose);
         [DllImport("__Internal")] private static extern int DataCore_WsOpen(string url, string protocol);
         [DllImport("__Internal")] private static extern int DataCore_WsSend(int id, IntPtr data, int length, int text);
         [DllImport("__Internal")] private static extern void DataCore_WsClose(int id);
+#else
+        // Elsewhere an __Internal import is an unresolved symbol when IL2CPP links (Android, iOS): never declare them there.
+        private static Exception Unavailable() => new CapabilityNotSupportedException("browser-websocket", "the browser WebSocket exists only in WebGL players.");
+        private static void DataCore_WsInit(OpenCallback onOpen, MessageCallback onMessage, CloseCallback onClose) => throw Unavailable();
+        private static int DataCore_WsOpen(string url, string protocol) => throw Unavailable();
+        private static int DataCore_WsSend(int id, IntPtr data, int length, int text) => throw Unavailable();
+        private static void DataCore_WsClose(int id) { }
+#endif
     }
 
     /// <summary>A browser WebSocket's binary messages as a byte stream (MQTT over WebSocket on WebGL).</summary>

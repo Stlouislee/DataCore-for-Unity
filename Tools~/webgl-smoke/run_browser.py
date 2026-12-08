@@ -53,6 +53,8 @@ print(lines[-1])
 
 golden = dict(re.findall(r'\["(\w+)"\] = "([0-9A-F]{24})"', open(golden_file, encoding="utf-8").read()))
 failures = []
+if not any(l.startswith("SHIPPED ") and "ok=True" in l.split() for l in smoke):
+    failures.append("shipped content was not read and queried (10B-05)")
 if not any(l.startswith("DONE") for l in smoke):
     failures.append("the run did not finish (see %s)" % log_path)
 budget = float(re.search(r"budget_ms=([\d.]+)", "\n".join(smoke)).group(1)) if any("budget_ms=" in l for l in smoke) else 2.0

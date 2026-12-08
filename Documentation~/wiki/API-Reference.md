@@ -103,6 +103,9 @@ your IDE shows them.
     `ContentUpdateOptions` (`TrustedKeys`, `AllowUnsigned` (no protection against tampering when set), `Root`, `Install` …), `ContentUpdate`,
     `ContentApplyResult`, `InstalledContent`, `ContentUpdateException` (`Reason`), and the manifest contract
     `IContentManifestReader` / `ContentManifestJson`, `ContentUpdateManifest`, `ContentUpdateFile`.
+  - `ContentManifest` (`Build`, `Verify`, `Find`, `Matches`, `Fingerprint`, `MaxDepth`, `ToJson`/`FromJson`/`Parse`, `DefaultFileName`
+    `manifest.json`) and `ContentEntry` (`Path`, `Bytes`, `Sha256`, `Kind`, `Platforms`): the files of shipped
+    content with sizes and SHA-256.
 
 ## Models, quality, provenance
 
@@ -126,10 +129,19 @@ your IDE shows them.
   - `IDataPlatform` and `DataPlatform`, `PlatformCapabilities`;
   - `IDataScheduler`, `IFileSystem`, `INetworkTransport`, `ICredentialStore`;
   - compute: `IComputeProvider`, `IOperatorExecutor`;
-  - `IPlatformRequirements`.
+  - `IPlatformRequirements`;
+  - mounts: `DataLocation` (`mount:/path` locations: `Persistent`, `Shipped`, `Memory`; `Parse`, `Format`,
+    `Combine`, `NeedsFileSystem`, `IsContentMount`, `RegisterContentMount`, `IsReachable`, `RequireResolvable`), `MountedFileSystem` (`Mount`, `Unmount`, `TryGetMount`, `Mounts`, `Default`),
+    `ReadOnlyFileSystem`, `IDirectoryListing`. `FileConnector`'s `root` accepts a location (`shipped:/data`).
 - Platform implementations:
-  - `ManagedFileSystem` and `HttpClientTransport` (Runtime assembly);
-  - `UnityWebRequestTransport` and `UnityHostBootstrap` (Unity assembly).
+  - `ManagedFileSystem` (`confined: true` keeps every path inside `Root`; `IsInside`) and `HttpClientTransport` (Runtime assembly);
+  - `UnityWebRequestTransport` and `UnityHostBootstrap` (Unity assembly; installs a `MountedFileSystem` over
+    `persistentDataPath`);
+  - shipped content (Unity assembly): `ShippedContent` (`MountAsync`, `IsMounted`, `Current`, `Unmount`),
+    `ShippedContentOptions` (`Root`, `Materialize`, `MemoryLimitBytes`, `Preload`, `SimulatePlatform`, `Source`,
+    `CachePath`, `VerifyHashes`, `MountName`, `Install`), `Materialize` (`Auto`, `Direct`, `Memory`,
+    `PersistentCache`), `ShippedFileSystem` (`Mode`, `Manifest`, `CopiedFiles`, `NotLoaded`, `LoadAsync`),
+    `TextAssetFileSystem`.
 - Workers and DuckDB:
   - `WorkerFrame`, `IWorkerChannel`, `ArrowWorkerExecutor` (Runtime assembly): operators in another
     runtime over Arrow IPC;
