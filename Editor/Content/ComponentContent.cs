@@ -61,11 +61,17 @@ namespace AroAro.DataCore.Editor
             var full = Path.GetFullPath(path);
             if (!File.Exists(full)) return Array.Empty<ContentSet>();
             var written = File.GetLastWriteTimeUtc(full);
+            foreach (var dep in AssetDatabase.GetDependencies(path, true))
+                if (dep.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase) && File.Exists(dep))
+                {
+                    var t = File.GetLastWriteTimeUtc(dep);
+                    if (t > written) written = t;
+                }
             if (FileCache.TryGetValue(full, out var cached) && cached.Written == written) return cached.Sets;
             var sets = new List<ContentSet>();
             var guid = ScriptGuid();
             // Cheap first: a scene without the component's script is not opened.
-            if (guid != null && File.ReadAllText(full).Contains(guid))
+            if (guid != null && Mentions(path, full, guid))
             {
                 var preview = EditorSceneManager.OpenPreviewScene(path);
                 try { sets.AddRange(From(preview)); }
@@ -73,6 +79,22 @@ namespace AroAro.DataCore.Editor
             }
             FileCache[full] = (written, sets);
             return sets;
+        }
+
+        /// <summary>
+        /// Whether a scene can hold the component: its file names the script, or a prefab it uses does (a prefab instance
+        /// without overrides is only a reference to the prefab in the scene file).
+        /// </summary>
+        private static bool Mentions(string path, string full, string guid)
+        {
+            if (File.ReadAllText(full).Contains(guid)) return true;
+            foreach (var dep in AssetDatabase.GetDependencies(path, true))
+            {
+                if (!dep.EndsWith(".prefab", StringComparison.OrdinalIgnoreCase)) continue;
+                var file = Path.GetFullPath(dep);
+                if (File.Exists(file) && File.ReadAllText(file).Contains(guid)) return true;
+            }
+            return false;
         }
 
         private static string ScriptGuid()

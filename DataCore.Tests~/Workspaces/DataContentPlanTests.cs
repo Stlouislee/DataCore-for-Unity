@@ -207,4 +207,115 @@ public class DataContentPlanTests
         cts.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => plan.RunAsync(ctx, new ContentPlanRunOptions { FileSystem = fs }, cts.Token));
     }
+
+    // ── review fixes ───────────────────────────────────────────
+
+    [Theory]
+    [InlineData("{\"format\":5}")]
+    [InlineData("{\"format\":\"datacore-content-plan\",\"version\":\"abc\"}")]
+    [InlineData("{\"format\":\"datacore-content-plan\",\"version\":99999999999999999999999}")]
+    [InlineData("{\"format\":\"datacore-content-plan\",\"connectSources\":\"yes\"}")]
+    [InlineData("{\"format\":\"datacore-content-plan\",\"policy\":3}")]
+    [InlineData("{\"format\":\"datacore-content-plan\",\"policy\":\"1\"}")]
+    [InlineData("{\"format\":\"datacore-content-plan\",\"policy\":\"99\"}")]
+    [InlineData("{\"format\":\"datacore-content-plan\",\"steps\":[{\"location\":\"a.csv\",\"key\":[1,{}]}]}")]
+    [InlineData("{\"format\":\"datacore-content-plan\",\"steps\":[{\"location\":\"a.csv\",\"policy\":3}]}")]
+    [InlineData("{\"format\":\"datacore-content-plan\",\"steps\":[{\"location\":\"a.csv\",\"policy\":\"-1\"}]}")]
+    [InlineData("{\"format\":\"datacore-content-plan\",\"steps\":[{\"location\":7}]}")]
+    [InlineData("{\"format\":\"datacore-content-plan\",\"steps\":[{\"location\":\"a.csv\",\"platforms\":[1]}]}")]
+    [InlineData("{\"format\":\"datacore-content-plan\",\"steps\":{}}")]
+    [InlineData("not json")]
+    public void Malformed_Plans_Throw_Only_FormatException(string json)
+    {
+        var ex = Record.Exception(() => DataContentPlan.Parse(json));
+        Assert.IsType<FormatException>(ex);
+    }
+
+    [Theory]
+    [InlineData("{\"format\":5,\"items\":[]}")]
+    [InlineData("{\"format\":\"datacore-content\",\"version\":\"x\"}")]
+    [InlineData("{\"format\":\"datacore-content\",\"items\":[{\"location\":1}]}")]
+    [InlineData("{\"format\":\"datacore-content\",\"items\":[{\"location\":\"a\",\"platforms\":[{}]}]}")]
+    public void Malformed_Content_Lists_Throw_Only_FormatException(string json)
+        => Assert.IsType<FormatException>(Record.Exception(() => ContentSet.Parse(json)));
+
+    [Fact]
+    public void Policies_Are_Read_By_Name_Only()
+    {
+        Assert.Equal(SeedPolicy.Replace, DataContentPlan.Parse("{\"format\":\"datacore-content-plan\",\"policy\":\"replace\"}").Policy);
+        Assert.Equal(SeedPolicy.UpgradeMerge, DataContentPlan.Parse("{\"format\":\"datacore-content-plan\",\"steps\":[{\"location\":\"a.csv\",\"policy\":\"UpgradeMerge\"}]}").Steps[0].Policy);
+    }
+
+    [Fact]
+    public async Task Rerunning_A_Plan_Keeps_The_Users_Data()
+    {
+        // What ReloadContentAsync does by default: the plan's own policy, never Replace.
+        var (fs, plan) = Fixture();
+        Write(fs, "content/towns.csv", "id,name\nt1,Taupo\n");
+        plan.Add("content/towns.csv", ContentKinds.Data, key: new[] { "id" });
+        using var ctx = DataContext.Create();
+        await plan.RunAsync(ctx, new ContentPlanRunOptions { FileSystem = fs });
+        var cities = ctx.Datasets.GetTable("cities");
+        cities.Patch("wlg", new Dictionary<string, object> { ["name"] = "Te Whanganui-a-Tara" });
+        cities.Insert(new Dictionary<string, object> { ["id"] = "nsn", ["name"] = "Nelson", ["pop"] = 50 });
+        ctx.Datasets.Drop("towns");
+
+        fs.Delete("content/cities.csv");
+        Write(fs, "content/cities.csv", CitiesCsv + "chc,Christchurch,380\n");           // new content
+        var again = await plan.RunAsync(ctx, new ContentPlanRunOptions { FileSystem = fs });
+        Assert.True(again.Succeeded, string.Join("; ", again.Problems));
+        Assert.Equal("Te Whanganui-a-Tara", cities.Find("wlg")["name"]);
+        Assert.NotNull(cities.Find("nsn"));
+        Assert.False(ctx.Datasets.TryGet("towns", out _), "a dataset the user deleted is not brought back");
+    }
+
+    [Fact]
+    public async Task A_Source_With_Its_Own_Schema_Takes_The_Declared_Types_And_Key()
+    {
+        var (fs, plan) = Fixture();
+        // A DataAsset-like source: its own schema (pop Int64) and the same key as the definitions.
+        var own = Schema.Builder().Key("id", DataType.String).Add("name", DataType.String).Add("pop", DataType.Int64).Build();
+        plan.Steps[0] = new ContentStep("asset:/cities", ContentKinds.Data, "cities");
+        using var ctx = DataContext.Create();
+        var report = await plan.RunAsync(ctx, new ContentPlanRunOptions
+        {
+            FileSystem = fs,
+            Resolve = st => DataContentPlan.IsAsset(st.Location) ? ContentSource.File(fs, "content/cities.csv", "cities", new AroAro.DataCore.Connectivity.FormatOptions { Schema = own }, new[] { "id" }).Named("cities") : null
+        });
+        Assert.True(report.Succeeded, string.Join("; ", report.Problems));
+        Assert.Equal(DataType.Int32, ctx.Datasets.GetTable("cities").Schema["pop"].Type);
+        Assert.Equal(2, ctx.Datasets.GetTable("cities").Count);
+    }
+
+    [Fact]
+    public async Task A_Key_That_Conflicts_With_The_Declared_One_Is_Named()
+    {
+        var (fs, plan) = Fixture();
+        plan.Steps[0] = new ContentStep("content/cities.csv", ContentKinds.Data, "cities") { Key = new[] { "name" } };
+        using var ctx = DataContext.Create();
+        var report = await plan.RunAsync(ctx, new ContentPlanRunOptions { FileSystem = fs });
+        var step = report.Steps.Single(s => s.Index == 0);
+        Assert.Equal(ContentStepStatus.Failed, step.Status);
+        Assert.Contains("(name) is not the key the definitions declare for 'cities' (id)", step.Problems.Single());
+    }
+
+    [Fact]
+    public async Task Steps_With_The_Same_Seed_Name_Are_Refused_Until_Named()
+    {
+        var fs = new InMemoryFileSystem();
+        Write(fs, "a/cities.csv", CitiesCsv);
+        Write(fs, "b/cities.csv", CitiesCsv);
+        var plan = new DataContentPlan().Add("a/cities.csv", ContentKinds.Data, dataset: "a").Add("b/cities.csv", ContentKinds.Data, dataset: "b");
+        using var ctx = DataContext.Create();
+        var report = await plan.RunAsync(ctx, new ContentPlanRunOptions { FileSystem = fs });
+        var second = report.Steps.Single(s => s.Index == 1);
+        Assert.Equal(ContentStepStatus.Failed, second.Status);
+        Assert.Contains("also the name of step #0", second.Problems.Single());
+
+        plan.Steps[1].Name = "cities-b";
+        using var ok = DataContext.Create();
+        Assert.True((await plan.RunAsync(ok, new ContentPlanRunOptions { FileSystem = fs })).Succeeded);
+        var again = await plan.RunAsync(ok, new ContentPlanRunOptions { FileSystem = fs });
+        Assert.All(again.Steps, st => Assert.Equal(ContentStepStatus.Unchanged, st.Status));
+    }
 }

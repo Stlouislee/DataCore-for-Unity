@@ -25,6 +25,15 @@ namespace AroAro.DataCore.UnityIntegration
         Browser
     }
 
+    /// <summary>How <see cref="DataContextBehaviour.ReloadContentAsync"/> treats the data the content delivered before.</summary>
+    public enum ContentReload
+    {
+        /// <summary>The default: the plan's own policies; the user's data wins, unchanged content writes nothing.</summary>
+        KeepUserData,
+        /// <summary>Destructive: the content replaces what it delivered (Replace, forced) and re-creates datasets the user removed.</summary>
+        Replace
+    }
+
     /// <summary>Where a <see cref="DataContextBehaviour"/>'s content is (<see cref="DataContextBehaviour.ContentStatus"/>).</summary>
     public enum DataContentStatus
     {

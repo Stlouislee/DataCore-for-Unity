@@ -6,8 +6,12 @@
   `ConnectSources` (off). JSON round trip (`ToJson`/`FromJson`/`Parse`, format `datacore-content-plan`); `ToContentSet()`
   for validation and the build (F's contract). `RunAsync(context, options)` seeds each step with `DataSeed.ApplyAsync`:
   definitions first (list order), then the other steps in list order; all view updates of a run are batched into one.
-  A data file whose table a definitions step declared (empty, never seeded by that file) fills it, typed to the declared
-  schema, even under `IfMissing`. Failing steps are reported in `ContentPlanReport` and do not stop the others; only
+  A data file whose table a definitions step declared is read with the declared types and key (also over a source's
+  own schema, e.g. a DataAsset's; a different key or undeclared fields fail the step with a message naming them), and
+  fills that table even under `IfMissing` when it is empty and was never seeded by that file. Two steps with the same
+  seed name (e.g. `a/cities.csv` and `b/cities.csv`) are refused with a problem until one gets a `Name`. Malformed
+  plan, step and content-list JSON (`ContentSet`, `ContentItem` too) throws only `FormatException`; policies are read
+  by name only (numbers and undefined values are refused). Failing steps are reported in `ContentPlanReport` and do not stop the others; only
   cancellation throws. `ContentPlanRunOptions`: `FileSystem`, `SourceFileSystem` (authoring: read steps at their
   `Source`), `Resolve` (content the plan cannot read by location, e.g. host assets at `asset:/name`), `Policy`/`Force`
   overrides, `Platform` (steps for other platforms are skipped). Steps of kind `file` are skipped (shipped, not loaded).
@@ -19,7 +23,13 @@
   built in code). The plan runs when the component wakes up (shipped content is mounted first when a step needs it); in
   the editor steps with a project source are read there. `ContentStatus`, `Ready` (a Task that completes when loading
   ends, never faults), `onReady` (raised no earlier than Start; also with no content), `onContentFailed`, `ContentReport`,
-  `ContentProblems`, `ReloadContentAsync(replace = true)` (the content replaces what it delivered; views update once),
+  `ContentProblems`, `ReloadContentAsync(ContentReload mode = KeepUserData)`: by default the plan runs with its own
+  policies, so the user's data wins (unchanged content writes nothing); `ContentReload.Replace` is the explicit,
+  destructive option (Replace, forced: edits are lost and removed datasets come back). One run at a time: reloads
+  asked for during a run are queued and coalesce into one rerun (Replace if any asked for it); `Ready`/`onReady` and
+  the returned tasks complete once the last run has settled. Views update once at the end of a run. A duplicate
+  (ignored) component loads nothing and opens no storage; a component destroyed while loading disposes its context
+  once the cancelled run has stopped; the shared shipped-content mount is started again in a new Play mode session,
   `RunPlanAsync(context)` (the plan, with the component's assets, on any context).
 - Components that show data wait for the content: `DataViewComponent`, `DataPropertyBinding` and `DataOperatorComponent`
   (run on start) attach once the plan has run (`DataCoreBehaviour.WaitForContent`), so they never show a half-loaded
@@ -29,7 +39,9 @@
   Play mode, Reload, checks for a build target through `PlatformChecks.Run/Draw` with the component's content and the
   import issues of its assets, Open in Studio, Export/Import plan JSON). `ComponentContent` declares the plans of the
   components in the enabled build scenes to `DataContentBuild` (open scenes as they are, others read from disk only when
-  the scene file mentions the component), so content declared on a component ships and is validated;
+  the scene file or one of the prefabs it uses mentions the component), so content declared on a component ships and
+  is validated. Drawing the Inspector changes nothing, the plan is rebuilt only when the component changes, and
+  checks run when asked (Validate). Play mode offers "Reload content" and a labelled, confirmed "Reload, replacing user data";
   `ComponentContent.OpenInStudioAsync` runs a component's plan in a persistent scratch context (`plan:<scene>/<object>`).
 
 ### Behaviour changes — DataContextBehaviour

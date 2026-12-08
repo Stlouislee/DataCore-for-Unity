@@ -116,9 +116,12 @@ namespace AroAro.DataCore.Tests
             // Draw it in a real OnGUI (layout and repaint).
             LogAssert.ignoreFailingMessages = true;                                          // batch mode without graphics may log that windows cannot render
             var host = ScriptableObject.CreateInstance<InspectorHostWindow>();
+            var drawn = (DataContextBehaviourEditor)UnityEditor.Editor.CreateEditor(b);          // a fresh Inspector: nothing checked yet
+            _created.Add(drawn);
+            int dirty = EditorUtility.GetDirtyCount(b);
             try
             {
-                host.Inspector = inspector;
+                host.Inspector = drawn;
                 host.Show();
                 for (int frame = 0; frame < 120 && host.Draws < 2; frame++)
                 {
@@ -135,6 +138,68 @@ namespace AroAro.DataCore.Tests
             if (host.Draws == 0 && SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
                 Assert.Ignore("No graphics device: the checks ran, the IMGUI was not drawn (run without -nographics to draw it).");
             Assert.Greater(host.Draws, 0, "the Inspector was not drawn");
+            Assert.AreEqual(dirty, EditorUtility.GetDirtyCount(b), "drawing does not change the component");
+            Assert.IsNull(drawn.Checks, "checks run when asked, not on the first draw");
+        }
+
+        // ── review fixes ───────────────────────────────────────────
+
+        [Test]
+        public void A_Stale_Mount_From_Another_Session_Is_Started_Again()
+        {
+            Assume.That(!ShippedContent.IsMounted, "shipped content is mounted in this session");
+            var saved = DataContextBehaviour.Mounting;
+            try
+            {
+                var stale = Task.FromResult<AroAro.DataCore.Platform.IFileSystem>(null);    // finished, but nothing is mounted any more
+                DataContextBehaviour.Mounting = stale;
+                var fresh = DataContextBehaviour.MountTask();
+                Assert.AreNotSame(stale, fresh);
+                fresh.ContinueWith(t => _ = t.Exception);                                  // there is no shipped folder in the test host
+                DataContextBehaviour.ResetStatics();                                          // what Enter Play Mode runs (SubsystemRegistration)
+                Assert.IsNull(DataContextBehaviour.Mounting);
+            }
+            finally { DataContextBehaviour.Mounting = saved; }
+        }
+
+        [Test]
+        public void A_Bad_Plan_File_Is_Reported_Not_Thrown_Into_The_Inspector()
+        {
+            var b = Component("import", new DataContentEntry("shipped:/keep.csv", ContentEntryKind.Data));
+            foreach (var json in new[] { "{\"format\":5}", "{\"format\":\"datacore-content-plan\",\"version\":\"abc\"}", "{\"format\":\"datacore-content-plan\",\"steps\":[{\"location\":\"a\",\"key\":[1,{}]}]}" })
+            {
+                LogAssert.Expect(LogType.Error, new System.Text.RegularExpressions.Regex("Not a content plan"));
+                Assert.DoesNotThrow(() => DataContextBehaviourEditor.ImportPlan(b, json));
+            }
+            Assert.AreEqual("shipped:/keep.csv", b.Content.Single().location);
+        }
+
+        [Test]
+        public void A_Context_In_A_Prefab_Instance_Of_A_Closed_Scene_Reaches_The_Build()
+        {
+            const string folder = "Assets/__DataCoreP10DPrefab";
+            var scenePath = folder + "/PrefabScene.unity";
+            try
+            {
+                Directory.CreateDirectory(folder);
+                var go = new GameObject("prefab-context");
+                var b = go.AddComponent<DataContextBehaviour>();
+                b.Content.Add(new DataContentEntry("shipped:/p10d/prefab.csv", ContentEntryKind.Data) { source = Path.Combine(_temp, "towns.csv") });
+                var prefab = PrefabUtility.SaveAsPrefabAsset(go, folder + "/Context.prefab");
+                Object.DestroyImmediate(go);
+                Assert.IsNotNull(prefab);
+
+                var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+                PrefabUtility.InstantiatePrefab(prefab, scene);
+                Assert.IsTrue(EditorSceneManager.SaveScene(scene, scenePath));
+                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);   // closed: read from disk
+
+                var script = AssetDatabase.FindAssets("DataContextBehaviour t:MonoScript").First(g => AssetDatabase.LoadAssetAtPath<MonoScript>(AssetDatabase.GUIDToAssetPath(g)).GetClass() == typeof(DataContextBehaviour));
+                Assert.IsFalse(File.ReadAllText(scenePath).Contains(script), "the scene file only references the prefab");
+                var sets = ComponentContent.InScenes(new[] { scenePath });
+                Assert.AreEqual("shipped:/p10d/prefab.csv", sets.SelectMany(x => x.Items).Single().Location);
+            }
+            finally { AssetDatabase.DeleteAsset(folder); }
         }
 
         [UnityTest]

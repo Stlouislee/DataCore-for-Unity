@@ -68,8 +68,9 @@ namespace AroAro.DataCore.Editor
             EditorGUILayout.Space();
             EditorGUILayout.LabelField("Content", EditorStyles.boldLabel);
             var content = serializedObject.FindProperty("content");
-            FillFormats(content);
+            EditorGUI.BeginChangeCheck();
             EditorGUILayout.PropertyField(content, new GUIContent("Content", "Loaded in order when the component wakes up; definitions run first. DataAsset, TextAsset or a location (shipped:/…)."), true);
+            if (EditorGUI.EndChangeCheck()) FillFormats(content);     // only as part of an edit: drawing never changes the component
             EditorGUILayout.PropertyField(serializedObject.FindProperty("seedPolicy"));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("contentVersion"));
             EditorGUILayout.PropertyField(serializedObject.FindProperty("connectSources"));
@@ -80,6 +81,26 @@ namespace AroAro.DataCore.Editor
             DrawStatus(b);
             DrawButtons(b);
             DrawChecks(b);
+        }
+
+        private int _planKey = int.MinValue;
+        private string _planJson;
+        private int _planSteps;
+
+        /// <summary>
+        /// The plan's JSON and step count, rebuilt only when the component changed (its dirty count), not on every repaint:
+        /// building the plan reads TextAssets to detect their kind.
+        /// </summary>
+        private (string Json, int Steps) CachedPlan(DataContextBehaviour b)
+        {
+            int key = EditorUtility.GetDirtyCount(b) * 31 + b.Content.Count;
+            if (key != _planKey || _planJson == null)
+            {
+                try { var plan = b.Plan; _planJson = plan.ToString(); _planSteps = plan.Steps.Count; }
+                catch (Exception ex) when (!(ex is OutOfMemoryException)) { _planJson = ex.Message; _planSteps = 0; }
+                _planKey = key;
+            }
+            return (_planJson, _planSteps);
         }
 
         private static string Describe(DataStorageMode m)
@@ -102,7 +123,7 @@ namespace AroAro.DataCore.Editor
         private void DrawStatus(DataContextBehaviour b)
         {
             EditorGUILayout.Space();
-            int steps = b.HasContent ? b.Plan.Steps.Count : 0;
+            int steps = b.HasContent ? CachedPlan(b).Steps : 0;
             if (!Application.isPlaying)
             {
                 EditorGUILayout.HelpBox(steps == 0
@@ -117,9 +138,15 @@ namespace AroAro.DataCore.Editor
                 foreach (var s in b.ContentReport.Steps)
                     EditorGUILayout.LabelField($"  {s.Step?.Location}", s.Status + (s.Note != null ? " — " + s.Note : ""));
             foreach (var p in b.ContentProblems) EditorGUILayout.HelpBox(p, MessageType.Error);
-            using (new EditorGUI.DisabledScope(status == DataContentStatus.Loading || !b.HasContent))
-                if (GUILayout.Button(new GUIContent("Reload content", "Runs the Content list again; the content replaces the data it delivers.")))
-                    _ = b.ReloadContentAsync();
+            using (new EditorGUI.DisabledScope(!b.HasContent))
+            using (new EditorGUILayout.HorizontalScope())
+            {
+                if (GUILayout.Button(new GUIContent("Reload content", "Runs the Content list again with its own seed policies: the user's data is kept; unchanged content writes nothing.")))
+                    _ = b.ReloadContentAsync(ContentReload.KeepUserData);
+                if (GUILayout.Button(new GUIContent("Reload, replacing user data…", "Destructive: the content replaces the data it delivered and re-creates datasets that were removed; edits made in the app are lost."))
+                    && EditorUtility.DisplayDialog("Replace user data?", "The content replaces the data it delivered, and datasets that were removed come back. Edits made in the app (and kept in its storage) are lost.", "Replace", "Cancel"))
+                    _ = b.ReloadContentAsync(ContentReload.Replace);
+            }
             if (status == DataContentStatus.Loading) Repaint();
         }
 
@@ -174,11 +201,12 @@ namespace AroAro.DataCore.Editor
             EditorGUILayout.LabelField("Checks for a build target", EditorStyles.boldLabel);
             int t = EditorGUILayout.Popup("Target", TargetIndex, TargetNames);
             if (t != TargetIndex) TargetIndex = t;
-            string planJson;
-            try { planJson = b.Plan.ToString(); } catch (Exception ex) { planJson = ex.Message; }
+            var planJson = CachedPlan(b).Json;
             bool stale = _checkedTarget != t || _checkedPlan != planJson;
-            if (GUILayout.Button(new GUIContent("Validate for target", "Checks the context (in Play mode) and this component's content for the target.")) || (stale && _checks == null))
+            // Checks read the content's files: they run when asked, never by themselves.
+            if (GUILayout.Button(new GUIContent("Validate for target", "Checks the context (in Play mode) and this component's content for the target.")))
                 Validate(b, t, planJson);
+            else if (_checks == null) EditorGUILayout.HelpBox("Press Validate to check this content for the target.", MessageType.None);
             else if (stale) EditorGUILayout.HelpBox("The content or the target changed since the last check.", MessageType.None);
             if (_checkError != null) EditorGUILayout.HelpBox(_checkError, MessageType.Error);
             if (_checks != null) PlatformChecks.Draw(_checks, TargetNames[_checkedTarget]);

@@ -72,6 +72,14 @@ namespace AroAro.DataCore.UnityIntegration
         private bool _started, _pendingReady;
         private string _storageNote;
         private static Task<IFileSystem> _mounting;
+        internal static Task<IFileSystem> Mounting { get => _mounting; set => _mounting = value; }
+        private Task<ContentPlanReport> _run;
+        private ContentReload? _queued;
+        private TaskCompletionSource<ContentPlanReport> _queuedTcs;
+
+        /// <summary>Statics outlive Play mode when domain reload is off (Enter Play Mode options): start each session clean.</summary>
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        internal static void ResetStatics() => _mounting = null;
 
         public DataContextScope Scope { get => scope; set { if (_registered) throw new InvalidOperationException("Set the scope before the component is enabled."); scope = value; } }
         public string StorageFile { get => storageFile; set => storageFile = value; }
@@ -192,7 +200,14 @@ namespace AroAro.DataCore.UnityIntegration
         private void Awake()
         {
             Register();
-            if (UnityEngine.Application.isPlaying) BeginContent();
+            if (!UnityEngine.Application.isPlaying) return;
+            if (_registered) BeginContent();
+            else
+            {
+                // An ignored duplicate (another context owns this scope): it loads nothing and opens no storage.
+                if (_ready == null) _ready = Task.CompletedTask;
+                _readyTcs?.TrySetResult(false);
+            }
         }
 
         private void OnEnable() => Register();
@@ -241,9 +256,20 @@ namespace AroAro.DataCore.UnityIntegration
                 _status = DataContentStatus.Failed;
                 _waiting.Clear();
                 _readyTcs?.TrySetResult(false);
+                _queuedTcs?.TrySetResult(_report);
+                _queuedTcs = null;
+                _queued = null;
             }
-            if (_ownsContext) _context?.Dispose();
+            var ctx = _ownsContext ? _context : null;
             _context = null;
+            if (ctx == null) return;
+            if (_run != null && !_run.IsCompleted)
+            {
+                // A plan may still be writing (seeding works off the main thread): dispose once it has stopped (cancelled
+                // above), or after a few seconds at the latest.
+                Task.WhenAny(_run, Task.Delay(5000)).ContinueWith(_ => { try { ctx.Dispose(); } catch (Exception ex) { Debug.LogException(ex); } }, TaskScheduler.Default);
+            }
+            else ctx.Dispose();
         }
 
         // ── content ──────────────────────────────────────────────
@@ -278,34 +304,75 @@ namespace AroAro.DataCore.UnityIntegration
                 Settle();
                 return;
             }
-            _ = RunContentAsync(null);
+            _ = RequestRun(null);
         }
 
         /// <summary>
-        /// Runs the Content list again (Play mode iteration, content updates). By default the content <b>replaces</b> the data
-        /// it delivers (<see cref="SeedPolicy.Replace"/>, forced), so edits to it show; with <paramref name="replace"/> false the
-        /// plan runs with its own policies (unchanged content writes nothing). Views stay attached and update once at the end;
-        /// components that attach meanwhile wait. Never throws: problems are in the report and <see cref="ContentProblems"/>.
+        /// Runs the Content list again (Play mode iteration, content updates). By default (<see cref="ContentReload.KeepUserData"/>)
+        /// the plan runs with its own policies: content that did not change writes nothing, and the user's data wins
+        /// (with <see cref="SeedPolicy.IfMissing"/> nothing that exists is touched; with <see cref="SeedPolicy.UpgradeMerge"/>
+        /// new content is merged and the user's edits are kept). <see cref="ContentReload.Replace"/> is destructive: the content
+        /// replaces the data it delivers and re-creates datasets the user removed (edits made on the device are lost).
+        /// <para>
+        /// One run at a time: a reload asked for while the plan runs is queued, and several queued reloads become one
+        /// (Replace if any of them asked for it). <see cref="Ready"/>, <see cref="onReady"/> and the returned task complete once
+        /// the last run has settled. Views stay attached and update once at the end; components that attach meanwhile wait.
+        /// Never throws: problems are in the report and <see cref="ContentProblems"/>.
+        /// </para>
         /// </summary>
-        public async Task<ContentPlanReport> ReloadContentAsync(bool replace = true)
+        public Task<ContentPlanReport> ReloadContentAsync(ContentReload mode = ContentReload.KeepUserData) => RequestRun(mode);
+
+        private Task<ContentPlanReport> RequestRun(ContentReload? mode)
         {
-            if (_status == DataContentStatus.Loading && _ready != null) await _ready;
-            if (!this) return _report;
-            var overrides = replace ? new ContentPlanRunOptions { Policy = SeedPolicy.Replace, Force = true } : new ContentPlanRunOptions();
-            return await RunContentAsync(overrides);
+            if (!this || (UnityEngine.Application.isPlaying && !_registered)) return Task.FromResult(_report);
+            if (_run != null && !_run.IsCompleted)
+            {
+                _queued = _queued == ContentReload.Replace || mode == ContentReload.Replace ? ContentReload.Replace : ContentReload.KeepUserData;
+                return (_queuedTcs ??= new TaskCompletionSource<ContentPlanReport>()).Task;
+            }
+            return _run = RunLoopAsync(mode);
         }
 
-        private async Task<ContentPlanReport> RunContentAsync(ContentPlanRunOptions overrides)
+        private static ContentPlanRunOptions OptionsFor(ContentReload? mode)
+            => mode == ContentReload.Replace ? new ContentPlanRunOptions { Policy = SeedPolicy.Replace, Force = true } : new ContentPlanRunOptions();
+
+        /// <summary>The one run in flight, then the queued rerun (if any), then settle once.</summary>
+        private async Task<ContentPlanReport> RunLoopAsync(ContentReload? mode)
         {
             _status = DataContentStatus.Loading;
             if (_ready == null || _ready.IsCompleted) _ready = (_readyTcs = new TaskCompletionSource<bool>()).Task;
-            _problems.Clear();
             _cts ??= new CancellationTokenSource();
             var ct = _cts.Token;
+            var finished = new List<TaskCompletionSource<ContentPlanReport>>();
+            ContentPlanReport report;
+            while (true)
+            {
+                report = await RunOnceAsync(OptionsFor(mode), ct);
+                if (ct.IsCancellationRequested || !this)
+                {
+                    foreach (var f in finished) f.TrySetResult(report);
+                    return report;
+                }
+                if (_queued == null) break;
+                mode = _queued;
+                _queued = null;
+                if (_queuedTcs != null) { finished.Add(_queuedTcs); _queuedTcs = null; }
+            }
+            _status = _problems.Count == 0 && (report == null || report.Succeeded) ? DataContentStatus.Ready : DataContentStatus.Failed;
+            if (_status == DataContentStatus.Failed)
+                Debug.LogWarning($"[DataCore] '{name}': content loaded with problems:\n- " + string.Join("\n- ", _problems), this);
+            Settle();
+            foreach (var f in finished) f.TrySetResult(report);
+            return report;
+        }
+
+        private async Task<ContentPlanReport> RunOnceAsync(ContentPlanRunOptions options, CancellationToken ct)
+        {
+            _problems.Clear();
             ContentPlanReport report = null;
             try
             {
-                report = await RunPlanAsync(Context, overrides, ct, _problems);
+                report = await RunPlanAsync(Context, options, ct, _problems);
                 _report = report;
                 _problems.AddRange(report.Problems);
             }
@@ -314,11 +381,6 @@ namespace AroAro.DataCore.UnityIntegration
             {
                 _problems.Add(ex.GetType().Name + ": " + ex.Message);
             }
-            if (!this) return report;
-            _status = _problems.Count == 0 && (report == null || report.Succeeded) ? DataContentStatus.Ready : DataContentStatus.Failed;
-            if (_status == DataContentStatus.Failed)
-                Debug.LogWarning($"[DataCore] '{name}': content loaded with problems:\n- " + string.Join("\n- ", _problems), this);
-            Settle();
             return report;
         }
 
@@ -404,10 +466,17 @@ namespace AroAro.DataCore.UnityIntegration
             return false;
         }
 
+        /// <summary>The shared mount: started once; started again when an earlier mount is gone (unmounted, or left from another session).</summary>
+        internal static Task<IFileSystem> MountTask()
+        {
+            if (_mounting != null && _mounting.IsCompleted && !ShippedContent.IsMounted) _mounting = null;
+            return _mounting ??= ShippedContent.MountAsync();
+        }
+
         /// <summary>Mounts shipped content once for every component; returns the problem, or <c>null</c>.</summary>
         private static async Task<string> MountShipped()
         {
-            try { await (_mounting ??= ShippedContent.MountAsync()); return null; }
+            try { await MountTask(); return null; }
             catch (Exception ex) when (!(ex is OutOfMemoryException))
             {
                 _mounting = null;   // try again next time

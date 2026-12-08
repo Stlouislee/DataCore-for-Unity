@@ -204,7 +204,7 @@ your IDE shows them.
     `location`, `source`, `kind` (`ContentEntryKind`), `dataset`, `key`, `policy` (`ContentEntryPolicy`), `platforms`, `format`),
     `SeedPolicy`, `ContentVersion`, `ConnectSources`, `Plan` (get/set a `DataContentPlan`), `HasContent`, `ToContentSet`,
     `ContentStatus` (`DataContentStatus`: `NotLoaded`, `Loading`, `Ready`, `Failed`), `Ready` (a `Task`, never faults),
-    `onReady`, `onContentFailed`, `ContentReport`, `ContentProblems`, `IsLoadingContent`, `ReloadContentAsync(replace)`,
+    `onReady`, `onContentFailed`, `ContentReport`, `ContentProblems`, `IsLoadingContent`, `ReloadContentAsync(ContentReload)` (`KeepUserData` default, `Replace` destructive),
     `RunPlanAsync(context, options)`; `DataCoreBehaviour.WaitForContent(resume)` / `ContextComponent` (components that show
     data wait for the content);
   - bindings: `DataPropertyBinding`, `DataEntityBinding`, `DataSelectionBinding`, `DataParameterBinding`;

@@ -51,18 +51,19 @@ namespace AroAro.DataCore.Workspaces
             return n;
         }
 
-        public static ContentStep FromJson(JsonNode n)
+        /// <exception cref="FormatException">The JSON is not a content step (only this exception, whatever is wrong).</exception>
+        public static ContentStep FromJson(JsonNode n) => DataContentPlan.Checked(() =>
         {
             var step = new ContentStep(ContentItem.FromJson(n)) { Name = n.GetString("name") };
-            var p = n.GetString("policy");
-            if (p != null) step.Policy = Enum.TryParse<SeedPolicy>(p, true, out var policy) ? policy : throw new FormatException($"Unknown seed policy '{p}' (IfMissing, Replace or UpgradeMerge).");
+            var p = n["policy"];
+            if (p != null && !p.IsNull) step.Policy = DataContentPlan.ParsePolicy(p);
             if (n["key"] is JsonNode k && !k.IsNull)
             {
                 if (k.Kind != JsonKind.Array) throw new FormatException("'key' must be an array of field names.");
-                step.Key = k.Items.Select(x => x.AsString()).ToList();
+                step.Key = k.Items.Select(x => x.Kind == JsonKind.String ? x.AsString() : throw new FormatException("'key' must be an array of field names.")).ToList();
             }
             return step;
-        }
+        });
 
         public override string ToString() => (Item?.ToString() ?? "?") + (Policy.HasValue ? $" [{Policy}]" : "");
     }
@@ -245,22 +246,48 @@ namespace AroAro.DataCore.Workspaces
             return n.Set("steps", JsonNode.Array(Steps.Where(s => s != null).Select(s => s.ToJson())));
         }
 
-        public static DataContentPlan FromJson(JsonNode n)
+        /// <exception cref="FormatException">The JSON is not a content plan (only this exception, whatever is wrong).</exception>
+        public static DataContentPlan FromJson(JsonNode n) => Checked(() =>
         {
-            if (n == null || n.Kind != JsonKind.Object || n.GetString("format") != FormatName) throw new FormatException("Not a DataCore content plan.");
-            if (n.GetInt64("version", FormatVersion) > FormatVersion) throw new FormatException($"Content plan version {n.GetInt64("version")} is newer than this DataCore reads ({FormatVersion}).");
+            if (n == null || n.Kind != JsonKind.Object || !(n["format"] is JsonNode f) || f.Kind != JsonKind.String || f.AsString() != FormatName)
+                throw new FormatException("Not a DataCore content plan.");
+            if (n["version"] is JsonNode v && !v.IsNull)
+            {
+                if (v.Kind != JsonKind.Number) throw new FormatException("'version' must be a number.");
+                if (v.AsInt64() > FormatVersion) throw new FormatException($"Content plan version {v.AsInt64()} is newer than this DataCore reads ({FormatVersion}).");
+            }
             var plan = new DataContentPlan { ContentVersion = n.GetString("contentVersion"), ConnectSources = n.GetBoolean("connectSources") };
-            var p = n.GetString("policy");
-            if (p != null) plan.Policy = Enum.TryParse<SeedPolicy>(p, true, out var policy) ? policy : throw new FormatException($"Unknown seed policy '{p}'.");
+            var p = n["policy"];
+            if (p != null && !p.IsNull) plan.Policy = ParsePolicy(p);
             if (n["steps"] is JsonNode steps && !steps.IsNull)
             {
                 if (steps.Kind != JsonKind.Array) throw new FormatException("'steps' must be an array.");
                 foreach (var s in steps.Items) plan.Steps.Add(ContentStep.FromJson(s));
             }
             return plan;
+        });
+
+        /// <exception cref="FormatException">The text is not a content plan.</exception>
+        public static DataContentPlan Parse(string json) => Checked(() => FromJson(JsonNode.Parse(json)));
+
+        /// <summary>A seed policy by name (<c>IfMissing</c>, <c>Replace</c>, <c>UpgradeMerge</c>, any case); numbers and unknown names are refused.</summary>
+        internal static SeedPolicy ParsePolicy(JsonNode n)
+        {
+            var s = n.Kind == JsonKind.String ? n.AsString().Trim() : throw new FormatException("A seed policy is a name: IfMissing, Replace or UpgradeMerge.");
+            if (s.Length == 0 || !char.IsLetter(s[0]) || !Enum.TryParse<SeedPolicy>(s, true, out var policy) || !Enum.IsDefined(typeof(SeedPolicy), policy))
+                throw new FormatException($"Unknown seed policy '{s}' (IfMissing, Replace or UpgradeMerge).");
+            return policy;
         }
 
-        public static DataContentPlan Parse(string json) => FromJson(JsonNode.Parse(json));
+        /// <summary>Runs a reader and turns every error of a malformed document (wrong JSON kinds, numbers out of range) into a <see cref="FormatException"/>.</summary>
+        internal static T Checked<T>(Func<T> read)
+        {
+            try { return read(); }
+            catch (Exception ex) when (ex is InvalidOperationException || ex is OverflowException || ex is ArgumentException || ex is InvalidCastException || ex is NullReferenceException)
+            {
+                throw new FormatException("Malformed content plan JSON: " + ex.Message, ex);
+            }
+        }
 
         public override string ToString() => ToJson().ToJson(indented: true);
 
@@ -306,7 +333,23 @@ namespace AroAro.DataCore.Workspaces
                 runs.Add((r, source));
             }
 
+            // Two steps recorded under one seed name would overwrite each other's record, and the plan would never be unchanged.
+            var names = new Dictionary<string, ContentStepReport>(StringComparer.Ordinal);
+            for (int i = 0; i < runs.Count; i++)
+            {
+                var (r, source) = runs[i];
+                if (source == null) continue;
+                if (names.TryGetValue(source.Name, out var first))
+                {
+                    r.Status = ContentStepStatus.Failed;
+                    r.ProblemList.Add($"its seed name '{source.Name}' is also the name of step #{first.Index} ({first.Step?.Location}); set ContentStep.Name (or the entry's dataset/asset name) to tell them apart.");
+                    runs[i] = (r, null);
+                }
+                else names[source.Name] = r;
+            }
+
             var ordered = runs.Where(x => x.Source?.Kind == ContentKind.Definitions).Concat(runs.Where(x => x.Source?.Kind != ContentKind.Definitions)).ToList();
+            var declared = new HashSet<string>(StringComparer.Ordinal);
             using (options.BatchViews ? context.Views.Batch() : null)
             {
                 foreach (var (r, source) in ordered)
@@ -314,7 +357,13 @@ namespace AroAro.DataCore.Workspaces
                     report.StepList.Add(r);
                     if (source == null) continue;
                     ct.ThrowIfCancellationRequested();
-                    try { await Apply(context, r, source, options, ct).ConfigureAwait(false); }
+                    try
+                    {
+                        if (source.Kind != ContentKind.Definitions && declared.Count == 0)
+                            foreach (var (dr, ds) in ordered.Where(x => x.Source?.Kind == ContentKind.Definitions && x.Report.Status != ContentStepStatus.Failed))
+                                foreach (var d in DataSeed.Recorded(context, ds.Name)?.Datasets ?? Array.Empty<string>()) declared.Add(d);
+                        await Apply(context, r, source, options, declared, ct).ConfigureAwait(false);
+                    }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
                     catch (Exception ex) when (IsContentError(ex))
                     {
@@ -327,7 +376,7 @@ namespace AroAro.DataCore.Workspaces
             return report;
         }
 
-        private async Task Apply(DataContext context, ContentStepReport r, ContentSource source, ContentPlanRunOptions options, CancellationToken ct)
+        private async Task Apply(DataContext context, ContentStepReport r, ContentSource source, ContentPlanRunOptions options, HashSet<string> declared, CancellationToken ct)
         {
             var step = r.Step;
             var policy = options.Policy ?? step.Policy ?? Policy;
@@ -337,15 +386,20 @@ namespace AroAro.DataCore.Workspaces
                 ConnectSources = options.ConnectSources ?? ConnectSources, Connectors = options.Connectors
             };
 
-            // A data file filling a table its definitions declared: typed to the declared schema, and filled even under IfMissing.
-            if (source.Kind == ContentKind.File && source.Dataset != null && context.Datasets.TryGet(source.Dataset, out var existing) && existing is DataTable table)
+            // A data file filling a table its definitions declared: typed to the declared schema and key, and filled even under IfMissing.
+            if (source.Kind == ContentKind.File && source.Dataset != null && declared.Contains(source.Dataset)
+                && context.Datasets.TryGet(source.Dataset, out var existing) && existing is DataTable table)
             {
-                if (source.Format?.Schema == null)
-                {
-                    var format = Copy(source.Format);
-                    format.Schema = table.Schema;
-                    source = ContentSource.File(source.FileSystem, source.Path, source.Dataset, format, source.Key).Named(source.Name);
-                }
+                var declaredKey = table.Schema.PrimaryKey;
+                if (source.Key != null && source.Key.Count > 0 && declaredKey.Count > 0 && !source.Key.SequenceEqual(declaredKey, StringComparer.Ordinal))
+                    throw new FormatException($"its key ({string.Join(", ", source.Key)}) is not the key the definitions declare for '{source.Dataset}' ({string.Join(", ", declaredKey)}); use the declared key or change the definitions.");
+                var own = source.Format?.Schema;
+                var extra = own?.Fields.Select(fl => fl.Name).Where(fl => !table.Schema.Contains(fl)).ToList();
+                if (extra != null && extra.Count > 0)
+                    throw new FormatException($"it has field(s) {string.Join(", ", extra.Select(x => "'" + x + "'"))} that the definitions do not declare for '{source.Dataset}'; declare them or leave them out of the file.");
+                var format = Copy(source.Format);
+                format.Schema = table.Schema;      // the declared types and key win over the file's own (e.g. a DataAsset's) schema
+                source = ContentSource.File(source.FileSystem, source.Path, source.Dataset, format, declaredKey.Count > 0 ? declaredKey : source.Key).Named(source.Name);
                 if (policy == SeedPolicy.IfMissing && !options.Force && table.Count == 0 && DataSeed.Recorded(context, source.Name) == null)
                 {
                     seed.Policy = SeedPolicy.UpgradeMerge;

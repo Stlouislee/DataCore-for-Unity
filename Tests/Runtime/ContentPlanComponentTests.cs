@@ -103,13 +103,14 @@ namespace AroAro.DataCore.Tests
         {
             var entry = new DataContentEntry(Text("cities", CitiesCsv)) { key = "id" };
             var (host, view, counts) = Scene(entry);
+            host.SeedPolicy = SeedPolicy.UpgradeMerge;                  // new content merges in; the user's edits stay
             int ready = 0;
             host.onReady.AddListener(() => ready++);
             host.gameObject.SetActive(true);
             yield return Until(() => host.Ready.IsCompleted && view.Result != null && view.Result.Count == 2);
 
             entry.asset = Text("cities", CitiesCsv + "chc,Christchurch,380\n");
-            var reload = host.ReloadContentAsync();
+            var reload = host.ReloadContentAsync();                     // the default keeps the user's data
             yield return Until(() => reload.IsCompleted);
             Assert.IsTrue(reload.Result.Succeeded, string.Join("\n", reload.Result.Problems));
             yield return Until(() => view.Result.Count == 3);
@@ -221,6 +222,107 @@ namespace AroAro.DataCore.Tests
             Assert.AreEqual(code.ToString(), DataContentPlan.Parse(host.Plan.ToString()).ToString());
             // For the build: what ships at a location (the TextAsset ships with the scene).
             CollectionAssert.AreEqual(new[] { "shipped:/world.dcpack", "shipped:/cities.csv" }, host.ToContentSet().Items.Select(i => i.Location).ToArray());
+        }
+    
+        // ── review fixes ───────────────────────────────────────────
+
+        private static Dictionary<string, object> Name(string n) => new Dictionary<string, object> { ["name"] = n };
+
+        [UnityTest]
+        public IEnumerator The_Default_Reload_Keeps_The_Users_Data_And_Replace_Is_Explicit()
+        {
+            var entry = new DataContentEntry(Text("cities", CitiesCsv)) { key = "id" };
+            var (host, _, _) = Scene(entry);
+            host.gameObject.SetActive(true);
+            yield return Until(() => host.Ready.IsCompleted);
+            var cities = host.Context.Datasets.GetTable("cities");
+            cities.Patch("wlg", Name("Te Whanganui-a-Tara"));
+            cities.Insert(new Dictionary<string, object> { ["id"] = "nsn", ["name"] = "Nelson", ["pop"] = 50L });
+            entry.asset = Text("cities", CitiesCsv + "chc,Christchurch,380\n");          // new content
+
+            var keep = host.ReloadContentAsync();
+            yield return Until(() => keep.IsCompleted);
+            Assert.IsTrue(keep.Result.Succeeded, string.Join("\n", keep.Result.Problems));
+            cities = host.Context.Datasets.GetTable("cities");
+            Assert.AreEqual("Te Whanganui-a-Tara", cities.Find("wlg")["name"], "the default reload keeps the user's edit");
+            Assert.IsNotNull(cities.Find("nsn"), "and the row the user added");
+
+            var replace = host.ReloadContentAsync(ContentReload.Replace);
+            yield return Until(() => replace.IsCompleted);
+            cities = host.Context.Datasets.GetTable("cities");
+            Assert.AreEqual("Wellington", cities.Find("wlg")["name"]);
+            Assert.IsNull(cities.Find("nsn"));
+            Assert.IsNotNull(cities.Find("chc"));
+        }
+
+        [UnityTest]
+        public IEnumerator Concurrent_Reloads_Run_One_At_A_Time_And_Settle_Once()
+        {
+            var entry = new DataContentEntry(Text("cities", CitiesCsv)) { key = "id" };
+            var (host, _, _) = Scene(entry);
+            int ready = 0;
+            host.onReady.AddListener(() => ready++);
+            host.gameObject.SetActive(true);
+            yield return Until(() => host.Ready.IsCompleted);
+            yield return null;
+            Assert.AreEqual(1, ready);
+            host.Context.Datasets.GetTable("cities").Patch("wlg", Name("edited"));
+
+            var first = host.ReloadContentAsync();
+            var second = host.ReloadContentAsync();
+            var third = host.ReloadContentAsync(ContentReload.Replace);
+            if (!first.IsCompleted)
+            {
+                Assert.AreSame(second, third, "queued reloads coalesce into one rerun");
+                Assert.AreEqual(DataContentStatus.Loading, host.ContentStatus);
+                Assert.IsFalse(host.Ready.IsCompleted, "Ready waits for the last run");
+            }
+            yield return Until(() => first.IsCompleted && second.IsCompleted && third.IsCompleted);
+            yield return null;
+            Assert.AreEqual(DataContentStatus.Ready, host.ContentStatus);
+            Assert.IsTrue(host.Ready.IsCompleted);
+            if (!ReferenceEquals(second, third)) Assert.Pass("the runs completed synchronously; nothing overlapped");
+            Assert.AreEqual(2, ready, "one settle for the run and its coalesced rerun");
+            Assert.AreEqual("Wellington", host.Context.Datasets.GetTable("cities").Find("wlg")["name"], "the coalesced rerun is Replace, as one of them asked");
+            Assert.IsEmpty(host.ContentProblems);
+        }
+
+        [UnityTest]
+        public IEnumerator An_Ignored_Duplicate_Loads_Nothing_And_Opens_No_Storage()
+        {
+            var first = new GameObject("scene-context");
+            _created.Add(first);
+            first.AddComponent<DataContextBehaviour>();                                         // the scene's context
+            var file = "p10d-duplicate-" + Guid.NewGuid().ToString("N") + ".db";
+            var go = new GameObject("duplicate");
+            go.SetActive(false);
+            _created.Add(go);
+            var dup = go.AddComponent<DataContextBehaviour>();
+            dup.StorageFile = file;
+            dup.Content.Add(new DataContentEntry("persistent:/does-not-exist-p10d.csv", ContentEntryKind.Data));
+            bool failed = false;
+            dup.onContentFailed.AddListener(_ => failed = true);
+            go.SetActive(true);                                                                   // warns that it is ignored
+            yield return null;
+            yield return null;
+
+            Assert.AreEqual(DataContentStatus.NotLoaded, dup.ContentStatus);
+            Assert.IsTrue(dup.Ready.IsCompleted);
+            Assert.IsNull(dup.ContentReport);
+            Assert.IsFalse(failed);
+            Assert.IsFalse(File.Exists(Path.Combine(Application.persistentDataPath, file)), "no second storage was opened");
+        }
+
+        [UnityTest]
+        public IEnumerator Destroying_While_Loading_Throws_Nothing()
+        {
+            var (host, _, _) = Scene(new DataContentEntry(Text("cities", CitiesCsv)) { key = "id" }, new DataContentEntry(Text("defs", Definitions())));
+            host.gameObject.SetActive(true);
+            var ready = host.Ready;
+            Object.DestroyImmediate(host.gameObject);
+            yield return Until(() => ready.IsCompleted);
+            for (int i = 0; i < 10; i++) yield return null;
+            LogAssert.NoUnexpectedReceived();
         }
     }
 }
