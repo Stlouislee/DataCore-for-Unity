@@ -580,27 +580,88 @@ public class WikiSnippetTests : IDisposable
         Assert.False(ctx.Datasets.Contains("arrow_cities"));
     }
 
-    /// <summary>The page's runnable C# blocks are exactly the ones above (blocks starting with "// Unity" need the engine).</summary>
+    /// <summary>
+    /// Each runnable C# block of the page is exactly one of the "// ── wiki: … ──" regions of this file (same lines, same
+    /// order, whitespace aside), each region used once; blocks opted out with "// Unity" must really need the engine.
+    /// </summary>
     [Fact]
     public void Shipped_Data_Guide_Snippets_Are_The_Ones_Tested()
     {
         var here = ThisFile();
         var page = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here), "..", "..", "Documentation~", "wiki", "Shipped-And-Runtime-Data.md"));
         Assert.True(File.Exists(page), page);
+        var testLines = File.ReadAllLines(here);
+        var pageLines = File.ReadAllLines(page);
+        var problems = GuideSnippetProblems(pageLines, testLines);
+        Assert.True(problems.Count == 0, string.Join("\n", problems));
+
+        // The check itself: a changed line, a line that only appears elsewhere in this file, or a wrong opt-out is caught.
+        int at = Array.FindIndex(pageLines, l => l.Contains("if (update.IsAvailable) await ContentUpdater.ApplyAsync"));
+        Assert.True(at >= 0);
+        var changed = (string[])pageLines.Clone();
+        changed[at] = changed[at].Replace("IsAvailable", "IsDowngrade");
+        Assert.NotEmpty(GuideSnippetProblems(changed, testLines));
+        var moved = pageLines.ToList();
+        moved.Insert(at, "Assert.Equal(\"2027.2\", ContentUpdater.Installed(app, updates).Version);");   // in this file, outside every region
+        Assert.NotEmpty(GuideSnippetProblems(moved.ToArray(), testLines));
+        var unmarked = pageLines.Select(l => l.Trim() == "// Unity" ? "// not Unity" : l).ToArray();
+        Assert.NotEmpty(GuideSnippetProblems(unmarked, testLines));
+    }
+
+    private static readonly string[] UnityApis =
+    {
+        "MonoBehaviour", "UnityEngine", "UnityEditor", "[RuntimeInitialize", "[InitializeOnLoad", "AssetDatabase", "Application.",
+        "GetComponent", "TextAsset", "ShippedContent", "DataContextBehaviour", "UnityHostBootstrap", "Inspector", "Debug.Log"
+    };
+
+    private static List<string> GuideSnippetProblems(string[] pageLines, string[] testLines)
+    {
         static string Norm(string line) => string.Join(" ", line.Trim().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries));
-        var tested = new HashSet<string>(File.ReadAllLines(here).Select(Norm), StringComparer.Ordinal);
+        var problems = new List<string>();
+
+        // Regions of this file: "// ── wiki: <name> ──" up to the next "// ────".
+        var regions = new List<(string Name, List<string> Lines)>();
+        string openName = null;
+        List<string> openLines = null;
+        foreach (var raw in testLines)
+        {
+            var l = Norm(raw);
+            if (l.StartsWith("// ── wiki: ", StringComparison.Ordinal)) { openName = l; openLines = new List<string>(); continue; }
+            if (openLines != null && l == "// ────") { regions.Add((openName, openLines)); openName = null; openLines = null; continue; }
+            if (openLines != null && l.Length > 0) openLines.Add(l);
+        }
+
+        // C# blocks of the page.
         var blocks = new List<List<string>>();
         List<string> current = null;
-        foreach (var line in File.ReadAllLines(page))
+        foreach (var line in pageLines)
         {
             if (current == null && line.Trim() == "```csharp") { current = new List<string>(); continue; }
             if (current != null && line.Trim() == "```") { blocks.Add(current); current = null; continue; }
             current?.Add(line);
         }
-        var runnable = blocks.Where(b => !b.FirstOrDefault(l => l.Trim().Length > 0)?.Trim().StartsWith("// Unity", StringComparison.Ordinal) ?? false).ToList();
-        Assert.True(runnable.Count >= 10, $"only {runnable.Count} runnable blocks");
-        var missing = runnable.SelectMany(b => b).Select(Norm).Where(l => l.Length > 0 && !tested.Contains(l)).ToList();
-        Assert.True(missing.Count == 0, "wiki lines not in WikiSnippetTests:\n" + string.Join("\n", missing));
+
+        var used = new HashSet<int>();
+        int runnable = 0;
+        foreach (var block in blocks)
+        {
+            var lines = block.Select(Norm).Where(l => l.Length > 0).ToList();
+            var first = lines.FirstOrDefault() ?? "";
+            static string Code(string l) { if (l.StartsWith("//", StringComparison.Ordinal)) return ""; int c = l.IndexOf(" // ", StringComparison.Ordinal); return c < 0 ? l : l.Substring(0, c); }
+            bool needsUnity = lines.Any(l => UnityApis.Any(a => Code(l).Contains(a, StringComparison.Ordinal)));   // code, not comments
+            if (first.StartsWith("// Unity", StringComparison.Ordinal))
+            {
+                if (!needsUnity) problems.Add("marked // Unity but uses no Unity API: " + string.Join(" | ", lines.Skip(1).Take(2)));
+                continue;
+            }
+            runnable++;
+            if (needsUnity) problems.Add("uses a Unity API but is not marked // Unity: " + first);
+            int match = regions.FindIndex(r => r.Lines.SequenceEqual(lines, StringComparer.Ordinal));
+            if (match < 0) { problems.Add("no wiki region of WikiSnippetTests has exactly this block: " + first); continue; }
+            if (!used.Add(match)) problems.Add("two page blocks share the region " + regions[match].Name);
+        }
+        if (runnable < 10) problems.Add($"only {runnable} runnable blocks");
+        return problems;
     }
 
     private static string ThisFile([System.Runtime.CompilerServices.CallerFilePath] string path = null) => path;

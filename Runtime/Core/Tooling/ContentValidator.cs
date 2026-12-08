@@ -356,7 +356,8 @@ namespace AroAro.DataCore.Tooling
 
         /// <summary>
         /// Secrets in a text file (JSON, CSV, XML, YAML, <c>.env</c>, project files …). Errors: known token formats (AWS, GitHub,
-        /// GitLab, Slack, Google, Stripe, JWT, private keys), URLs with a password, and values named like secrets
+        /// GitLab, Slack, Google, Stripe, generic <c>sk-…</c> API secret keys including <c>sk-ant-…</c> and <c>sk-proj-…</c>, JWT,
+        /// private keys), URLs with a password, and values named like secrets
         /// (<see cref="LooksLikeSecretField"/>: JSON members, XML attributes, <c>name: value</c>, <c>NAME=value</c>, connection-string
         /// passwords) that also look like a credential (<see cref="LooksLikeCredential"/>). A secret-like name with an ordinary
         /// value (a flag, a number, a sentence) is a warning. Issues give the line, never the value.

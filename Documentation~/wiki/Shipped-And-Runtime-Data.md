@@ -84,8 +84,15 @@ await ShippedContent.MountAsync(new ShippedContentOptions { SimulatePlatform = "
 `ShippedContentOptions` sets `Root` (default `"DataCore"`), `Materialize` (default `Auto`), `MemoryLimitBytes`
 (default 64 MB), `Preload`, `SimulatePlatform`, `Source`, `CachePath`, `VerifyHashes` (default true), `MountName`
 (default `shipped`) and `Install` (default true: mount on `DataPlatform.Current`). Call it from the main thread.
-Contexts created before it see the mount too, because the Unity host's file system is a `MountedFileSystem`. On a
-host without one, `DataPlatform.Current` is replaced, so mount before you create contexts.
+Contexts created before it see the mount too, because it is added to the host's `MountedFileSystem`, which they
+share. Two things replace that file system, and after either, new contexts no longer see `shipped:` and
+`ShippedContent.IsMounted` turns false:
+
+- `UnityHostBootstrap.InstallHost()` creates a new platform with a new `MountedFileSystem` that has only the
+  persistent mount. If you install your own credential store ([below](#secrets-keys-in-content-values-in-a-credential-store)),
+  do it before you mount anything.
+- On a host whose file system is not a `MountedFileSystem`, `MountAsync` replaces `DataPlatform.Current` itself, so
+  mount before you create contexts.
 
 | Platform | How the content is read | What `Materialize.Auto` chooses |
 | --- | --- | --- |
@@ -259,12 +266,14 @@ Other entry points:
 **Secret rules.** Issue messages never show a secret's characters, only its length.
 
 - **Errors**:
-  - connection options named like secrets (`password`, `token`, `api_key` …) that hold a value;
+  - connection options named like secrets (`password`, `token`, `api_key` …) that hold any value at all;
   - URLs with user info or a secret query parameter;
-  - known token formats (AWS, GitHub, GitLab, Slack, Google, Stripe, JWT, private keys);
+  - known token formats (AWS, GitHub, GitLab, Slack, Google, Stripe, generic `sk-…` API secret keys including
+    `sk-ant-…` and `sk-proj-…`, JWT, private keys);
   - in text files and data, a member or column named like a secret whose value looks like a credential.
     `LooksLikeCredential` means 16 or more characters, no spaces, not a number or a placeholder, and varied enough.
-- **Warnings**: the same names with ordinary values.
+- **Warnings**: in text files and data only, a member or column named like a secret whose value does not look like
+  a credential (a flag, a number, a sentence). Connection options get no such allowance.
 - **Two escapes** per item:
   - `ContentItem.AllowFields` lists columns or members that are ordinary data although named like secrets.
     Known token formats are still reported.
@@ -286,10 +295,25 @@ var checks = new ContentValidationOptions { Credentials = store };          // t
 
 | Store | Where the secret is | For |
 | --- | --- | --- |
-| `EditorCredentialStore` (Editor) | This user's `EditorPrefs`, under a prefix with a hash of the project path. It survives reloads and restarts, and is never in `Assets/`, `ProjectSettings/`, projects or definitions. **Not encrypted** | The Studio and Play mode in the editor (installed as `UnityHostBootstrap.Credentials`) |
+| `EditorCredentialStore` (Editor) | This user's `EditorPrefs`, under a prefix with a hash of the project path. It survives reloads and restarts, and is never in `Assets/`, `ProjectSettings/`, projects or definitions. **Not encrypted** | The Studio and edit mode (installed as `UnityHostBootstrap.Credentials`) |
+| `PlayModeCredentialStore` (Editor) | Reads fall through to the `EditorCredentialStore`; what the running app sets or removes stays in memory and is gone when Play mode ends, so game code never writes EditorPrefs | Play mode in the editor (installed instead of the editor store) |
 | `EnvironmentCredentialStore` (Runtime) | `DATACORE_SECRET_` + the key in capitals, other characters `_`. Keys that map to one variable are refused. `Set` keeps a value for this process only | CI, servers, batch mode |
 | `InMemoryCredentialStore` | Memory | Players by default, tests |
-| Your own `ICredentialStore` | For example the iOS Keychain or the Android Keystore; not in the package (decision D8). Set `UnityHostBootstrap.Credentials`, then call `UnityHostBootstrap.InstallHost()` | Players that must keep secrets |
+| Your own `ICredentialStore` | For example the iOS Keychain or the Android Keystore; not in the package (decision D8). Set `UnityHostBootstrap.Credentials`, then call `UnityHostBootstrap.InstallHost()`, early (see below) | Players that must keep secrets |
+
+**Install your own store first.** `InstallHost()` builds a new `DataPlatform` (and a new `MountedFileSystem`
+without `shipped:`). Contexts created earlier keep the old platform and its store, and a `shipped:` mount made
+earlier is gone for new contexts. So set it before any content is mounted or any context is created, for example:
+
+```csharp
+// Unity
+[RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
+static void UseKeychain()
+{
+    UnityHostBootstrap.Credentials = new MyKeychainStore();            // your ICredentialStore
+    UnityHostBootstrap.InstallHost();                                  // before ShippedContent.MountAsync and any context
+}
+```
 
 ## Snapshots and offline fallback
 
@@ -447,13 +471,16 @@ The same component from code:
 var world = GetComponent<DataContextBehaviour>();
 await world.Ready;                                                  // never faults: check ContentStatus and ContentProblems
 File.WriteAllText(planPath, world.Plan.ToString());                 // the Content list as a DataContentPlan
-await world.ReloadContentAsync();                                   // ContentReload.KeepUserData: the user's data wins
+await world.ReloadContentAsync();                                   // ContentReload.KeepUserData: each step's own policy
 await world.ReloadContentAsync(ContentReload.Replace);              // destructive: edits made on the device are lost
 ```
 
 - **Storage `Auto`**: with a storage file it uses LiteDB under `persistentDataPath`, or browser storage
   (IndexedDB) on WebGL; without one it uses memory. `LiteDb` asked for on WebGL becomes browser storage, with a
   `StorageNote`.
+- **`KeepUserData`** runs the plan with its own policies, so the user's data wins only if no step (and not the
+  plan's default) is set to `Replace`. A `Replace` step replaces its datasets on every reload where its content
+  changed.
 - **Reloads** run one at a time. Reloads asked for during a run are queued and become one rerun, `Replace` if any of
   them asked for it.
 
@@ -545,7 +572,8 @@ and a test runs it headless with `DataContentPlan.RunAsync`.
 - **Prefabs outside build scenes are not scanned.** The build finds the content of `DataContextBehaviour`s in the
   enabled build scenes, including prefab instances in them. A component in a prefab that is only instantiated at run
   time is not found. Declare its content with `DataContentBuild.Register(component.ToContentSet())`, for example
-  from an `[InitializeOnLoad]` editor class, because the registration lasts for the editor session.
+  from an `[InitializeOnLoad]` editor class. The registration is kept in a static list, so every domain reload
+  (each script compile, and entering Play mode) clears it; `[InitializeOnLoad]` registers it again after each one.
 - **Small content is not moved into TextAssets for you.** Only data assets choose by size (D1: "Ship as" Auto embeds
   up to 1 MB). Content declared at `shipped:/…` locations always goes to StreamingAssets. For TextAsset delivery, put
   a TextAsset in the Content list or mount a `TextAssetFileSystem` yourself.
