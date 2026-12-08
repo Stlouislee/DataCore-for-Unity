@@ -59,5 +59,11 @@ DOTNET_ROLL_FORWARD=Major dotnet test DataCore.Tests~/DataCore.Tests.csproj -c R
 
 ## Sample data
 
-`context.Samples` lists built-in sample datasets, such as California Housing, and loads them into a
-context.
+`context.Samples` lists the built-in sample datasets (`anscombe`, `sensor-network`) and others you register,
+and `context.Samples.Load(name)` loads one into a context.
+
+The California Housing CSV (304 KB) is not part of the package's runtime files any more, so it is not in your
+builds. To use it, import the **California Housing** sample (**Package Manager → Aroaro DataCore → Samples**,
+from `Samples~/CaliforniaHousing`). It lands in a `Resources` folder, where `CaliforniaHousingDataset` loads it on
+demand. You can also pass your own copy with `CaliforniaHousingDataset.UseCsv`. Without either it uses a 10-row
+fallback and logs a warning.

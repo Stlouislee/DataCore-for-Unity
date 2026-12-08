@@ -23,6 +23,9 @@ dc.Sources.Register("sales_live", new FileConnector(), new SourceOptions { Mode 
   ADO.NET provider, with pushdown) and `GatewayConnector` (another DataCore over HTTP, with remote
   execution).
 - **Secrets** go in the platform's `ICredentialStore`. The source settings hold only the key.
+- **Files shipped in the build** (StreamingAssets) are not plain files on Android or WebGL. Read them through the
+  `shipped:` mount: set the connection's `root` to `shipped:/` after `ShippedContent.MountAsync()`. To load shipped
+  content into a persistent context once, use a seed. See [Shipped and Runtime Data](Shipped-And-Runtime-Data.md).
 
 In a scene, a **DataSourceComponent** does the same.
 
@@ -574,3 +577,12 @@ store — in the editor `EditorCredentialStore` (this user's EditorPrefs, per pr
 survives reloads and never lands in `Assets/` or `ProjectSettings/`. In Play mode, what the running app sets
 stays in memory. In CI or on a server, `new EnvironmentCredentialStore()`
 reads key `orders-api` from `DATACORE_SECRET_ORDERS_API`.
+
+**Data that ships with the app** is covered in [Shipped and Runtime Data](Shipped-And-Runtime-Data.md):
+
+- the data file importer and `DataAsset`;
+- the `DataContextBehaviour` Content list with its Inspector (checks for a build target, Open in Studio);
+- Project Settings → DataCore, the build hook and `DataContentCli`.
+
+A project folder saved under `Assets/` is not shipped by itself. Pack it, or declare it as content on
+`shipped:/…`, so the build places it in StreamingAssets.

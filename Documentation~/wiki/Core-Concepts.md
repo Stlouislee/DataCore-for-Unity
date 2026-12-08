@@ -117,7 +117,13 @@ lists them.
   schemas, data, queries, dataflows, parameters, selections, sources (without secrets), workspaces,
   version pins, lineage and artifacts.
 
+  The format is version 2, and format-1 projects open. Opening a project never connects its sources: they are
+  registered detached until `context.Sources.ConnectAllAsync()`.
+
   `ProjectExchange.Pack/Unpack` moves a project as one zip between devices and platforms.
+- **Shipped content and seeds**: `shipped:/…` locations, `ShippedContent.MountAsync`, `DataSeed.ApplyAsync` and
+  `DataContentPlan` put data from the build into a context, without overwriting the user's data. See
+  [Shipped and Runtime Data](Shipped-And-Runtime-Data.md).
 
 ## Sources and streams
 
