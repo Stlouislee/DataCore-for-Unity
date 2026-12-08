@@ -1,5 +1,14 @@
 ## Unreleased
 
+### Documentation (P10 H)
+- Wiki: new page *Shipped and Runtime Data* (随包数据与运行时数据): the capabilities (mounts, `ShippedContent`, manifests,
+  seeds and their policies, content plans, `ContentValidator` and the secret rules, credential stores, snapshots and
+  fallback, signed content updates, DataProject 2, editor contexts) and how they compose into code-only, editor-first
+  and CI workflows, with platform notes and known limits. Its runnable snippets are in `WikiSnippetTests`, which also
+  checks that the page and the tests agree. Installation, Usage Guides, Core Concepts, Examples (the California
+  Housing CSV is now the `Samples~/CaliforniaHousing` package sample, not a built-in `context.Samples` entry) and
+  Troubleshooting (`source_not_connected`, `seed_blocked`, `content_update_refused`) updated.
+
 ### Content plans and the DataContextBehaviour component (P10 D)
 - `DataContentPlan` (Core): an ordered list of `ContentStep`s (a `ContentItem` — location, authoring source, kind, dataset,
   format, platforms — plus seed policy, key fields and seed name), a default policy (`IfMissing`), a content version and

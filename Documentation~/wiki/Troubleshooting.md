@@ -16,6 +16,9 @@ message says what to do.
 | `capability_not_supported` | `CapabilityNotSupportedException` | The platform, connector or backend can't do this: no file system on WebGL, a connector that can't write, no isolated executor, no suitable backend | Run `PlatformValidator.Validate(context, target)`; use the suggested alternative (browser storage, gateway, remote executor) |
 | `connector_error` | `ConnectorException` | A source failed: HTTP status, parsing, network | `source.LastError` and `Status`; retries are automatic for transient failures |
 | `access_denied` | `AccessDeniedException` | A policy, or a remote service, refused this principal | `context.Security.AuditLog` shows who was refused what. Grant the role, or act as the right principal |
+| `source_not_connected` | `SourceNotConnectedException` | A query reached a source restored from a project or seed, which is registered detached | `await context.Sources.ConnectAllAsync()` (or `source.StartAsync()`) once you trust where it connects |
+| `seed_blocked` | `SeedException` | `DataSeed.Installer` could not apply a seed: an unresolved conflict, a changed primary key or graph schema, a keyless table that collides. `DataSeed.ApplyAsync` reports this in `SeedReport.Problems` instead | Read the problems. Use `Replace` for that release, or give the table a key. See [Shipped and Runtime Data](Shipped-And-Runtime-Data.md#known-limits) |
+| `content_update_refused` | `ContentUpdateException` | `Reason`: `unsigned`, `bad_signature`, `hash_mismatch`, `size_mismatch`, `unsafe_path`, `downgrade`, `download_failed`, `bad_manifest`, `bad_key` | Sign the manifest with a key in `TrustedKeys`; republish files that do not match it |
 | `operator_error` | `OperatorException` | An operator failed or rejected its inputs | The message names the parameter or input; `describe_operator` lists what it expects |
 
 ## Common situations
@@ -32,6 +35,13 @@ message says what to do.
   Errors and refusals are thrown, not reported as offline.
 - **`'…' is open for writing` / `already open by another context`.** A file store or in-memory file is
   held by another context. Dispose it first.
+- **A file in StreamingAssets is found in the editor but not on Android or WebGL.** It is inside the APK or on
+  the web server. Mount it with `ShippedContent.MountAsync()` and read `shipped:/…`. Ship a `manifest.json`,
+  which the build hook writes for you. To try the device path in the editor, set
+  `ShippedContentOptions.SimulatePlatform`.
+- **`shipped content is not mounted`.** A `shipped:/…` location was read before `ShippedContent.MountAsync()`
+  finished, or by a context created before a host without mounts was given one. Mount first, then create the
+  contexts.
 - **WebGL: data gone after a reload.** Use `BrowserStorageProvider`; the plain file provider is not
   persistent in browsers.
 - **`TypeLoadException` at startup.** A bundled DLL in `Runtime/Plugins` was removed. Restore all five.

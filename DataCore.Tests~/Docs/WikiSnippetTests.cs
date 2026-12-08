@@ -15,12 +15,14 @@ using AroAro.DataCore.Security;
 using AroAro.DataCore.Serialization;
 using AroAro.DataCore.Streaming;
 using AroAro.DataCore.Sync;
+using AroAro.DataCore.Tooling;
 using AroAro.DataCore.Workspaces;
+using AroAro.DataCore.LiteDb;
 using Xunit;
 
 namespace DataCore.Tests.Docs;
 
-/// <summary>The recipes in Documentation~/wiki/Usage-Guides.md, kept compiling and running.</summary>
+/// <summary>The recipes in Documentation~/wiki/Usage-Guides.md and Shipped-And-Runtime-Data.md, kept compiling and running.</summary>
 public class WikiSnippetTests : IDisposable
 {
     private readonly string _dir = Path.Combine(Path.GetTempPath(), "dc-wiki-" + Guid.NewGuid().ToString("N"));
@@ -294,4 +296,312 @@ public class WikiSnippetTests : IDisposable
         Assert.True(SpinWait.SpinUntil(() => temps.Table.Count == 1, 5000));
         Assert.Contains(broker.FromClients.OfType<MqttPublishPacket>(), p => p.Topic == "plant/setpoints");
     }
+
+    // ── Documentation~/wiki/Shipped-And-Runtime-Data.md ─────────────────────────────────────────────
+    // Every C# block of that page whose first line is not "// Unity …" is copied below between markers;
+    // Shipped_Data_Guide_Snippets_Are_The_Ones_Tested checks that the page and this file agree.
+
+    private const string CitiesCsv = "id,name,pop\n1,Auckland,1700\n2,Wellington,210\n";
+
+    /// <summary>A StreamingAssets/DataCore folder, a persistent data folder and the CSV the CI step packs.</summary>
+    private (string Project, string ContentFolder, string AppData, string Inputs) ShippedLayout()
+    {
+        var project = Path.Combine(_dir, "project");
+        var contentFolder = Path.Combine(project, "Assets", "StreamingAssets", "DataCore");
+        var appData = Path.Combine(_dir, "persistent");
+        var inputs = Path.Combine(_dir, "inputs");
+        foreach (var d in new[] { contentFolder, appData, inputs }) Directory.CreateDirectory(d);
+        File.WriteAllText(Path.Combine(inputs, "cities.csv"), CitiesCsv);
+        return (project, contentFolder, appData, inputs);
+    }
+
+    private static string CitiesDefinitions()
+    {
+        var defs = new DataDefinitions();
+        defs.Tables["cities"] = Schema.Builder().Key("id", DataType.Int64).Add("name", DataType.String).Add("pop", DataType.Int64).Build();
+        defs.Queries["big"] = Query.From("cities").Where("pop", CompareOp.Greater, 1000L).Plan;
+        return defs.ToJson().ToJson();
+    }
+
+    [Fact]
+    public void Shipped_Data_Mounts_And_Locations()
+    {
+        var (_, contentFolder, appData, _) = ShippedLayout();
+        File.WriteAllText(Path.Combine(contentFolder, "cities.csv"), CitiesCsv);
+        // ── wiki: Mounts ──
+        var mounts = new MountedFileSystem(new ManagedFileSystem(appData));          // plain paths and persistent:/
+        mounts.Mount(DataLocation.Shipped, new ManagedFileSystem(contentFolder), readOnly: true);
+        mounts.Mount(DataLocation.Memory, new InMemoryFileSystem());
+        using var app = DataContext.Create(new DataContextOptions { Platform = new DataPlatform(fileSystem: mounts) });
+
+        var cities = new SourceOptions { Mode = SourceMode.Import, Dataset = "cities.csv", Key = new[] { "id" } };
+        cities.Connection["root"] = "shipped:/";                                     // the file connector reads the mount
+        app.Sources.Register("cities", new FileConnector(), cities);
+
+        var (mount, path) = DataLocation.Parse("shipped:/data/../cities.csv");     // ("shipped", "cities.csv")
+        // ────
+        Assert.Equal(2, app.Datasets.GetTable("cities").Count);
+        Assert.Equal(("shipped", "cities.csv"), (mount, path));
+        Assert.Throws<AccessDeniedException>(() => mounts.OpenWrite("shipped:/cities.csv"));
+        Assert.Throws<AccessDeniedException>(() => DataLocation.Parse("shipped:/../secrets.txt"));
+        Assert.False(DataLocation.NeedsFileSystem("shipped:/cities.csv"));
+        Assert.True(DataLocation.NeedsFileSystem("persistent:/cache/x.parquet"));
+    }
+
+    [Fact]
+    public async Task Shipped_Data_Code_Only_Workflow()
+    {
+        var (project, contentFolder, appData, inputs) = ShippedLayout();
+
+        // ── wiki: CI: pack, check, write the manifest ──
+        using (var ci = DataContext.Create(new DataContextOptions { Platform = new DataPlatform(fileSystem: new ManagedFileSystem(inputs)) }))
+        {
+            ci.Sources.Register("cities", new FileConnector(), new SourceOptions { Mode = SourceMode.Import, Dataset = "cities.csv", Key = new[] { "id" } });
+            File.WriteAllBytes(Path.Combine(contentFolder, "world.dcpack"),
+                ProjectExchange.Pack(ci, "world", new ProjectSaveOptions { Deterministic = true, IncludeConnections = false }));
+        }
+        var files = new MountedFileSystem(new ManagedFileSystem(project))
+            .Mount(DataLocation.Shipped, new ManagedFileSystem(contentFolder), readOnly: true);
+        var content = new ContentSet().Add("shipped:/world.dcpack");
+        int errors = 0;
+        foreach (var target in new[] { PlatformValidator.Mobile, PlatformValidator.WebGL })
+            foreach (var issue in ContentValidator.Validate(content, files, target))
+            {
+                Console.WriteLine($"{target.Platform}: {issue}");
+                if (issue.Severity == PlatformIssueSeverity.Error) errors++;
+            }
+        var manifest = ContentManifest.Build(new ManagedFileSystem(contentFolder), "", "2026.12");
+        File.WriteAllText(Path.Combine(contentFolder, ContentManifest.DefaultFileName), manifest.ToString());
+        int exitCode = errors == 0 ? 0 : 1;
+        // ────
+        Assert.Equal(0, exitCode);
+        Assert.Equal(new[] { "world.dcpack" }, manifest.Files.Select(f => f.Path));
+        Assert.Empty(manifest.Verify(new ManagedFileSystem(contentFolder), ""));
+
+        var mounts = new MountedFileSystem(new ManagedFileSystem(appData)).Mount(DataLocation.Shipped, new ManagedFileSystem(contentFolder), readOnly: true);
+        var platform = new DataPlatform(fileSystem: mounts);
+        var db = Path.Combine(appData, "world.db");
+
+        // ── wiki: Seed shipped content ──
+        using (var device = DataContext.Create(new DataContextOptions { Platform = platform, Storage = new LiteDbStorageProvider(db) }))
+        {
+            var report = await DataSeed.ApplyAsync(device, ContentSource.Archive("shipped:/world.dcpack"), new SeedOptions { ContentVersion = "2026.12" });
+            foreach (var d in report.Datasets) Console.WriteLine(d);                  // cities: Created (+2 …)
+            device.Datasets.GetTable("cities").Patch(2L, new Dictionary<string, object> { ["pop"] = 215L });   // the user edits
+        }
+        using (var device = DataContext.Create(new DataContextOptions { Platform = platform, Storage = new LiteDbStorageProvider(db) }))
+        {
+            var again = await DataSeed.ApplyAsync(device, ContentSource.Archive("shipped:/world.dcpack"), new SeedOptions { ContentVersion = "2026.12" });
+            Console.WriteLine(again.Status);                                          // Unchanged: nothing written, the edit stays
+        // ────
+            Assert.Equal(SeedStatus.Unchanged, again.Status);
+            Assert.Equal(215L, device.Datasets.GetTable("cities").Find(2L)["pop"]);
+
+            // The next release: the seed fixes a name and adds a city; the user's edit of the same row survives.
+            File.WriteAllText(Path.Combine(inputs, "cities.csv"), "id,name,pop\n1,Auckland,1700\n2,Te Whanganui-a-Tara,210\n3,Christchurch,390\n");
+            using (var ci = DataContext.Create(new DataContextOptions { Platform = new DataPlatform(fileSystem: new ManagedFileSystem(inputs)) }))
+            {
+                ci.Sources.Register("cities", new FileConnector(), new SourceOptions { Mode = SourceMode.Import, Dataset = "cities.csv", Key = new[] { "id" } });
+                File.WriteAllBytes(Path.Combine(contentFolder, "world.dcpack"), ProjectExchange.Pack(ci, "world", new ProjectSaveOptions { Deterministic = true, IncludeConnections = false }));
+            }
+            // ── wiki: Upgrade a seed ──
+            var upgrade = await DataSeed.ApplyAsync(device, ContentSource.Archive("shipped:/world.dcpack"), new SeedOptions
+            {
+                Policy = SeedPolicy.UpgradeMerge, ContentVersion = "2027.1"           // conflicts: Merge.Policy = PreferTarget, the user's value wins
+            });
+            foreach (var c in upgrade.Conflicts) Console.WriteLine(c);
+            SeedRecord last = DataSeed.Recorded(device, "world");                     // version, fingerprint, time, datasets delivered
+            // ────
+            Assert.Equal(SeedStatus.Applied, upgrade.Status);
+            var t = device.Datasets.GetTable("cities");
+            Assert.Equal(3, t.Count);
+            Assert.Equal("Te Whanganui-a-Tara", t.Find(2L)["name"]);
+            Assert.Equal(215L, t.Find(2L)["pop"]);
+            Assert.Equal("2027.1", last.ContentVersion);
+            Assert.Equal("2026.12", last.PreviousContentVersion);
+        }
+    }
+
+    [Fact]
+    public async Task Shipped_Data_Content_Plan_And_Checks()
+    {
+        var (project, contentFolder, appData, _) = ShippedLayout();
+        File.WriteAllText(Path.Combine(contentFolder, "cities.csv"), CitiesCsv);
+        File.WriteAllText(Path.Combine(contentFolder, "defs.json"), CitiesDefinitions());
+        var planFile = Path.Combine(project, "world.plan.json");
+        var mounts = new MountedFileSystem(new ManagedFileSystem(appData)).Mount(DataLocation.Shipped, new ManagedFileSystem(contentFolder), readOnly: true);
+        using var app = DataContext.Create(new DataContextOptions { Platform = new DataPlatform(fileSystem: mounts) });
+
+        // ── wiki: A content plan ──
+        var plan = new DataContentPlan { ContentVersion = "2026.12" }
+            .Add("shipped:/defs.json", ContentKinds.Definitions)
+            .Add("shipped:/cities.csv", ContentKinds.Data, dataset: "cities", key: new[] { "id" });
+        File.WriteAllText(planFile, plan.ToString());                              // the Inspector, CI and code read the same JSON
+        var run = await DataContentPlan.Parse(File.ReadAllText(planFile)).RunAsync(app);
+        foreach (var step in run.Steps) Console.WriteLine(step);                    // definitions first, then the data, in list order
+        // ────
+        Assert.True(run.Succeeded, string.Join("; ", run.Problems));
+        Assert.Equal(2, app.Datasets.GetTable("cities").Count);
+        Assert.Single(app.Queries.Execute(app.Queries.NamedQueries["big"]).Rows);
+        Assert.Equal(ContentStepStatus.Unchanged, (await plan.RunAsync(app)).Steps[0].Status);
+
+        // ── wiki: Check content for a target ──
+        var files = new MountedFileSystem(new ManagedFileSystem(project))
+            .Mount(DataLocation.Shipped, new ManagedFileSystem(contentFolder), readOnly: true);
+        var issues = ContentValidator.Validate(plan.ToContentSet(), files, PlatformValidator.WebGL);
+        foreach (var issue in issues) Console.WriteLine(issue);                     // kind, name, message, remedy; secret values are never shown
+        bool shippable = issues.All(i => i.Severity != PlatformIssueSeverity.Error);
+        // ────
+        Assert.True(shippable, string.Join("\n", issues));
+        Assert.Empty(ContentValidator.ScanSecrets(DataDefinitions.Parse(CitiesDefinitions())));
+
+        // Location rules: an Assets/ path does not exist in a player; files expected in persistent: are not there on a fresh install.
+        var wrong = new ContentSet().Add("Assets/Data/cities.csv").Add("persistent:/cities.csv", source: "Assets/StreamingAssets/DataCore/cities.csv");
+        var found = ContentValidator.Validate(wrong, files, PlatformValidator.Mobile);
+        Assert.Contains(found, i => i.Kind == "location" && i.Name == "Assets/Data/cities.csv" && i.Message.Contains("does not exist in a player build"));
+        Assert.Contains(found, i => i.Kind == "location" && i.Name == "persistent:/cities.csv" && i.Message.Contains("empty on a fresh install"));
+        Assert.All(found, i => Assert.Equal(PlatformIssueSeverity.Error, i.Severity));
+    }
+
+    [Fact]
+    public async Task Shipped_Data_Secrets_Snapshots_And_Updates()
+    {
+        var (project, contentFolder, appData, _) = ShippedLayout();
+        bool down = false;
+        var net = new DataCore.Tests.Connectivity.FakeNetwork();
+        var cdn = new Dictionary<string, byte[]>();
+        net.Handler = req =>
+        {
+            if (req.Url.StartsWith("https://api.example.com/traffic", StringComparison.Ordinal))
+                return down ? DataCore.Tests.Connectivity.FakeNetwork.Json("{}", 503) : DataCore.Tests.Connectivity.FakeNetwork.Json("[{\"road\":\"r1\",\"speed\":40.5},{\"road\":\"r2\",\"speed\":61.0}]");
+            return cdn.TryGetValue(req.Url, out var b) ? new NetworkResponse { StatusCode = 200, Body = b } : new NetworkResponse { StatusCode = 404 };
+        };
+
+        // ── wiki: Secrets by key ──
+        var store = new EnvironmentCredentialStore();                                // CI and servers: DATACORE_SECRET_<KEY>
+        var orders = new SourceOptions { Mode = SourceMode.Reference, Dataset = "orders" };
+        orders.Connection["url"] = "https://api.example.com/orders";
+        orders.Connection.CredentialKey = "orders-api";                              // the secret: DATACORE_SECRET_ORDERS_API
+        var checks = new ContentValidationOptions { Credentials = store };          // the validator warns about keys without a secret
+        // ────
+        Assert.Same(store, checks.Credentials);
+        Assert.Equal("DATACORE_SECRET_ORDERS_API", store.VariableFor("orders-api"));
+        Assert.Null(orders.Connection["password"]);
+
+        using (var ci = DataContext.Create(new DataContextOptions { Platform = new DataPlatform(fileSystem: new ManagedFileSystem(project), network: net) }))
+        {
+            var remote = new SourceOptions { Mode = SourceMode.Reference, Dataset = "traffic" };
+            remote.Connection["url"] = "https://api.example.com/traffic";
+            ci.Sources.Register("traffic", new HttpConnector(), remote);
+            // ── wiki: Snapshot a source ──
+            var info = await SourceSnapshot.CaptureAsync(ci, "traffic", new ManagedFileSystem(contentFolder), "snapshots/traffic.parquet");
+            Console.WriteLine($"{info.Rows} rows at {info.CapturedAt:u}, sha256 {info.Sha256}");
+            // ────
+            Assert.Equal(2, info.Rows);
+        }
+
+        var mounts = new MountedFileSystem(new ManagedFileSystem(appData)).Mount(DataLocation.Shipped, new ManagedFileSystem(contentFolder), readOnly: true);
+        using var app = DataContext.Create(new DataContextOptions { Platform = new DataPlatform(fileSystem: mounts, network: net) });
+        down = true;
+        // ── wiki: Fall back when offline ──
+        var traffic = new SourceOptions
+        {
+            Mode = SourceMode.CachedReference, Dataset = "traffic",
+            Fallback = "shipped:/snapshots/traffic.parquet",                         // shipped with the build
+            PersistentCache = "persistent:/cache/traffic.parquet"                    // the last good data, kept between runs
+        };
+        traffic.Connection["url"] = "https://api.example.com/traffic";
+        var live = app.Sources.Register("traffic", new HttpConnector(), traffic);
+        var rows = app.Queries.Execute(Query.From("traffic").Plan);                 // offline: the snapshot's rows
+        Console.WriteLine($"{live.Status.State} {live.DataTime}");                  // ServingFallback, and when the data was captured
+        // ────
+        Assert.Equal(2, rows.Count);
+        Assert.Equal(ConnectionState.ServingFallback, live.Status.State);
+        Assert.NotNull(live.DataTime);
+
+        // Content updates, signed (the seed would come from a secret store on the build machine; here a random test key).
+        var privateSeed = new byte[32];
+        System.Security.Cryptography.RandomNumberGenerator.Fill(privateSeed);
+        var publicKey = Ed25519.PublicKeyFromSeed(privateSeed);
+        var updateFolder = Path.Combine(_dir, "update");
+        Directory.CreateDirectory(updateFolder);
+        File.WriteAllText(Path.Combine(_dir, "inputs", "cities.csv"), CitiesCsv);
+        using (var build = DataContext.Create(new DataContextOptions { Platform = new DataPlatform(fileSystem: new ManagedFileSystem(Path.Combine(_dir, "inputs"))) }))
+        {
+            build.Sources.Register("cities", new FileConnector(), new SourceOptions { Mode = SourceMode.Import, Dataset = "cities.csv", Key = new[] { "id" } });
+            File.WriteAllBytes(Path.Combine(updateFolder, "world.dcpack"), ProjectExchange.Pack(build, "world", new ProjectSaveOptions { Deterministic = true, IncludeConnections = false }));
+        }
+        var manifest = ContentManifest.Build(new ManagedFileSystem(updateFolder), "", "2027.2");
+        // ── wiki: Sign a content update ──
+        byte[] signed = ContentUpdater.SignManifest(System.Text.Encoding.UTF8.GetBytes(manifest.ToString()), privateSeed);
+        // ────
+        cdn["https://cdn.example.com/content/manifest.json"] = signed;
+        cdn["https://cdn.example.com/content/world.dcpack"] = File.ReadAllBytes(Path.Combine(updateFolder, "world.dcpack"));
+
+        // ── wiki: Apply a content update ──
+        var updates = new ContentUpdateOptions { TrustedKeys = new[] { publicKey } };   // public keys built into the app
+        updates.Install = DataSeed.Installer(app, "world.dcpack", new SeedOptions { Policy = SeedPolicy.UpgradeMerge });
+        var update = await ContentUpdater.CheckAsync(app, "https://cdn.example.com/content/manifest.json", updates);
+        if (update.IsAvailable) await ContentUpdater.ApplyAsync(app, update, updates);
+        Console.WriteLine(ContentUpdater.Installed(app, updates)?.Version);          // 2027.2
+        // ────
+        Assert.Equal("2027.2", ContentUpdater.Installed(app, updates).Version);
+        Assert.Equal(2, app.Datasets.GetTable("cities").Count);
+        Assert.Equal("2027.2", DataSeed.Recorded(app, "world").ContentVersion);
+
+        cdn["https://cdn.example.com/content/manifest.json"] = System.Text.Encoding.UTF8.GetBytes(manifest.ToString());   // unsigned: refused
+        var refused = await Assert.ThrowsAsync<ContentUpdateException>(() => ContentUpdater.CheckAsync(app, "https://cdn.example.com/content/manifest.json", updates));
+        Assert.Equal("unsigned", refused.Reason);
+    }
+
+    /// <summary>The page's "Known limits" that Core can show: they hold today (if one is lifted, update the page).</summary>
+    [Fact]
+    public async Task Shipped_Data_Known_Limits_Hold()
+    {
+        var fs = new InMemoryFileSystem();
+        void Put(string p, string text) { using var s = fs.OpenWrite(p); var b = System.Text.Encoding.UTF8.GetBytes(text); s.Write(b, 0, b.Length); }
+        using var ctx = DataContext.Create(new DataContextOptions { Platform = new DataPlatform(fileSystem: fs) });
+        ctx.UseRuntimeConnectivity();
+
+        // A primary-key change blocks UpgradeMerge (Replace is the way through).
+        Put("v1/cities.csv", "id,code,name\n1,akl,Auckland\n");
+        Assert.Equal(SeedStatus.Applied, (await DataSeed.ApplyAsync(ctx, ContentSource.File("v1/cities.csv", "cities", key: new[] { "id" }).Named("cities"))).Status);
+        Put("v2/cities.csv", "id,code,name\n1,akl,Auckland\n");
+        var blocked = await DataSeed.ApplyAsync(ctx, ContentSource.File("v2/cities.csv", "cities", key: new[] { "code" }).Named("cities"), new SeedOptions { Policy = SeedPolicy.UpgradeMerge });
+        Assert.Equal(SeedStatus.Blocked, blocked.Status);
+        Assert.Contains(blocked.Problems, p => p.Contains("primary key"));
+        Assert.Equal(SeedStatus.Applied, (await DataSeed.ApplyAsync(ctx, ContentSource.File("v2/cities.csv", "cities", key: new[] { "code" }).Named("cities"), new SeedOptions { Policy = SeedPolicy.Replace })).Status);
+
+        // Arrow files cannot be seeded, even into a context that reads Arrow.
+        var schema = Schema.Builder().Key("id", DataType.Int64).Add("name", DataType.String).Build();
+        using (var s = fs.OpenWrite("cities.arrows")) new ArrowIpcFormat().Write(s, schema, new List<object[]> { new object[] { 1L, "Auckland" } }, new FormatOptions());
+        var run = await new DataContentPlan().Add("cities.arrows", ContentKinds.Data, dataset: "arrow_cities").RunAsync(ctx);
+        Assert.Equal(ContentStepStatus.Failed, run.Steps.Single().Status);
+        Assert.False(ctx.Datasets.Contains("arrow_cities"));
+    }
+
+    /// <summary>The page's runnable C# blocks are exactly the ones above (blocks starting with "// Unity" need the engine).</summary>
+    [Fact]
+    public void Shipped_Data_Guide_Snippets_Are_The_Ones_Tested()
+    {
+        var here = ThisFile();
+        var page = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here), "..", "..", "Documentation~", "wiki", "Shipped-And-Runtime-Data.md"));
+        Assert.True(File.Exists(page), page);
+        static string Norm(string line) => string.Join(" ", line.Trim().Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries));
+        var tested = new HashSet<string>(File.ReadAllLines(here).Select(Norm), StringComparer.Ordinal);
+        var blocks = new List<List<string>>();
+        List<string> current = null;
+        foreach (var line in File.ReadAllLines(page))
+        {
+            if (current == null && line.Trim() == "```csharp") { current = new List<string>(); continue; }
+            if (current != null && line.Trim() == "```") { blocks.Add(current); current = null; continue; }
+            current?.Add(line);
+        }
+        var runnable = blocks.Where(b => !b.FirstOrDefault(l => l.Trim().Length > 0)?.Trim().StartsWith("// Unity", StringComparison.Ordinal) ?? false).ToList();
+        Assert.True(runnable.Count >= 10, $"only {runnable.Count} runnable blocks");
+        var missing = runnable.SelectMany(b => b).Select(Norm).Where(l => l.Length > 0 && !tested.Contains(l)).ToList();
+        Assert.True(missing.Count == 0, "wiki lines not in WikiSnippetTests:\n" + string.Join("\n", missing));
+    }
+
+    private static string ThisFile([System.Runtime.CompilerServices.CallerFilePath] string path = null) => path;
 }

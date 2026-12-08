@@ -152,7 +152,7 @@ dataflows and connections authored in the Studio load at runtime through `DataPr
 
 | Document | Contents |
 | --- | --- |
-| [Wiki: Home](Documentation~/wiki/Home.md) | Guides: concepts, usage, API map, examples, performance, troubleshooting |
+| [Wiki: Home](Documentation~/wiki/Home.md) | Guides: concepts, usage, shipped and runtime data, API map, examples, performance, troubleshooting |
 | [Architecture](Documentation~/Architecture.md) | Modules, execution model, platform matrix, security boundaries, what DataCore does not own |
 | [Target spec](Documentation~/target/SPEC.md) and [checklist](Documentation~/target/CHECKLIST.md) | The full product design and the item-by-item acceptance record, with the tests that prove each item |
 | [CHANGELOG](CHANGELOG.md) | Changes per version, including migration notes |

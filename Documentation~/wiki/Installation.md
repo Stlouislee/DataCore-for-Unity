@@ -61,8 +61,11 @@ Keep all of them. The last two are only needed by the others, and removing them 
    - Component: lives with the object.
    - Scene: one per scene.
    - Application: survives scene loads.
-2. Add a **DataSourceComponent** (a file, URL or gateway) or create data from code with
-   `GetComponent<DataContextBehaviour>().Context`.
+2. Give it data:
+   - list data assets, definitions or `shipped:/…` locations in its **Content** (a content plan, seeded when it
+     starts; see [Shipped and Runtime Data](Shipped-And-Runtime-Data.md));
+   - add a **DataSourceComponent** (a file, URL or gateway);
+   - or create data from code with `GetComponent<DataContextBehaviour>().Context`.
 3. Add a **DataViewComponent** with a query, and bindings such as **DataPropertyBinding** to drive
    transforms, materials or visibility from its result.
 
@@ -76,12 +79,16 @@ The Unity host installs the services for each platform:
 - a per-frame work pump with a time budget;
 - HTTP through `UnityWebRequest`;
 - a credential store (`UnityHostBootstrap.Credentials`): in the editor `EditorCredentialStore` (EditorPrefs, per project), in players one in memory unless you set a keychain-backed `ICredentialStore`;
-- the persistent data path as the file system.
+- a `MountedFileSystem` as the file system: plain paths and `persistent:/…` go to the persistent data path.
+  Shipped content (StreamingAssets) is read as `shipped:/…` after `await ShippedContent.MountAsync()`, which works
+  on Android and WebGL too. See [Shipped and Runtime Data](Shipped-And-Runtime-Data.md).
 
 On WebGL there are no threads or raw sockets:
 
 - Async work runs cooperatively within the frame budget.
-- Use `BrowserStorageProvider` for persistence; it writes to IndexedDB after each commit.
+- Use `BrowserStorageProvider` for persistence; it writes to IndexedDB after each commit. A `DataContextBehaviour`
+  with Storage `Auto` and a storage file uses it there.
+- There is no persistent file system. Shipped content is fetched over HTTP into memory.
 - Reach databases and socket protocols through a DataCore gateway.
 
 **Window → DataCore → Platform Validator** lists what a context uses that a target cannot run. The

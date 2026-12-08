@@ -14,6 +14,7 @@ servers, tests).
 | [Installation](Installation.md) | Adding the package, requirements, bundled libraries, the first context in a scene |
 | [Core Concepts](Core-Concepts.md) | Contexts, datasets and schemas, the query IR, views, parameters, selections, operators, workspaces, projects, sources, security and sync, and how they fit together |
 | [Usage Guides](Usage-Guides.md) | Task recipes: import and connect data, query, react to changes, compute, analyse in workspaces, stream, sync, secure, profile and validate, use agents and the editor |
+| [Shipped and Runtime Data](Shipped-And-Runtime-Data.md) | Data that ships with the build and data the app gets at run time: mounts, shipped content per platform, manifests, seeds where the user's data wins, content plans, checks and secrets, the build hook and CLI, snapshots, signed updates; code-only, editor-first and CI workflows |
 | [API Reference](API-Reference.md) | Where each type lives and its main members |
 | [Examples & Tutorials](Examples-Tutorials.md) | The city-traffic walkthrough and runnable scenario examples |
 | [Performance](Performance-Optimization.md) | Pushdown, indexes, streaming, column batches, incremental views, frame budget, measured figures |
