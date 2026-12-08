@@ -712,6 +712,7 @@ OPC UA 协议栈过大（安全策略、证书、二进制编码），不自写�
 - [ ] WebGL：`SourceOptions.PersistentCache` 与 `ContentUpdater` 的暂存目录改用浏览器存储（目前前者跳过并警告，后者需显式设置 `ContentUpdateOptions.FileSystem`）
 - [ ] `DataContentBuildOptions` 的 CSV→Parquet 转换
 - [ ] 小内容的 TextAsset 放置对 `shipped:/` 内容也自动进行（目前只对 DataAsset）
+- [ ] `UnityHostBootstrap.InstallHost()` 重新安装平台时保留已有的 `shipped:` 等挂载（目前会丢失，文档要求在挂载前安装自定义凭据存储）
 
 
 ## 24. 最终验收（§24）
