@@ -1,5 +1,20 @@
 ## Unreleased
 
+### Fixes
+- `UnityHostBootstrap.InstallHost()` keeps the mounts of the platform it replaces: the new `MountedFileSystem` shares
+  the old one's named mounts (new `MountedFileSystem.WithDefault`, `SharesMountsWith`), so `shipped:` and app mounts
+  stay, `ShippedContent.IsMounted` stays true, and contexts created before and after read the same mounts. In the
+  editor, the Play mode hook no longer replaces a credential store the app set itself (`EnteredPlayMode` comes after
+  `BeforeSceneLoad`, Awake, Start and the first Update); only the editor's own store is wrapped in a `PlayModeCredentialStore`.
+  - `InstallHost()` adopts the mounts of whatever `MountedFileSystem` `DataPlatform.Current` has, including one a test
+    or another host installed; for a platform with no mounts use `DataPlatform.Current = UnityHostBootstrap.CreatePlatform()`.
+  - Sessions do not share mounts: the player start, and in the editor each start and end of Play mode, install a
+    platform with no mounts and clear `ShippedContent.Current` (with or without a domain reload), so Play mode
+    content does not leak into the Studio or the next session.
+  - A credential store set in edit mode is kept in Play mode too; if it is an `EditorCredentialStore` it is wrapped in a
+    `PlayModeCredentialStore`, so runtime writes stay in memory. A store set while playing is replaced by the editor's
+    store when Play mode ends.
+
 ### Documentation (P10 H)
 - Wiki: new page *Shipped and Runtime Data* (随包数据与运行时数据): the capabilities (mounts, `ShippedContent`, manifests,
   seeds and their policies, content plans, `ContentValidator` and the secret rules, credential stores, snapshots and

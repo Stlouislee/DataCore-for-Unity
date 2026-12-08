@@ -227,15 +227,36 @@ namespace AroAro.DataCore.Platform
     /// </summary>
     /// <remarks>
     /// The default mount may be <c>null</c> (WebGL: no file system); then only named mounts are readable and
-    /// plain paths report <see cref="CapabilityNotSupportedException"/>. Mounting is thread-safe.
+    /// plain paths report <see cref="CapabilityNotSupportedException"/>. Mounting is thread-safe. <see cref="WithDefault"/>
+    /// gives another default mount over the same named mounts.
     /// </remarks>
     public sealed class MountedFileSystem : IFileSystem, IDirectoryListing
     {
-        private volatile Dictionary<string, IFileSystem> _mounts = new Dictionary<string, IFileSystem>(StringComparer.OrdinalIgnoreCase);
-        private readonly object _gate = new object();
+        /// <summary>The named mounts; shared by the file systems made with <see cref="WithDefault"/>.</summary>
+        private sealed class MountTable
+        {
+            public volatile Dictionary<string, IFileSystem> Mounts = new Dictionary<string, IFileSystem>(StringComparer.OrdinalIgnoreCase);
+            public readonly object Gate = new object();
+        }
+
+        private readonly MountTable _table;
+        private Dictionary<string, IFileSystem> _mounts => _table.Mounts;
 
         /// <param name="defaultMount">The file system for paths without a prefix and for <c>persistent:</c>, or <c>null</c> for none.</param>
-        public MountedFileSystem(IFileSystem defaultMount) { Default = defaultMount; }
+        public MountedFileSystem(IFileSystem defaultMount) : this(defaultMount, new MountTable()) { }
+
+        private MountedFileSystem(IFileSystem defaultMount, MountTable table) { Default = defaultMount; _table = table; }
+
+        /// <summary>
+        /// A file system with another default mount that shares this one's named mounts: a mount or unmount on either
+        /// is seen by both, so contexts holding the old one and contexts given the new one read the same
+        /// <c>shipped:</c>. Hosts use it when they install a new platform (Unity's <c>UnityHostBootstrap.InstallHost</c>).
+        /// </summary>
+        /// <param name="defaultMount">The new file system for unprefixed paths and <c>persistent:</c>, or <c>null</c> for none.</param>
+        public MountedFileSystem WithDefault(IFileSystem defaultMount) => new MountedFileSystem(defaultMount, _table);
+
+        /// <summary>Whether <paramref name="other"/> has the same named mounts as this one (made with <see cref="WithDefault"/>).</summary>
+        public bool SharesMountsWith(MountedFileSystem other) => other != null && ReferenceEquals(other._table, _table);
 
         /// <summary>The file system for unprefixed paths and <c>persistent:</c> (may be <c>null</c>).</summary>
         public IFileSystem Default { get; }
@@ -253,18 +274,18 @@ namespace AroAro.DataCore.Platform
             if (fs == null) throw new ArgumentNullException(nameof(fs));
             if (readOnly && !(fs is ReadOnlyFileSystem)) fs = new ReadOnlyFileSystem(fs);
             DataLocation.RegisterContentMount(name);
-            lock (_gate) _mounts = new Dictionary<string, IFileSystem>(_mounts, StringComparer.OrdinalIgnoreCase) { [name] = fs };
+            lock (_table.Gate) _table.Mounts = new Dictionary<string, IFileSystem>(_table.Mounts, StringComparer.OrdinalIgnoreCase) { [name] = fs };
             return this;
         }
 
         public bool Unmount(string name)
         {
-            lock (_gate)
+            lock (_table.Gate)
             {
-                if (name == null || !_mounts.ContainsKey(name)) return false;
-                var next = new Dictionary<string, IFileSystem>(_mounts, StringComparer.OrdinalIgnoreCase);
+                if (name == null || !_table.Mounts.ContainsKey(name)) return false;
+                var next = new Dictionary<string, IFileSystem>(_table.Mounts, StringComparer.OrdinalIgnoreCase);
                 next.Remove(name);
-                _mounts = next;
+                _table.Mounts = next;
                 return true;
             }
         }
