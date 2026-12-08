@@ -6,6 +6,7 @@ using AroAro.DataCore.Connectivity;
 using AroAro.DataCore.Model;
 using AroAro.DataCore.Platform;
 using AroAro.DataCore.Serialization;
+using AroAro.DataCore.Workspaces;
 using UnityEngine;
 
 namespace AroAro.DataCore.UnityIntegration
@@ -193,6 +194,31 @@ namespace AroAro.DataCore.UnityIntegration
             if (Format == null) throw new InvalidOperationException($"DataAsset '{name}' could not be read when imported: {string.Join("; ", Issues)}");
             using (var s = OpenRead(fileSystem ?? context.Platform?.FileSystem))
                 return DataFiles.Load(context, dataset ?? name, s, _fileName, out problems, Options, Key.Count > 0 ? Key : null, ifExists, Format);
+        }
+
+        /// <summary>
+        /// The asset as seed content (<see cref="DataSeed.ApplyAsync"/>, a <see cref="DataContentPlan"/> step): one data file read
+        /// into <paramref name="dataset"/> (default the asset's name), typed to <see cref="Schema"/>, keyed by <paramref name="key"/>
+        /// (default <see cref="Key"/>), recorded under the asset's name. In a player a StreamingAssets asset is read at
+        /// <see cref="ShippedLocation"/> (mount shipped content first); otherwise the bytes are read now (<see cref="OpenRead"/>:
+        /// the project file in the editor, the embedded bytes in a player).
+        /// </summary>
+        public ContentSource ToContentSource(string dataset = null, IReadOnlyList<string> key = null, IFileSystem fileSystem = null)
+        {
+            if (Format == null) throw new InvalidOperationException($"DataAsset '{name}' could not be read when imported: {string.Join("; ", Issues)}");
+            var ds = string.IsNullOrEmpty(dataset) ? name : dataset;
+            var k = key != null && key.Count > 0 ? key : Key.Count > 0 ? Key : null;
+            var file = string.Equals(Path.GetExtension(_fileName ?? "").TrimStart('.'), Format, StringComparison.OrdinalIgnoreCase)
+                ? _fileName : Path.GetFileNameWithoutExtension(_fileName ?? name) + "." + Format;
+            var sourceName = name.Replace('/', '_').Replace('\\', '_');
+            bool editorFile = Application.isEditor && !string.IsNullOrEmpty(_sourcePath) && File.Exists(Path.GetFullPath(Path.Combine(Application.dataPath, "..", _sourcePath)));
+            if (!editorFile && _ship == ShipMode.StreamingAssets && ShippedLocation != null && file == _fileName)
+                return ContentSource.File(fileSystem, ShippedLocation, ds, Options, k).Named(sourceName);
+            var memory = new InMemoryFileSystem();
+            using (var input = OpenRead(fileSystem))
+            using (var output = memory.OpenWrite(file))
+                input.CopyTo(output);
+            return ContentSource.File(memory, file, ds, Options, k).Named(sourceName);
         }
 
         internal static char? DelimiterChar(string d) => string.IsNullOrEmpty(d) ? (char?)null : d == "\\t" ? '\t' : d[0];

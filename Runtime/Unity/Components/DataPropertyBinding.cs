@@ -56,6 +56,7 @@ namespace AroAro.DataCore.UnityIntegration
         private void Attach()
         {
             if (_view != null || string.IsNullOrEmpty(source) || string.IsNullOrEmpty(valueField)) return;
+            if (WaitForContent(Attach)) return;      // the context's content is loading: bind to complete data, not half of it
             var ctx = Context;
             if (ctx == null) return;
             _entity = GetComponent<DataEntityBinding>();

@@ -190,7 +190,12 @@ namespace AroAro.DataCore.Editor
                 Debug.LogWarning($"[DataCore] {e.Name}: not kept: {w}");
             var dir = System.IO.Path.Combine(SnapshotDir, e.Key + ".dcproject");
             if (Directory.Exists(dir)) Directory.Delete(dir, true);
-            Directory.Move(tmpDir, dir);
+            // A folder written a moment ago can be briefly locked on Windows (antivirus, indexer): retry the swap a few times.
+            for (int attempt = 0; ; attempt++)
+            {
+                try { Directory.Move(tmpDir, dir); return; }
+                catch (Exception ex) when ((ex is UnauthorizedAccessException || ex is IOException) && attempt < 4) { System.Threading.Thread.Sleep(50 * (attempt + 1)); }
+            }
         }
 
         private static void DeleteSnapshot(string key)

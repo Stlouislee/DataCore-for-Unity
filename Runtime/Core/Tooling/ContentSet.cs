@@ -92,7 +92,8 @@ namespace AroAro.DataCore.Tooling
             return n;
         }
 
-        public static ContentItem FromJson(JsonNode n)
+        /// <exception cref="FormatException">The JSON is not a content item.</exception>
+        public static ContentItem FromJson(JsonNode n) => Workspaces.DataContentPlan.Checked(() =>
         {
             if (n == null || n.Kind != JsonKind.Object) throw new FormatException("A content item is a JSON object.");
             var item = new ContentItem
@@ -112,7 +113,7 @@ namespace AroAro.DataCore.Tooling
                 item.Platforms = p.Items.Select(x => x.AsString()).ToList();
             }
             return item;
-        }
+        });
 
         public override string ToString() => Source != null ? $"{Location} (from {Source})" : Location;
     }
@@ -167,16 +168,17 @@ namespace AroAro.DataCore.Tooling
             => JsonNode.Object().Set("format", FormatName).Set("version", FormatVersion).SetIf("contentVersion", ContentVersion)
                 .Set("items", JsonNode.Array(Items.Select(i => i.ToJson())));
 
-        public static ContentSet FromJson(JsonNode n)
+        /// <exception cref="FormatException">The JSON is not a content list.</exception>
+        public static ContentSet FromJson(JsonNode n) => Workspaces.DataContentPlan.Checked(() =>
         {
             if (n == null || n.Kind != JsonKind.Object || n.GetString("format") != FormatName) throw new FormatException("Not a DataCore content list.");
             if (n.GetInt64("version", FormatVersion) > FormatVersion) throw new FormatException($"Content list version {n.GetInt64("version")} is newer than this DataCore reads ({FormatVersion}).");
             var set = new ContentSet { ContentVersion = n.GetString("contentVersion") };
             foreach (var i in n["items"]?.Items ?? Array.Empty<JsonNode>()) set.Items.Add(ContentItem.FromJson(i));
             return set;
-        }
+        });
 
-        public static ContentSet Parse(string json) => FromJson(JsonNode.Parse(json));
+        public static ContentSet Parse(string json) => Workspaces.DataContentPlan.Checked(() => FromJson(JsonNode.Parse(json)));
 
         public override string ToString() => ToJson().ToJson(indented: true);
 

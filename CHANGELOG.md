@@ -1,5 +1,55 @@
 ## Unreleased
 
+### Content plans and the DataContextBehaviour component (P10 D)
+- `DataContentPlan` (Core): an ordered list of `ContentStep`s (a `ContentItem` — location, authoring source, kind, dataset,
+  format, platforms — plus seed policy, key fields and seed name), a default policy (`IfMissing`), a content version and
+  `ConnectSources` (off). JSON round trip (`ToJson`/`FromJson`/`Parse`, format `datacore-content-plan`); `ToContentSet()`
+  for validation and the build (F's contract). `RunAsync(context, options)` seeds each step with `DataSeed.ApplyAsync`:
+  definitions first (list order), then the other steps in list order; all view updates of a run are batched into one.
+  A data file whose table a definitions step declared is read with the declared types and key (also over a source's
+  own schema, e.g. a DataAsset's; a different key or undeclared fields fail the step with a message naming them), and
+  fills that table even under `IfMissing` when it is empty and was never seeded by that file. Two steps with the same
+  seed name (e.g. `a/cities.csv` and `b/cities.csv`) are refused with a problem until one gets a `Name`. Malformed
+  plan, step and content-list JSON (`ContentSet`, `ContentItem` too) throws only `FormatException`; policies are read
+  by name only (numbers and undefined values are refused). Failing steps are reported in `ContentPlanReport` and do not stop the others; only
+  cancellation throws. `ContentPlanRunOptions`: `FileSystem`, `SourceFileSystem` (authoring: read steps at their
+  `Source`), `Resolve` (content the plan cannot read by location, e.g. host assets at `asset:/name`), `Policy`/`Force`
+  overrides, `Platform` (steps for other platforms are skipped). Steps of kind `file` are skipped (shipped, not loaded).
+- `DataContextBehaviour`: `storage` (`Auto` | `Memory` | `LiteDb` | `Browser`). Auto: with a storage file, LiteDB under
+  `persistentDataPath`, or browser storage on WebGL; without one, memory. LiteDB set explicitly on WebGL falls back to
+  browser storage with a warning (`StorageNote`). A Content list (`DataContentEntry`: a `DataAsset`, a `TextAsset` holding
+  definitions, a `.dcpack` or a small data file, or a location such as `shipped:/world.dcpack`), seed policy, content
+  version and `connectSources` — together a `DataContentPlan` (`Plan` get/set: export it, run it from code, or set one
+  built in code). The plan runs when the component wakes up (shipped content is mounted first when a step needs it); in
+  the editor steps with a project source are read there. `ContentStatus`, `Ready` (a Task that completes when loading
+  ends, never faults), `onReady` (raised no earlier than Start; also with no content), `onContentFailed`, `ContentReport`,
+  `ContentProblems`, `ReloadContentAsync(ContentReload mode = KeepUserData)`: by default the plan runs with its own
+  policies, so the user's data wins (unchanged content writes nothing); `ContentReload.Replace` is the explicit,
+  destructive option (Replace, forced: edits are lost and removed datasets come back). One run at a time: reloads
+  asked for during a run are queued and coalesce into one rerun (Replace if any asked for it); `Ready`/`onReady` and
+  the returned tasks complete once the last run has settled. Views update once at the end of a run. A duplicate
+  (ignored) component loads nothing and opens no storage; a component destroyed while loading disposes its context
+  once the cancelled run has stopped; the shared shipped-content mount is started again in a new Play mode session,
+  `RunPlanAsync(context)` (the plan, with the component's assets, on any context).
+- Components that show data wait for the content: `DataViewComponent`, `DataPropertyBinding` and `DataOperatorComponent`
+  (run on start) attach once the plan has run (`DataCoreBehaviour.WaitForContent`), so they never show a half-loaded
+  context; during a reload, attached views keep the previous content and update once at the end.
+- `DataAsset.ToContentSource(dataset, key, fileSystem)`: the asset as seed content.
+- Editor: a custom Inspector for `DataContextBehaviour` (storage per platform, the Content list, status and problems in
+  Play mode, Reload, checks for a build target through `PlatformChecks.Run/Draw` with the component's content and the
+  import issues of its assets, Open in Studio, Export/Import plan JSON). `ComponentContent` declares the plans of the
+  components in the enabled build scenes to `DataContentBuild` (open scenes as they are, others read from disk only when
+  the scene file or one of the prefabs it uses mentions the component), so content declared on a component ships and
+  is validated. Drawing the Inspector changes nothing, the plan is rebuilt only when the component changes, and
+  checks run when asked (Validate). Play mode offers "Reload content" and a labelled, confirmed "Reload, replacing user data";
+  `ComponentContent.OpenInStudioAsync` runs a component's plan in a persistent scratch context (`plan:<scene>/<object>`).
+
+### Behaviour changes — DataContextBehaviour
+- Existing scenes keep working unchanged: no fields were renamed, `storage` defaults to Auto (LiteDB when a storage file
+  is set, memory otherwise, as before), and with an empty Content list the context is still created on first use.
+  Differences: on WebGL a set storage file now gives browser storage instead of a LiteDB file that could not open;
+  `onReady` is raised at Start even without content. With content, the context is created in Awake.
+
 ### Data files: probe, importer and data assets (P10 E)
 - `DataFileProbe.Probe(stream, fileName, options, formats, sampleRows = 50, key, format, types)` returns a file's
   format, schema, exact row count, first rows, `FailedValues` per field and issues (unreadable or too-large file,
