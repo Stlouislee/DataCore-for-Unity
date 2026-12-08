@@ -66,5 +66,6 @@ Documentation/
 Documentation~/*
 !Documentation~/wiki/
 !Documentation~/target/
+!Documentation~/Architecture.md
 Build~/bin/
 Build~/obj/
