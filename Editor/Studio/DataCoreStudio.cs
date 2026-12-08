@@ -38,7 +38,7 @@ namespace AroAro.DataCore.Editor.Studio
             catch (Exception ex) when (!(ex is ExitGUIException)) { Fail(ex); }
         }
 
-        public IReadOnlyList<string> DatasetNames => Context == null ? Array.Empty<string>() : Context.Datasets.All.Select(d => d.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+        public IReadOnlyList<string> DatasetNames => Context == null ? Array.Empty<string>() : Context.Datasets.All.Where(d => !AroAro.DataCore.Model.DatasetNames.IsInternal(d.Name)).Select(d => d.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray();
     }
 
     /// <summary>
@@ -193,7 +193,7 @@ namespace AroAro.DataCore.Editor.Studio
     {
         public static string DatasetPopup(StudioState s, string label, string current, Func<Dataset, bool> filter = null)
         {
-            var names = s.Context.Datasets.All.Where(d => filter == null || filter(d)).Select(d => d.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+            var names = s.Context.Datasets.All.Where(d => !AroAro.DataCore.Model.DatasetNames.IsInternal(d.Name) && (filter == null || filter(d))).Select(d => d.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray();
             int i = Math.Max(0, Array.IndexOf(names, current));
             if (names.Length == 0) { EditorGUILayout.LabelField(label, "(no datasets)"); return null; }
             return names[EditorGUILayout.Popup(label, i, names)];

@@ -260,7 +260,7 @@ namespace AroAro.DataCore.Tooling
         public static DataDefinitions Capture(DataContext context)
         {
             var d = new DataDefinitions();
-            foreach (var ds in context.Datasets.All.Where(x => !x.Name.StartsWith("_", StringComparison.Ordinal)))
+            foreach (var ds in context.Datasets.All.Where(x => !DatasetNames.IsHidden(x.Name)))
             {
                 if (ds is DataTable t) d.Tables[t.Name] = t.Schema;
                 else if (ds is DataGraph g) d.Graphs[g.Name] = (g.NodeSchema, g.EdgeSchema);

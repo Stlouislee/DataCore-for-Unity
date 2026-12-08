@@ -22,8 +22,8 @@ namespace AroAro.DataCore.Editor.Studio
         public void Draw(StudioState s)
         {
             _search = EditorGUILayout.TextField("Search", _search);
-            var hits = string.IsNullOrWhiteSpace(_search) ? s.Context.Datasets.All.ToList()
-                : s.Context.Datasets.All.Where(d => d.Name.IndexOf(_search, StringComparison.OrdinalIgnoreCase) >= 0
+            var hits = string.IsNullOrWhiteSpace(_search) ? s.Context.Datasets.All.Where(d => !AroAro.DataCore.Model.DatasetNames.IsInternal(d.Name)).ToList()
+                : s.Context.Datasets.All.Where(d => !AroAro.DataCore.Model.DatasetNames.IsInternal(d.Name) && d.Name.IndexOf(_search, StringComparison.OrdinalIgnoreCase) >= 0
                     || (d.Description ?? "").IndexOf(_search, StringComparison.OrdinalIgnoreCase) >= 0
                     || s.Context.Catalog.Search(_search).Any(e => e.Name == d.Name)).ToList();
             foreach (var d in hits.OrderBy(d => d.Name, StringComparer.Ordinal))

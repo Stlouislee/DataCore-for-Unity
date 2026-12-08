@@ -334,7 +334,8 @@ public class DataSeedTests : IDisposable
         var v11 = Pack(c => c.Datasets.CreateTable("cities", CitiesV1()).Insert(City("akl", "Auckland", 1_800_000)));
         var r = await DataSeed.ApplyAsync(app, ContentSource.Archive(v11, "world"), new SeedOptions { Policy = SeedPolicy.UpgradeMerge });
         Assert.Equal(SeedAction.Skipped, r.Datasets.Single().Action);
-        Assert.Equal(ConflictKind.Dataset, Assert.Single(r.Conflicts).Kind);
+        Assert.Empty(r.Conflicts);
+        Assert.Contains("removed on the device", r.Datasets.Single().Note);
         Assert.False(app.Datasets.Contains("cities"));
     }
 

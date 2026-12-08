@@ -176,6 +176,7 @@ namespace AroAro.DataCore.Model
 
         private void Upsert(Dataset d, CatalogChange change)
         {
+            if (DatasetNames.IsInternal(d.Name)) return;   // DataCore's own bookkeeping is not part of the catalog
             var schema = d is DataTable t ? t.Collections[DataTable.RowsCollection].Schema
                        : d is DataGraph g ? g.Collections[DataGraph.NodesCollection].Schema : null;
             var metadata = new Dictionary<string, string>(d.Metadata) { ["dataset_kind"] = Dataset.KindName(d.Kind) };

@@ -112,6 +112,7 @@ your IDE shows them.
     `KeepBaseline`, `Force`, `ConnectSources`, `Connectors`), `SeedPolicy` (`IfMissing`, `Replace`, `UpgradeMerge`);
     `SeedReport` (`Status`, `Datasets`, `Conflicts`, `Migrations`, `Problems`, `Created`/`Updated`/`Skipped`),
     `SeedDatasetReport`, `SeedAction`, `SeedMigration`, `SeedStatus`, `SeedRecord`, `SeedException`.
+  - internal datasets: `DatasetNames.IsInternal` / `IsHidden` / `InternalPrefix` (`AroAro.DataCore.Model`), `ProjectSaveOptions.IncludeInternal`.
 
 ## Models, quality, provenance
 

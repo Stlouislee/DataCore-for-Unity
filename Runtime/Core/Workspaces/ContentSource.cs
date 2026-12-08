@@ -42,7 +42,7 @@ namespace AroAro.DataCore.Workspaces
         private ContentSource(ContentKind kind, string name, IFileSystem fs, string path)
         {
             Kind = kind; FileSystem = fs; Path = path;
-            Name = string.IsNullOrWhiteSpace(name) ? throw new ArgumentException("A content source needs a name.", nameof(name)) : name;
+            Name = CheckName(name);
         }
 
         public ContentKind Kind { get; }
@@ -134,9 +134,8 @@ namespace AroAro.DataCore.Workspaces
         /// <summary>The same content under another <see cref="Name"/>.</summary>
         public ContentSource Named(string name)
         {
-            if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("A name is required.", nameof(name));
             var c = (ContentSource)MemberwiseClone();
-            c.Name = name;
+            c.Name = CheckName(name);
             return c;
         }
 
@@ -173,7 +172,15 @@ namespace AroAro.DataCore.Workspaces
                 case ContentKind.Archive:
                     {
                         var b = _bytes ?? ReadBytes(fs, Path);
-                        return new Input { Bytes = b, Fingerprint = Sha(b) };
+                        var files = new List<(string, Func<byte[]>)>();
+                        using (var zip = new System.IO.Compression.ZipArchive(new MemoryStream(b, writable: false), System.IO.Compression.ZipArchiveMode.Read))
+                            foreach (var e in zip.Entries.Where(e => !e.FullName.EndsWith("/", StringComparison.Ordinal)))
+                            {
+                                byte[] content;
+                                using (var r = e.Open()) using (var ms = new MemoryStream()) { r.CopyTo(ms); content = ms.ToArray(); }
+                                files.Add((e.FullName, () => content));
+                            }
+                        return new Input { Bytes = b, Fingerprint = ProjectFingerprint(files) };
                     }
                 case ContentKind.Definitions:
                     {
@@ -190,10 +197,11 @@ namespace AroAro.DataCore.Workspaces
                 default:
                     {
                         if (!fs.Exists(DataProject.Combine(Path, "manifest.json"))) throw new ResourceNotFoundException("data project", Path);
-                        // Every file of the folder (paths and hashes), the project manifest included.
-                        var listing = ContentManifest.Build(fs, Path, "seed");
-                        var text = string.Join("\n", listing.Files.Select(e => e.Path + " " + e.Sha256)) + "\nmanifest.json " + Sha(ReadBytes(fs, DataProject.Combine(Path, "manifest.json")));
-                        return new Input { Fingerprint = Sha(Encoding.UTF8.GetBytes(text)) };
+                        // Every file of the folder, the project manifest included (Build leaves it out).
+                        var listing = ContentManifest.Build(fs, Path, "seed").Files;
+                        var files = listing.Select(e => (e.Path, (Func<byte[]>)(() => ReadBytes(fs, DataProject.Combine(Path, e.Path))))).ToList();
+                        files.Add(("manifest.json", () => ReadBytes(fs, DataProject.Combine(Path, "manifest.json"))));
+                        return new Input { Fingerprint = ProjectFingerprint(files, listing.ToDictionary(e => e.Path, e => "sha256:" + e.Sha256, StringComparer.Ordinal)) };
                     }
             }
         }
@@ -243,7 +251,7 @@ namespace AroAro.DataCore.Workspaces
                 defs.Tables.Clear(); defs.Graphs.Clear();
                 loaded.Definitions = defs;
             }
-            loaded.States = DatasetState.CaptureAll(loaded.Scratch, d => !d.Name.StartsWith("_", StringComparison.Ordinal)).Values
+            loaded.States = DatasetState.CaptureAll(loaded.Scratch, d => !DatasetNames.IsHidden(d.Name)).Values
                 .OrderBy(s => s.Name, StringComparer.Ordinal).ToList();
             return loaded;
         }
@@ -275,6 +283,64 @@ namespace AroAro.DataCore.Workspaces
             var t = scratch.Datasets.CreateTable(Dataset, b.Build(), $"Seeded from '{Path}'");
             var fields = r.Schema.Fields;
             t.InsertMany(r.Rows.Select(row => (IDictionary<string, object>)fields.Select((f, i) => (f.Name, row[i])).ToDictionary(x => x.Name, x => x.Item2)));
+        }
+
+        /// <summary>
+        /// A project's content fingerprint: every file except what changes on each save without changing the content
+        /// (the manifest's save time, project name and DataCore version, lineage, workspace histories). So a project or pack saved
+        /// again from the same data has the same fingerprint even when not saved deterministically. Dataset and workspace
+        /// ids (random per context) are replaced by their names, so a CI run that builds the same data again matches too.
+        /// </summary>
+        private static string ProjectFingerprint(IEnumerable<(string Path, Func<byte[]> Read)> files, IReadOnlyDictionary<string, string> knownHashes = null)
+        {
+            var list = files.Select(f => (Path: f.Path.Replace('\\', '/'), f.Read)).ToList();
+            var ids = new List<(string Id, string Name)>();
+            var manifest = list.FirstOrDefault(f => f.Path == "manifest.json");
+            if (manifest.Read != null)
+            {
+                try
+                {
+                    var n = JsonNode.Parse(new StreamReader(new MemoryStream(manifest.Read()), Encoding.UTF8, true).ReadToEnd());
+                    foreach (var group in new[] { ("datasets", "@dataset:"), ("workspaces", "@workspace:") })
+                        foreach (var e in n[group.Item1]?.Items ?? Array.Empty<JsonNode>())
+                            if (e.GetString("id") is string id && id.Length >= 8 && e.GetString("name") is string nm) ids.Add((id, group.Item2 + nm));
+                }
+                catch (FormatException) { }
+            }
+            string Ids(string text) { foreach (var (id, nm) in ids) text = text.Replace(id, nm); return text; }
+            var lines = new List<string>();
+            foreach (var (path, read) in list)
+            {
+                if (path.StartsWith("lineage/", StringComparison.Ordinal)) continue;
+                var p = Ids(path);
+                string hash;
+                if (path == "manifest.json") hash = Sha(Encoding.UTF8.GetBytes(Ids(Encoding.UTF8.GetString(Normalized(read(), "saved", "deterministic", "datacore_version", "name")))));
+                else if (path.EndsWith("/workspace.json", StringComparison.Ordinal)) hash = Sha(Encoding.UTF8.GetBytes(Ids(Encoding.UTF8.GetString(Normalized(read(), "history")))));
+                else if (ids.Count > 0 && path.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                    hash = Sha(Encoding.UTF8.GetBytes(Ids(new StreamReader(new MemoryStream(read()), Encoding.UTF8, true).ReadToEnd())));
+                else hash = knownHashes != null && knownHashes.TryGetValue(path, out var h) ? h : Sha(read());
+                lines.Add(p + " " + hash);
+            }
+            lines.Sort(StringComparer.Ordinal);
+            return Sha(Encoding.UTF8.GetBytes(string.Join("\n", lines)));
+        }
+
+        private static byte[] Normalized(byte[] json, params string[] volatileMembers)
+        {
+            JsonNode n;
+            try { n = JsonNode.Parse(new StreamReader(new MemoryStream(json), Encoding.UTF8, true).ReadToEnd()); } catch (FormatException) { return json; }
+            if (n.Kind != JsonKind.Object) return json;
+            var o = JsonNode.Object();
+            foreach (var m in n.Members) if (!volatileMembers.Contains(m.Key)) o.Set(m.Key, m.Value);
+            return Encoding.UTF8.GetBytes(o.ToJson());
+        }
+
+        /// <summary>Source names key seed records and merge bases (<c>_datacore_seed/{source}/{dataset}</c>), so they cannot contain a slash.</summary>
+        private static string CheckName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) throw new ArgumentException("A content source needs a name.", nameof(name));
+            if (name.IndexOf('/') >= 0 || name.IndexOf('\\') >= 0) throw new ArgumentException($"A content source name cannot contain '/' or '\\' ('{name}').", nameof(name));
+            return name;
         }
 
         private static string Required(string path) => string.IsNullOrWhiteSpace(path) ? throw new ArgumentException("A path is required.", nameof(path)) : path;

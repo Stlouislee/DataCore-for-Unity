@@ -45,6 +45,14 @@ namespace AroAro.DataCore.Workspaces
 
         /// <summary>Which datasets to save (null: all). Use it to ship part of a project.</summary>
         public Func<Dataset, bool> Datasets { get; set; }
+
+        /// <summary>
+        /// Also save DataCore's internal datasets (<see cref="DatasetNames.IsInternal"/>, e.g. seed records and merge
+        /// bases). Off by default: projects and packs carry the user's data, not this context's bookkeeping.
+        /// </summary>
+        public bool IncludeInternal { get; set; }
+
+        internal bool Includes(Dataset d) => (IncludeInternal || !DatasetNames.IsInternal(d.Name)) && (Datasets == null || Datasets(d));
     }
 
     /// <summary>
@@ -87,7 +95,7 @@ namespace AroAro.DataCore.Workspaces
             var warnings = new List<string>();
             var fs = fileSystem ?? DataPlatform.RequireFileSystem(context.Platform);
             // Controlled export (SPEC §19): saving copies data out, so every dataset — and every sensitive field — must be exportable.
-            foreach (var d in context.Datasets.All.Where(x => options.Datasets == null || options.Datasets(x)))
+            foreach (var d in context.Datasets.All.Where(options.Includes))
             {
                 context.Security.Demand(Security.DataAction.Export, "dataset", d.Name, audit: true);
                 var schemas = d is DataTable tt ? new[] { tt.Schema } : new[] { ((DataGraph)d).NodeSchema, ((DataGraph)d).EdgeSchema };
@@ -135,7 +143,7 @@ namespace AroAro.DataCore.Workspaces
         /// <summary>Writes one context's content; returns the dataset names.</summary>
         private static JsonNode WriteContext(IFileSystem fs, string dir, DataContext ctx, bool includeShared, ProjectSaveOptions options, List<string> warnings)
         {
-            var states = DatasetState.CaptureAll(ctx, options.Datasets).Values.ToList();
+            var states = DatasetState.CaptureAll(ctx, options.Includes).Values.ToList();
             var names = WriteStates(fs, Combine(dir, "datasets"), states, ctx.Types, options.Deterministic);
             foreach (var s in states) WriteJson(fs, Combine(dir, "schemas", s.Id + ".json"), StoredJson(s.Stored));
             var queries = ctx.Queries.NamedQueries.Select(kv => (kv.Key, Node: JsonNode.Object().Set("name", kv.Key).Set("plan", kv.Value.ToJson()))).ToList();

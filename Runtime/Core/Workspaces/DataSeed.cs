@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Linq;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using AroAro.DataCore.Connectivity;
@@ -12,19 +12,23 @@ using AroAro.DataCore.Tooling;
 
 namespace AroAro.DataCore.Workspaces
 {
-    /// <summary>How <see cref="DataSeed.ApplyAsync"/> treats datasets the context already has (DX K4, decision D4).</summary>
+    /// <summary>How <see cref="DataSeed.ApplyAsync"/> treats datasets the context already has (DX K4, decision D4: the user's data wins).</summary>
     public enum SeedPolicy
     {
-        /// <summary>The default: create datasets the context does not have; leave existing ones exactly as they are.</summary>
+        /// <summary>The default: create datasets the context does not have (and never had from this seed); leave existing ones exactly as they are.</summary>
         IfMissing,
 
-        /// <summary>The seed's datasets replace the context's (rows and schema): edits made on the device to them are lost.</summary>
+        /// <summary>
+        /// The seed's datasets replace the context's (rows and schema): edits made on the device to them are lost. Also
+        /// re-creates seeded datasets the user removed.
+        /// </summary>
         Replace,
 
         /// <summary>
-        /// Three-way merge, field by field: the base is the seed applied last time, one side the context's data (the
-        /// user's edits), the other the new seed. Fields only the seed changed are taken; fields only the user changed
-        /// are kept; both changed differently is a conflict settled by <see cref="SeedOptions.Merge"/> (default: the user's data wins).
+        /// Three-way merge of schemas and rows, field by field: the base is the seed applied last time, one side the
+        /// context's data (the user's edits), the other the new seed. What only the seed changed is taken; what only the
+        /// user changed (values, deleted rows, added fields) is kept; both changed differently is a conflict settled by
+        /// <see cref="SeedOptions.Merge"/> (default: the user's data wins).
         /// </summary>
         UpgradeMerge
     }
@@ -41,19 +45,22 @@ namespace AroAro.DataCore.Workspaces
         public MergeOptions Merge { get; set; } = new MergeOptions { Policy = ConflictPolicy.PreferTarget };
 
         /// <summary>
-        /// When the seed's schema of a table differs from the context's, migrate the context's table (fields added,
-        /// dropped, converted; <see cref="SchemaDesign.MigrationTo"/>) before merging. On by default; off, such a dataset blocks the seed.
+        /// When the seed's schema of a table changed, change the context's table too (three-way: fields the seed added are
+        /// added, fields it converted are converted, fields it removed are removed unless the user has data in them; fields
+        /// the user added stay). On by default; off, such a dataset blocks the seed.
         /// </summary>
         public bool MigrateSchemas { get; set; } = true;
 
         /// <summary>
         /// Keep a copy of the seeded values as the base of the next <see cref="SeedPolicy.UpgradeMerge"/> (internal datasets
-        /// <c>_datacore_seed/{source}/{dataset}</c>; one per dataset, replaced on every apply). On by default: without it a
-        /// later upgrade cannot tell the user's edits from the old seed, and every differing field becomes a conflict.
+        /// <c>_datacore_seed/{source}/{dataset}</c>; one per dataset, replaced on every apply). On by default. Without it
+        /// the seed record still keeps the seeded schemas and the keys of the rows delivered, so rows the user deleted are
+        /// not brought back; but a value the user edited cannot be told from an old seed value, so every row that differs
+        /// from the new seed is a conflict (by default settled for the user).
         /// </summary>
         public bool KeepBaseline { get; set; } = true;
 
-        /// <summary>Apply even if this content (same fingerprint, same policy) was applied already.</summary>
+        /// <summary>Apply even if this content was applied already with the same options; also re-creates seeded datasets the user removed.</summary>
         public bool Force { get; set; }
 
         /// <summary>
@@ -66,15 +73,18 @@ namespace AroAro.DataCore.Workspaces
         public Func<string, IDataConnector> Connectors { get; set; }
 
         internal SeedOptions Clone() => (SeedOptions)MemberwiseClone();
+
+        /// <summary>What, besides the content, decides the outcome: a change re-applies an unchanged seed.</summary>
+        internal string Signature => $"{Policy};merge={(Merge ?? new MergeOptions { Policy = ConflictPolicy.PreferTarget }).Policy};baseline={KeepBaseline};migrate={MigrateSchemas};connect={ConnectSources}";
     }
 
     public enum SeedStatus
     {
         /// <summary>The seed was applied (possibly changing nothing) and recorded.</summary>
         Applied,
-        /// <summary>The same content was applied before with the same policy: nothing was read beyond its fingerprint and nothing written.</summary>
+        /// <summary>The same content was applied before with the same options: nothing was read beyond its fingerprint and nothing written.</summary>
         Unchanged,
-        /// <summary>Nothing was applied or recorded: an unresolved conflict or a dataset that could not be seeded (see the problems).</summary>
+        /// <summary>Nothing was written or recorded: an unresolved conflict or a dataset that could not be seeded (see the problems).</summary>
         Blocked
     }
 
@@ -86,9 +96,9 @@ namespace AroAro.DataCore.Workspaces
         Replaced,
         /// <summary>Merged with the seed (<see cref="SeedPolicy.UpgradeMerge"/>) or its schema migrated.</summary>
         Merged,
-        /// <summary>Merged or replaced, but nothing had to change.</summary>
+        /// <summary>Merged, but nothing had to change.</summary>
         Unchanged,
-        /// <summary>Left as it is (it exists and the policy is <see cref="SeedPolicy.IfMissing"/>, or the user removed it).</summary>
+        /// <summary>Left as it is: it exists and the policy is <see cref="SeedPolicy.IfMissing"/>, or the user removed it.</summary>
         Skipped,
         /// <summary>Could not be seeded (see <see cref="SeedReport.Problems"/>); the whole seed is blocked.</summary>
         Failed
@@ -108,13 +118,16 @@ namespace AroAro.DataCore.Workspaces
         /// <summary>Seeded rows that differ from the seed afterwards: the user's version kept, wholly or field by field (their edits, their deletions, conflicts settled for them).</summary>
         public int Kept { get; internal set; }
 
+        /// <summary>Rows the seed delivered before that the user deleted and the new seed still has: not brought back (part of <see cref="Kept"/>).</summary>
+        public int KeptDeleted { get; internal set; }
+
         /// <summary>Rows with at least one conflict (resolved or not).</summary>
         public int Conflicted { get; internal set; }
 
         /// <summary>Masked (sensitive) values the seed would have overwritten with nothing, kept instead.</summary>
         public int MaskedKept { get; internal set; }
 
-        /// <summary>A previous seed was recorded for this dataset (the base of the merge).</summary>
+        /// <summary>A copy of the previous seed's values was there as the base of the merge.</summary>
         public bool HadBaseline { get; internal set; }
 
         public string Note { get; internal set; }
@@ -135,6 +148,7 @@ namespace AroAro.DataCore.Workspaces
         /// <summary>The migration applied (data kept and converted); <c>null</c> when <see cref="SeedPolicy.Replace"/> replaced the schema with the data.</summary>
         public SchemaMigration Migration { get; }
 
+        /// <summary>Every change, removed fields included.</summary>
         public IReadOnlyList<SchemaChange> Changes { get; }
 
         public override string ToString() => $"{Dataset}: {(Migration != null ? "migrated" : "replaced")} ({string.Join("; ", Changes.Select(c => c.Description))})";
@@ -190,7 +204,7 @@ namespace AroAro.DataCore.Workspaces
         public SeedPolicy Policy { get; internal set; }
         public DateTimeOffset AppliedAt { get; internal set; }
 
-        /// <summary>The datasets the seed held.</summary>
+        /// <summary>Every dataset this source has delivered (created, replaced or merged), so far.</summary>
         public IReadOnlyList<string> Datasets { get; internal set; } = Array.Empty<string>();
 
         public string PreviousFingerprint { get; internal set; }
@@ -198,6 +212,10 @@ namespace AroAro.DataCore.Workspaces
 
         /// <summary>How many times content from this source was applied (unchanged seeds are not counted).</summary>
         public long Applications { get; internal set; }
+
+        internal string Options;
+        internal Dictionary<string, Dictionary<string, Schema>> Schemas = new Dictionary<string, Dictionary<string, Schema>>(StringComparer.Ordinal);
+        internal Dictionary<string, Dictionary<string, HashSet<string>>> Delivered = new Dictionary<string, Dictionary<string, HashSet<string>>>(StringComparer.Ordinal);
 
         public override string ToString() => $"{Source} {ContentVersion ?? "(no version)"} {Fingerprint} {Policy} at {AppliedAt:u}";
     }
@@ -218,16 +236,20 @@ namespace AroAro.DataCore.Workspaces
     /// <summary>
     /// Loads content (<see cref="ContentSource"/>) into an <b>existing</b> context — first launch, app updates, content
     /// updates — with a policy, and records what was applied (DX K4). Seeding is idempotent: a source whose fingerprint
-    /// and policy did not change since it was last applied writes nothing, so it can run on every start.
+    /// and options did not change since it was last applied writes nothing, so it can run on every start.
+    /// <para>
+    /// The user's data wins (D4): a seed never brings back a dataset, row or field the user removed (except
+    /// <see cref="SeedPolicy.Replace"/> or <see cref="SeedOptions.Force"/> for datasets), never drops a field the user
+    /// added or has data in, and settles every clash — values, deletions, unique values — by <see cref="SeedOptions.Merge"/>.
+    /// </para>
+    /// <para>
+    /// All or nothing: everything (schema changes, rows, constraint checks) is planned in memory first; then the datasets
+    /// that exist, their merge bases, and schema changes are written in one transaction. A blocked seed writes nothing.
+    /// </para>
     /// <para>
     /// Seeding never connects a source or uses a credential unless <see cref="SeedOptions.ConnectSources"/> is set.
     /// It is a write: it needs <c>Write</c> on <c>_datacore_seed</c> (and <c>Create</c>/<c>Write</c> on the datasets it
     /// creates or changes) under the context's policies, and is audited. Masked (sensitive) values are never overwritten with nothing.
-    /// </para>
-    /// <para>
-    /// The base of <see cref="SeedPolicy.UpgradeMerge"/> is a copy of the values seeded last time (see
-    /// <see cref="SeedOptions.KeepBaseline"/>): it costs as much storage as the seed's data, at most one copy per
-    /// dataset, and survives app updates that replace the seed file itself.
     /// </para>
     /// </summary>
     /// <example><code>
@@ -239,10 +261,12 @@ namespace AroAro.DataCore.Workspaces
     public static class DataSeed
     {
         /// <summary>The internal dataset holding one record per seeded source.</summary>
-        public const string RecordDataset = "_datacore_seed";
+        public const string RecordDataset = DatasetNames.InternalPrefix + "seed";
 
         /// <summary>The internal dataset holding the base of the next merge for a seeded dataset.</summary>
-        public static string BaselineDataset(string source, string dataset) => RecordDataset + "/" + source + "/" + dataset;
+        public static string BaselineDataset(string source, string dataset) => BaselinePrefix(source) + dataset;
+
+        private static string BaselinePrefix(string source) => RecordDataset + "/" + source + "/";
 
         public static async Task<SeedReport> ApplyAsync(DataContext context, ContentSource source, SeedOptions options = null, CancellationToken ct = default)
         {
@@ -256,7 +280,7 @@ namespace AroAro.DataCore.Workspaces
             report.Fingerprint = input.Fingerprint;
             var previous = Recorded(context, source.Name);
             report.PreviousFingerprint = previous?.Fingerprint;
-            if (!options.Force && previous != null && previous.Fingerprint == input.Fingerprint && previous.Policy == options.Policy)
+            if (!options.Force && previous != null && previous.Fingerprint == input.Fingerprint && previous.Options == options.Signature)
             {
                 report.Status = SeedStatus.Unchanged;
                 return report;
@@ -270,19 +294,17 @@ namespace AroAro.DataCore.Workspaces
                 List<Item> items = null;
                 for (int attempt = 0; ; attempt++)
                 {
-                    try { items = ApplyData(context, source, loaded, options, report); break; }
+                    try { items = ApplyData(context, source, loaded, options, report, previous); break; }
                     catch (DataConflictException) when (attempt < 8) { }   // written meanwhile: plan again
                 }
                 if (items == null) { report.Status = SeedStatus.Blocked; return report; }
 
-                if (!loaded.SchemaOnly) UpdateBaselines(context, source.Name, items, previous, options);
                 var defs = loaded.Definitions;
                 if (defs != null && (defs.Queries.Count > 0 || defs.Dataflows.Count > 0 || defs.Connections.Count > 0))
                 {
                     var problems = await defs.ApplyAsync(context, options.Connectors, ct, connectSources: options.ConnectSources).ConfigureAwait(false);
                     report.ProblemList.AddRange(problems.Select(p => "definitions: " + p));
                 }
-                Record(context, source.Name, report, previous, loaded.States.Select(s => s.Name).ToList());
                 report.Status = SeedStatus.Applied;
                 context.Security.Audit(DataAction.Write, "seed", source.Name, null, true, report.ToString());
                 context.Diagnostics.Record("seed", report.ToString(), source.Name);
@@ -294,19 +316,27 @@ namespace AroAro.DataCore.Workspaces
         public static SeedRecord Recorded(DataContext context, string sourceName)
         {
             if (context == null) throw new ArgumentNullException(nameof(context));
-            if (!context.Datasets.TryGet(RecordDataset, out var d) || !(d is DataTable t) || sourceName == null) return null;
+            if (sourceName == null || !context.Datasets.TryGet(RecordDataset, out var d) || !(d is DataTable t)) return null;
             var r = t.Find(sourceName);
             if (r == null) return null;
             string S(string f) => r.Schema.Contains(f) ? r[f] as string : null;
-            return new SeedRecord
+            var rec = new SeedRecord
             {
-                Source = sourceName, Fingerprint = S("fingerprint"), ContentVersion = S("content_version"),
+                Source = sourceName, Fingerprint = S("fingerprint"), ContentVersion = S("content_version"), Options = S("options"),
                 Policy = Enum.TryParse<SeedPolicy>(S("policy"), out var p) ? p : SeedPolicy.IfMissing,
                 AppliedAt = r["applied_at"] is DateTimeOffset at ? at : default,
                 Datasets = S("datasets") is string ds ? JsonNode.Parse(ds).Items.Select(i => i.AsString()).ToList() : (IReadOnlyList<string>)Array.Empty<string>(),
                 PreviousFingerprint = S("previous_fingerprint"), PreviousContentVersion = S("previous_version"),
                 Applications = r["applications"] is long n ? n : 0
             };
+            if (S("schemas") is string sj)
+                foreach (var m in JsonNode.Parse(sj).Members)
+                    rec.Schemas[m.Key] = m.Value.Members.ToDictionary(c => c.Key, c => Schema.FromJson(c.Value, context.Types), StringComparer.Ordinal);
+            if (S("delivered") is string dj)
+                foreach (var m in JsonNode.Parse(dj).Members)
+                    rec.Delivered[m.Key] = m.Value.Members.ToDictionary(c => c.Key,
+                        c => new HashSet<string>(c.Value.AsString().Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries), StringComparer.Ordinal), StringComparer.Ordinal);
+            return rec;
         }
 
         /// <summary>Every seed record of the context.</summary>
@@ -318,16 +348,20 @@ namespace AroAro.DataCore.Workspaces
         }
 
         /// <summary>
-        /// Forgets a source: removes its record and its baselines (the data seeded stays). The next apply is a first seed again.
+        /// Forgets a source: removes its record and its baselines (the data seeded stays). The next apply is a first seed
+        /// again — datasets and rows the user removed are no longer known as such.
         /// </summary>
         public static bool Forget(DataContext context, string sourceName)
         {
             if (context == null) throw new ArgumentNullException(nameof(context));
             if (!context.Datasets.TryGet(RecordDataset, out var d) || !(d is DataTable t) || t.Find(sourceName) == null) return false;
             context.Security.Demand(DataAction.Write, "dataset", RecordDataset, audit: true);
-            var prefix = RecordDataset + "/" + sourceName + "/";
-            foreach (var b in context.Datasets.All.Where(x => x.Name.StartsWith(prefix, StringComparison.Ordinal)).Select(x => x.Name).ToList()) context.Drop(b);
-            t.Delete(sourceName);
+            using (InternalDatasets.Allow())
+            {
+                var prefix = BaselinePrefix(sourceName);
+                foreach (var b in context.Datasets.All.Where(x => x.Name.StartsWith(prefix, StringComparison.Ordinal)).Select(x => x.Name).ToList()) context.Drop(b);
+                t.Delete(sourceName);
+            }
             return true;
         }
 
@@ -358,25 +392,29 @@ namespace AroAro.DataCore.Workspaces
             };
         }
 
-        // ── applying ───────────────────────────────────────────────
+        // ── planning ───────────────────────────────────────────────
 
         private sealed class Item
         {
             public DatasetState Seed;
             public SeedDatasetReport Report;
             public Dataset Target;
-            public DatasetState Before;       // the context's state (migrated in memory when the seed's schema differs)
-            public DatasetState Compared;     // the seed as the context's schema (what "the seed's version" of a row is)
-            public DatasetState Base;         // the merge base, as the context's schema
-            public SchemaMigration Migration; // run on the context's table before writing
-            public long Version;              // version the plan was made against
+            public DatasetState Before;        // the context's state (migrated in memory when the schema changes)
+            public DatasetState Original;      // the context's state as captured
+            public DatasetState Compared;      // the seed in the context's schema
+            public DatasetState Base;          // the merge base in the context's schema
+            public DatasetState Baseline;      // the stored baseline dataset, if any
+            public long Version;
             public DatasetState Write;
             public bool Create;
-            public bool StoreBaseline;
+            public bool Delivered;             // the seed was applied to this dataset (recorded, baseline kept)
         }
 
-        /// <summary>Plans every dataset, then (if nothing blocks) migrates and writes. Null when blocked (reasons in the report).</summary>
-        private static List<Item> ApplyData(DataContext context, ContentSource source, LoadedContent loaded, SeedOptions options, SeedReport report)
+        /// <summary>
+        /// Plans every dataset in memory — schema merge, migration, row merge, deleted rows, unique values, masked fields —
+        /// and, if nothing blocks, writes it all in one go. Null when blocked (reasons in the report).
+        /// </summary>
+        private static List<Item> ApplyData(DataContext context, ContentSource source, LoadedContent loaded, SeedOptions options, SeedReport report, SeedRecord previous)
         {
             var items = new List<Item>();
             var conflicts = new List<MergeConflict>();
@@ -386,102 +424,97 @@ namespace AroAro.DataCore.Workspaces
             var mb = new Dictionary<string, DatasetState>(StringComparer.Ordinal);
             var mt = new Dictionary<string, DatasetState>(StringComparer.Ordinal);
             var ms = new Dictionary<string, DatasetState>(StringComparer.Ordinal);
-            string migrationName = "seed:" + source.Name + ":" + (report.Fingerprint ?? "").Replace("sha256:", "").Substring(0, Math.Min(16, (report.Fingerprint ?? "").Replace("sha256:", "").Length));
+            var fp = (report.Fingerprint ?? "").Replace("sha256:", "");
+            string migrationName = "seed:" + source.Name + ":" + fp.Substring(0, Math.Min(16, fp.Length));
+            var seededBefore = new HashSet<string>(previous?.Datasets ?? Array.Empty<string>(), StringComparer.Ordinal);
 
             foreach (var s in loaded.States)
             {
                 var it = new Item { Seed = s, Report = new SeedDatasetReport(s.Name) };
                 items.Add(it);
                 void Fail(string why) { it.Report.Action = SeedAction.Failed; it.Report.Note = why; problems.Add($"dataset '{s.Name}': {why}"); }
-                var baseline = loaded.SchemaOnly ? null : Baseline(context, source.Name, s.Name);
-                it.Report.HadBaseline = baseline != null;
+                it.Baseline = loaded.SchemaOnly ? null : Baseline(context, source.Name, s.Name);
+                it.Report.HadBaseline = it.Baseline != null;
 
                 if (!context.Datasets.TryGet(s.Name, out var d))
                 {
-                    if (options.Policy == SeedPolicy.UpgradeMerge && baseline != null)
+                    if ((seededBefore.Contains(s.Name) || it.Baseline != null) && options.Policy != SeedPolicy.Replace && !options.Force)
                     {
-                        // Seeded before and removed on the device since: a choice of the user's, settled like any conflict.
-                        var c = new MergeConflict(ConflictKind.Dataset, s.Name, null, null, null, "seeded", "dropped", "seeded");
-                        conflicts.Add(c);
-                        switch (mergeOptions.Policy)
-                        {
-                            case ConflictPolicy.PreferSource: c.Resolution = s; c.Resolved = true; break;
-                            case ConflictPolicy.PreferTarget: c.Resolution = null; c.Resolved = true; break;
-                            case ConflictPolicy.Custom:
-                                if (mergeOptions.Resolver == null) throw new InvalidOperationException("ConflictPolicy.Custom needs a Resolver.");
-                                c.Resolution = mergeOptions.Resolver(c); c.Resolved = true; break;
-                        }
-                        if (!c.Resolved) { it.Report.Action = SeedAction.Skipped; it.Report.Note = "removed on the device (unresolved)"; continue; }
-                        if (c.Resolution == null) { it.Report.Action = SeedAction.Skipped; it.Report.Note = "removed on the device; not recreated"; continue; }
+                        it.Report.Action = SeedAction.Skipped;
+                        it.Report.Note = "removed on the device; not re-created (Replace or Force re-creates it)";
+                        continue;
                     }
-                    it.Create = true;
-                    it.Write = Fresh(s);
+                    it.Create = it.Delivered = true;
+                    it.Write = Fresh(s, s.Name);
                     it.Report.Action = SeedAction.Created;
                     it.Report.Inserted = s.Collections.Values.Sum(c => c.Count);
-                    it.StoreBaseline = true;
                     continue;
                 }
 
                 var before = DatasetState.Capture(d);
-                it.Target = d; it.Before = before; it.Version = before.Version;
+                it.Target = d; it.Before = it.Original = before; it.Version = before.Version;
                 if (before.Stored.Kind != s.Stored.Kind) { Fail($"the seed has a {s.Stored.Kind}, the context a {before.Stored.Kind}"); continue; }
                 if (options.Policy == SeedPolicy.IfMissing) { it.Report.Action = SeedAction.Skipped; it.Report.Note = "exists (IfMissing)"; continue; }
 
-                bool sameFields = SameFields(before, s);
-                bool migrate = !sameFields && (options.Policy == SeedPolicy.UpgradeMerge || loaded.SchemaOnly);
-                if (migrate)
-                {
-                    if (s.Stored.Kind != "table") { Fail("the seed changes the graph's schema; graph schemas are not migrated (use Replace)"); continue; }
-                    if (!options.MigrateSchemas) { Fail("the seed's schema differs and MigrateSchemas is off"); continue; }
-                    var oldSchema = before.SchemaOf(DataTable.RowsCollection);
-                    var newSchema = s.SchemaOf(DataTable.RowsCollection);
-                    if (!oldSchema.PrimaryKey.SequenceEqual(newSchema.PrimaryKey)) { Fail("the seed changes the primary key; records cannot be matched (use Replace)"); continue; }
-                    var m = SchemaDesign.MigrationTo(oldSchema, newSchema, migrationName);
-                    try { it.Before = Migrated(context, before, m); }
-                    catch (ConstraintViolationException ex) { Fail("the schema cannot be migrated: " + ex.Message); continue; }
-                    it.Migration = m;
-                    migrations.Add(new SeedMigration(s.Name, m, SchemaCompatibility.Compare(oldSchema, it.Before.SchemaOf(DataTable.RowsCollection))));
-                }
-                if (loaded.SchemaOnly)
-                {
-                    it.Report.Action = it.Migration != null ? SeedAction.Merged : SeedAction.Unchanged;
-                    continue;
-                }
-
-                if (options.Policy == SeedPolicy.Replace)
+                if (options.Policy == SeedPolicy.Replace && !loaded.SchemaOnly)
                 {
                     try
                     {
-                        if (sameFields)
-                        {
-                            it.Compared = As(s, it.Before, context);
-                            it.Write = it.Compared;
-                        }
+                        if (SameFields(before, s)) it.Compared = As(s, before, context, fill: false);
                         else
                         {
-                            it.Compared = Rekey(s, it.Before, s.Collections.ToDictionary(kv => kv.Key, kv => kv.Value.Fork(), StringComparer.Ordinal));
-                            it.Write = it.Compared;
+                            it.Compared = Rekey(before, s.Collections.ToDictionary(kv => kv.Key, kv => kv.Value.Fork(), StringComparer.Ordinal));
                             foreach (var kv in s.Collections)
                                 if (before.Collections.TryGetValue(kv.Key, out var bc))
                                     migrations.Add(new SeedMigration(s.Name, null, SchemaCompatibility.Compare(bc.Schema, kv.Value.Schema)));
                         }
                     }
                     catch (ConstraintViolationException ex) { Fail(ex.Message); continue; }
+                    it.Write = it.Compared;
                     it.Report.Action = SeedAction.Replaced;
-                    it.StoreBaseline = true;
+                    it.Delivered = true;
                     continue;
                 }
 
-                // UpgradeMerge: base, user and seed, all in the context's (possibly migrated) schema.
-                try { it.Compared = As(s, it.Before, context); }
+                // UpgradeMerge (or a definitions seed under Replace): the schema first, three-way against the previous seed's schema.
+                Dictionary<string, Schema> baseSchemas = it.Baseline?.Collections.ToDictionary(kv => kv.Key, kv => kv.Value.Schema, StringComparer.Ordinal);
+                if (baseSchemas == null && previous != null) previous.Schemas.TryGetValue(s.Name, out baseSchemas);
+                if (s.Stored.Kind == "table")
+                {
+                    var rows = DataTable.RowsCollection;
+                    var cs = before.SchemaOf(rows); var ss = s.SchemaOf(rows);
+                    if (!cs.PrimaryKey.SequenceEqual(ss.PrimaryKey)) { Fail("the seed changes the primary key; records cannot be matched (use Replace)"); continue; }
+                    Schema bs = null;
+                    baseSchemas?.TryGetValue(rows, out bs);
+                    RecordCollection baseRows = null;
+                    it.Baseline?.Collections.TryGetValue(rows, out baseRows);
+                    var m = MergeSchema(s.Name, before.Collections[rows], bs, baseRows, ss, mergeOptions, conflicts, migrationName, out var note);
+                    if (note != null) it.Report.Note = note;
+                    if (m.Steps.Count > 0)
+                    {
+                        if (!options.MigrateSchemas) { Fail("the seed's schema changed and MigrateSchemas is off"); continue; }
+                        try { it.Before = Migrated(context, before, m); }
+                        catch (ConstraintViolationException ex) { Fail("the schema cannot be migrated: " + ex.Message); continue; }
+                        migrations.Add(new SeedMigration(s.Name, m, SchemaCompatibility.Compare(cs, it.Before.SchemaOf(rows))));
+                    }
+                }
+                else if (!SameFields(before, s)) { Fail("the seed changes the graph's schema; graph schemas are not migrated (use Replace)"); continue; }
+
+                it.Delivered = true;
+                if (loaded.SchemaOnly)
+                {
+                    bool migrated = !ReferenceEquals(it.Before, before);
+                    if (migrated) it.Write = it.Before;
+                    it.Report.Action = migrated ? SeedAction.Merged : SeedAction.Unchanged;
+                    continue;
+                }
+
+                try { it.Compared = As(s, it.Before, context, fill: true); }
                 catch (ConstraintViolationException ex) { Fail(ex.Message); continue; }
-                it.Base = baseline != null ? BaseAs(baseline, it.Before, context, migrationName, out var dropped) : Empty(it.Before);
-                if (baseline != null && it.Base == null) { it.Base = Empty(it.Before); it.Report.HadBaseline = false; it.Report.Note = "the previous seed could not be read in this schema; merged as a first seed"; }
-                if (baseline == null) it.Report.Note = "no previous seed recorded; merged as a first seed (rows that differ are conflicts)";
-                if (s.Stored.Kind == "table" && !s.SchemaOf(DataTable.RowsCollection).HasPrimaryKey && baseline != null)
-                    problems.Add($"dataset '{s.Name}' has no primary key: rows are matched by position (give the seed a key)");
+                it.Base = it.Baseline != null ? BaseAs(it.Baseline, it.Before, context, migrationName) : Empty(it.Before);
+                if (it.Baseline != null && it.Base == null) { it.Base = Empty(it.Before); it.Report.HadBaseline = false; it.Report.Note = "the previous seed could not be read in this schema; merged as a first seed"; }
+                else if (it.Baseline == null) it.Report.Note ??= "no copy of the previous seed; rows that differ are conflicts, rows delivered before and deleted stay deleted";
                 it.Report.Action = SeedAction.Merged;
-                it.StoreBaseline = true;
                 mb[it.Before.Id] = it.Base; mt[it.Before.Id] = it.Before; ms[it.Before.Id] = it.Compared;
             }
 
@@ -496,46 +529,248 @@ namespace AroAro.DataCore.Workspaces
                 }
             }
 
-            foreach (var it in items.Where(i => i.Target != null && i.Write != null)) it.Report.MaskedKept = KeepMasked(context, it);
+            foreach (var it in items.Where(i => i.Report.Action == SeedAction.Merged && i.Compared != null))
+            {
+                bool keyless = it.Seed.Stored.Kind == "table" && !it.Seed.SchemaOf(DataTable.RowsCollection).HasPrimaryKey;
+                if (keyless && conflicts.Any(c => c.Dataset == it.Seed.Name))
+                {
+                    it.Report.Action = SeedAction.Failed;
+                    it.Report.Note = "the table has no primary key: the device's rows and the seed's are matched by position and collide";
+                    problems.Add($"dataset '{it.Seed.Name}': has no primary key, so its rows cannot be merged safely (the user's rows and the seed's are matched by position); give the table a key, or use Replace");
+                    continue;
+                }
+                if (!it.Report.HadBaseline && it.Write != null) KeepDeletedRows(it, previous, mergeOptions, conflicts);
+                if (it.Write == null && !ReferenceEquals(it.Before, it.Original)) it.Write = it.Before;   // a schema change alone
+            }
+
+            foreach (var it in items.Where(i => i.Write != null && i.Report.Action != SeedAction.Failed))
+            {
+                if (it.Target != null) it.Report.MaskedKept = KeepMasked(context, it);
+                SettleUnique(it, mergeOptions, conflicts, problems);
+            }
             foreach (var it in items) Count(it, conflicts);
-            foreach (var it in items.Where(i => i.Report.Action == SeedAction.Merged && i.Write == null && i.Migration == null)) it.Report.Action = SeedAction.Unchanged;
+            foreach (var it in items.Where(i => i.Report.Action == SeedAction.Merged && i.Write == null)) it.Report.Action = SeedAction.Unchanged;
 
             report.DatasetList.Clear(); report.DatasetList.AddRange(items.Select(i => i.Report));
             report.ConflictList.Clear(); report.ConflictList.AddRange(conflicts);
             report.MigrationList.Clear(); report.MigrationList.AddRange(migrations);
             foreach (var p in problems) if (!report.ProblemList.Contains(p)) report.ProblemList.Add(p);
-            if (problems.Count > 0 && items.Any(i => i.Report.Action == SeedAction.Failed)) return null;
+            if (items.Any(i => i.Report.Action == SeedAction.Failed) || problems.Count > 0) return null;
             if (conflicts.Any(c => !c.Resolved))
             {
                 report.ProblemList.Add($"{conflicts.Count(c => !c.Resolved)} unresolved conflict(s) (MergeOptions.Policy is {mergeOptions.Policy}); nothing applied");
                 return null;
             }
 
-            // Write: datasets to create are checked by policy first; schema migrations run before the rows are written.
+            // ── commit: datasets, schema changes and merge bases together ──
             foreach (var it in items.Where(i => i.Create)) context.Security.Demand(DataAction.Create, "dataset", it.Seed.Name, audit: true);
+            var writes = new List<DatasetState>();
             var expected = new Dictionary<string, long>(StringComparer.Ordinal);
-            foreach (var it in items.Where(i => i.Target != null && (i.Write != null || i.Migration != null)))
+            foreach (var it in items.Where(i => i.Write != null))
             {
-                if (it.Target.Version != it.Version) throw new DataConflictException(it.Target.Name, it.Version, it.Target.Version);
-                if (it.Migration != null && it.Migration.Steps.Count > 0)
-                {
-                    var changes = ((DataTable)it.Target).Migrate(it.Migration, new WriteOptions { Source = "seed:" + source.Name });
-                    var i = report.MigrationList.FindIndex(m => m.Dataset == it.Seed.Name && m.Migration == it.Migration);
-                    if (i >= 0) report.MigrationList[i] = new SeedMigration(it.Seed.Name, it.Migration, changes);
-                }
-                if (it.Write != null) expected[it.Target.Id] = it.Target.Version;
+                writes.Add(it.Write);
+                if (it.Target != null) expected[it.Target.Id] = it.Version;
             }
-            var writes = items.Where(i => i.Write != null).Select(i => i.Write).ToList();
-            if (writes.Count > 0)
-            {
-                try { StateWriter.Apply(context, writes, null, source: "seed:" + source.Name, expected: expected); }
-                catch (ConstraintViolationException ex)
+            if (options.KeepBaseline && !loaded.SchemaOnly)
+                foreach (var it in items.Where(i => i.Delivered))
                 {
-                    report.ProblemList.Add("the seed breaks a constraint; no rows written: " + ex.Message);
-                    return null;
+                    if (it.Baseline != null)
+                    {
+                        writes.Add(Rekey(it.Baseline, it.Seed.Collections.ToDictionary(kv => kv.Key, kv => kv.Value.Fork(), StringComparer.Ordinal)));
+                        expected[it.Baseline.Id] = it.Baseline.Version;
+                    }
+                    else writes.Add(Fresh(it.Seed, BaselineDataset(source.Name, it.Seed.Name)));
                 }
+            using (InternalDatasets.Allow())
+            {
+                if (writes.Count > 0)
+                {
+                    try { StateWriter.Apply(context, writes, null, source: "seed:" + source.Name, expected: expected); }
+                    catch (ConstraintViolationException ex)
+                    {
+                        report.ProblemList.Add("the seed breaks a constraint; nothing written: " + ex.Message);
+                        return null;
+                    }
+                }
+                // Bases of datasets the seed no longer has (or all, without KeepBaseline): storage stays one copy of the seed.
+                var keep = new HashSet<string>(options.KeepBaseline ? items.Where(i => i.Delivered || i.Baseline != null).Select(i => i.Seed.Name) : Enumerable.Empty<string>(), StringComparer.Ordinal);
+                var prefix = BaselinePrefix(source.Name);
+                foreach (var name in context.Datasets.All.Select(x => x.Name).Where(n => n.StartsWith(prefix, StringComparison.Ordinal)).ToList())
+                    if (!keep.Contains(name.Substring(prefix.Length))) context.Drop(name);
+                WriteRecord(context, source.Name, report, previous, options, items);
             }
             return items;
+        }
+
+        // ── schema merge ───────────────────────────────────────────
+
+        /// <summary>
+        /// The migration that takes the context's table to the merged schema: fields the seed added are added (unless the
+        /// user removed them), fields only the seed converted are converted, fields the seed removed are removed unless the
+        /// user added them or has data in them, fields the user added stay; a type changed on both sides is a conflict.
+        /// Without the previous seed's schema nothing of the context's is removed.
+        /// </summary>
+        private static SchemaMigration MergeSchema(string dataset, RecordCollection current, Schema baseSchema, RecordCollection baseRows, Schema seed,
+            MergeOptions options, List<MergeConflict> conflicts, string name, out string note)
+        {
+            note = null;
+            var notes = new List<string>();
+            var m = new SchemaMigration(name, "seed schema merge");
+            var cs = current.Schema;
+            foreach (var f in cs.Fields)
+            {
+                int si = seed.IndexOf(f.Name);
+                int bi = baseSchema?.IndexOf(f.Name) ?? -1;
+                if (si < 0)
+                {
+                    if (bi < 0) continue;                                    // the user added it (or no base): kept
+                    if (!UserHasData(current, f.Name, baseRows))
+                    {
+                        m.Drop(f.Name); notes.Add($"field '{f.Name}' removed by the seed");
+                        continue;
+                    }
+                    var c = new MergeConflict(ConflictKind.Dataset, dataset, null, null, f.Name, "field", "has values on the device", "removed by the seed");
+                    if (Settle(c, options, conflicts, source: true)) { m.Drop(f.Name); notes.Add($"field '{f.Name}' removed by the seed (the device's values went with it)"); }
+                    else notes.Add($"field '{f.Name}' removed by the seed but kept: the device has values in it");
+                    continue;
+                }
+                var st = seed.Fields[si].Type;
+                if (st.Equals(f.Type)) continue;
+                var bt = bi >= 0 ? baseSchema.Fields[bi].Type : null;
+                if (bt != null && bt.Equals(f.Type)) { m.Convert(f.Name, st); continue; }   // only the seed changed it
+                if (bt != null && bt.Equals(st)) continue;                                   // only the user changed it
+                var tc = new MergeConflict(ConflictKind.Dataset, dataset, null, null, f.Name, bt?.ToString(), f.Type.ToString(), st.ToString());
+                if (Settle(tc, options, conflicts, source: true)) m.Convert(f.Name, st);
+            }
+            foreach (var f in seed.Fields.Where(x => cs.IndexOf(x.Name) < 0))
+            {
+                if (baseSchema != null && baseSchema.IndexOf(f.Name) >= 0) { notes.Add($"field '{f.Name}' was removed on the device; not added back"); continue; }
+                m.Add(f.Nullable || f.HasDefault ? f : f.AsNullable(true));
+            }
+            if (notes.Count > 0) note = string.Join("; ", notes);
+            return m;
+        }
+
+        /// <summary>Whether the device holds values in a field the seed did not deliver (edited, or in rows the user added).</summary>
+        private static bool UserHasData(RecordCollection current, string field, RecordCollection baseRows)
+        {
+            int bi = baseRows?.Schema.IndexOf(field) ?? -1;
+            foreach (var r in current.Records)
+            {
+                var v = r[field];
+                if (baseRows != null && baseRows.TryGet(r.Key, out var b)) { if (!ValueEqualityComparer.Instance.Equals(v, bi >= 0 ? b[bi] : null)) return true; }
+                else if (v != null) return true;
+            }
+            return false;
+        }
+
+        /// <summary>Records and settles a conflict by policy; true when the seed's side wins.</summary>
+        private static bool Settle(MergeConflict c, MergeOptions options, List<MergeConflict> conflicts, bool source)
+        {
+            conflicts.Add(c);
+            switch (options.Policy)
+            {
+                case ConflictPolicy.PreferSource: c.Resolution = c.SourceValue; c.Resolved = true; return true;
+                case ConflictPolicy.PreferTarget: c.Resolution = c.TargetValue; c.Resolved = true; return false;
+                case ConflictPolicy.Custom:
+                    if (options.Resolver == null) throw new InvalidOperationException("ConflictPolicy.Custom needs a Resolver.");
+                    c.Resolution = options.Resolver(c); c.Resolved = true;
+                    return Equals(c.Resolution, c.SourceValue) && !Equals(c.SourceValue, c.TargetValue);
+                default: return false;   // Fail: unresolved, blocks the seed
+            }
+        }
+
+        // ── rows ───────────────────────────────────────────────────
+
+        /// <summary>
+        /// Without a copy of the previous seed, the record still knows which keys were delivered: a seed row whose key was
+        /// delivered before and is gone from the context was deleted by the user, and is not brought back (by default).
+        /// </summary>
+        private static void KeepDeletedRows(Item it, SeedRecord previous, MergeOptions options, List<MergeConflict> conflicts)
+        {
+            if (previous == null || !previous.Delivered.TryGetValue(it.Seed.Name, out var delivered)) return;
+            foreach (var kv in it.Write.Collections)
+            {
+                if (!delivered.TryGetValue(kv.Key, out var keys) || !it.Before.Collections.TryGetValue(kv.Key, out var bc)) continue;
+                foreach (var r in kv.Value.Records.ToList())
+                {
+                    if (bc.TryGet(r.Key, out _) || !keys.Contains(KeyHash(r.Key))) continue;
+                    var c = new MergeConflict(ConflictKind.DeleteModify, it.Seed.Name, Coll(it.Seed, kv.Key), r.Key, null, null, null, r);
+                    conflicts.Add(c);
+                    bool bringBack;
+                    switch (options.Policy)
+                    {
+                        case ConflictPolicy.PreferSource: c.Resolution = r; c.Resolved = true; bringBack = true; break;
+                        case ConflictPolicy.PreferTarget: c.Resolved = true; bringBack = false; break;
+                        case ConflictPolicy.Custom: c.Resolution = options.Resolver(c); c.Resolved = true; bringBack = c.Resolution != null; break;
+                        default: bringBack = false; break;
+                    }
+                    if (!bringBack) { kv.Value.Remove(r.Key); it.Report.KeptDeleted++; }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Unique values checked on the final state in memory. A seed row taking a value a row of the device's holds is a
+        /// conflict: the user's row wins by default (the seed's change to that row is not applied, a new seed row is
+        /// skipped). Duplicates the seed brings by itself block the seed.
+        /// </summary>
+        private static void SettleUnique(Item it, MergeOptions options, List<MergeConflict> conflicts, List<string> problems)
+        {
+            foreach (var kv in it.Write.Collections)
+            {
+                var uniques = kv.Value.Schema.Fields.Where(f => f.Unique).ToList();
+                if (uniques.Count == 0) continue;
+                RecordCollection bc = null;
+                it.Original?.Collections.TryGetValue(kv.Key, out bc);
+                if (bc != null && bc.Schema.ToJson().ToJson() != kv.Value.Schema.ToJson().ToJson()) it.Before?.Collections.TryGetValue(kv.Key, out bc);
+                RecordCollection sc = null;
+                it.Compared?.Collections.TryGetValue(kv.Key, out sc);
+                bool IsUser(DataRecord r) => bc != null && bc.TryGet(r.Key, out var b) && b.ContentEquals(r);
+                for (int pass = 0; pass < 8; pass++)
+                {
+                    bool changed = false;
+                    foreach (var f in uniques)
+                    {
+                        var clashes = kv.Value.Records.Where(r => r[f.Name] != null).GroupBy(r => r[f.Name], ValueEqualityComparer.Instance).Where(g => g.Count() > 1).ToList();
+                        foreach (var g in clashes)
+                        {
+                            var user = g.Where(IsUser).ToList();
+                            var seeded = g.Where(r => !IsUser(r)).ToList();
+                            if (user.Count != 1)
+                            {
+                                problems.Add($"dataset '{it.Seed.Name}': unique field '{f.Name}' would hold the same value in {g.Count()} rows of the seed");
+                                return;
+                            }
+                            foreach (var sr in seeded)
+                            {
+                                bool sensitive = f.HasRole(FieldRoles.Sensitive);
+                                var c = new MergeConflict(ConflictKind.Constraint, it.Seed.Name, Coll(it.Seed, kv.Key), sr.Key, f.Name, null,
+                                    sensitive ? null : user[0][f.Name], sensitive ? null : sr[f.Name]);
+                                conflicts.Add(c);
+                                bool seedWins;
+                                switch (options.Policy)
+                                {
+                                    case ConflictPolicy.PreferSource: c.Resolution = sr; c.Resolved = true; seedWins = true; break;
+                                    case ConflictPolicy.PreferTarget: c.Resolution = user[0]; c.Resolved = true; seedWins = false; break;
+                                    case ConflictPolicy.Custom: c.Resolution = options.Resolver(c); c.Resolved = true; seedWins = c.Resolution is DataRecord dr && dr.Key.Equals(sr.Key); break;
+                                    default: seedWins = false; continue;   // Fail: unresolved, blocks the seed
+                                }
+                                if (seedWins)
+                                {
+                                    // The seed's row stands; the user's row goes back to the seed's version, or goes.
+                                    var u = user[0];
+                                    if (sc != null && sc.TryGet(u.Key, out var su)) kv.Value.Put(su); else kv.Value.Remove(u.Key);
+                                }
+                                else if (bc != null && bc.TryGet(sr.Key, out var old)) kv.Value.Put(old);
+                                else kv.Value.Remove(sr.Key);
+                                changed = true;
+                            }
+                        }
+                    }
+                    if (!changed) break;
+                }
+            }
         }
 
         /// <summary>Row counts of one dataset: what the write changes relative to the context, and where the user's version stays.</summary>
@@ -574,6 +809,8 @@ namespace AroAro.DataCore.Workspaces
 
         private static bool Same(DataRecord a, DataRecord b) => a == null ? b == null : b != null && a.ContentEquals(b);
 
+        private static string Coll(DatasetState d, string c) => d.Stored.Kind == "table" ? null : c;
+
         /// <summary>
         /// Sensitive fields the acting principal may not read are masked for it; a seed must not wipe them: where the write
         /// would set such a field to nothing and the context has a value, the value stays.
@@ -601,18 +838,18 @@ namespace AroAro.DataCore.Workspaces
 
         // ── states ─────────────────────────────────────────────────
 
-        private static DatasetState Fresh(DatasetState s)
-            => new DatasetState(new StoredDataset(Guid.NewGuid().ToString("N"), s.Name, s.Stored.Kind, s.Version, s.Stored.Definition),
+        private static DatasetState Fresh(DatasetState s, string name)
+            => new DatasetState(new StoredDataset(Guid.NewGuid().ToString("N"), name, s.Stored.Kind, s.Version, s.Stored.Definition),
                 s.Collections.ToDictionary(kv => kv.Key, kv => kv.Value.Fork(), StringComparer.Ordinal));
 
         /// <summary>A state with the identity (id, name, version, definition) of <paramref name="like"/> and the given collections.</summary>
-        private static DatasetState Rekey(DatasetState s, DatasetState like, IReadOnlyDictionary<string, RecordCollection> collections)
+        private static DatasetState Rekey(DatasetState like, IReadOnlyDictionary<string, RecordCollection> collections)
             => new DatasetState(new StoredDataset(like.Id, like.Name, like.Stored.Kind, like.Version, like.Stored.Definition), collections);
 
         private static DatasetState Empty(DatasetState like)
-            => Rekey(like, like, like.Collections.ToDictionary(kv => kv.Key, kv => new RecordCollection(kv.Key, kv.Value.Schema), StringComparer.Ordinal));
+            => Rekey(like, like.Collections.ToDictionary(kv => kv.Key, kv => new RecordCollection(kv.Key, kv.Value.Schema), StringComparer.Ordinal));
 
-        /// <summary>Field names and types per collection, ignoring order, nullability and descriptions.</summary>
+        /// <summary>Field names and types per collection, ignoring order, nullability and descriptions; and the same key.</summary>
         private static bool SameFields(DatasetState a, DatasetState b)
         {
             if (!a.Collections.Keys.OrderBy(k => k, StringComparer.Ordinal).SequenceEqual(b.Collections.Keys.OrderBy(k => k, StringComparer.Ordinal))) return false;
@@ -630,50 +867,73 @@ namespace AroAro.DataCore.Workspaces
             return true;
         }
 
-        /// <summary>The seed's records in the schema of the context's dataset (fields by name). Throws <see cref="ConstraintViolationException"/> when a record does not fit.</summary>
-        private static DatasetState As(DatasetState s, DatasetState like, DataContext context)
-            => Rekey(s, like, like.Collections.ToDictionary(kv => kv.Key,
-                kv => s.Collections.TryGetValue(kv.Key, out var sc) ? Project(sc, kv.Value.Schema, null, like.Name, context, skipBad: false) : new RecordCollection(kv.Key, kv.Value.Schema),
+        /// <summary>
+        /// The seed's records in the schema of the context's dataset (fields by name). With <paramref name="fill"/>, fields
+        /// the seed does not have take the context's value: the seed has no say in them.
+        /// </summary>
+        private static DatasetState As(DatasetState s, DatasetState like, DataContext context, bool fill)
+            => Rekey(like, like.Collections.ToDictionary(kv => kv.Key,
+                kv => s.Collections.TryGetValue(kv.Key, out var sc) ? Project(sc, kv.Value.Schema, null, like.Name, context, skipBad: false, fill ? kv.Value : null)
+                                                                    : new RecordCollection(kv.Key, kv.Value.Schema),
                 StringComparer.Ordinal));
 
-        /// <summary>The previous seed (the merge base) in the context's schema: migrated like the context's table when its fields differ. Null when it cannot be.</summary>
-        private static DatasetState BaseAs(DatasetState baseline, DatasetState like, DataContext context, string migrationName, out int dropped)
+        /// <summary>The previous seed (the merge base) in the context's schema: converted like the context's table; fields it lacks take the context's value. Null when it cannot be.</summary>
+        private static DatasetState BaseAs(DatasetState baseline, DatasetState like, DataContext context, string migrationName)
         {
-            dropped = 0;
             var collections = new Dictionary<string, RecordCollection>(StringComparer.Ordinal);
             foreach (var kv in like.Collections)
             {
                 if (!baseline.Collections.TryGetValue(kv.Key, out var bc)) { collections[kv.Key] = new RecordCollection(kv.Key, kv.Value.Schema); continue; }
                 Func<IReadOnlyDictionary<string, object>, Dictionary<string, object>> transform = null;
-                bool same = bc.Schema.Fields.Count == kv.Value.Schema.Fields.Count && bc.Schema.Fields.All(f => kv.Value.Schema.IndexOf(f.Name) is int i && i >= 0 && kv.Value.Schema.Fields[i].Type.Equals(f.Type));
+                bool same = bc.Schema.Fields.All(f => kv.Value.Schema.IndexOf(f.Name) is int i && (i < 0 || kv.Value.Schema.Fields[i].Type.Equals(f.Type)));
                 if (!same)
                 {
                     if (like.Stored.Kind != "table" || !bc.Schema.PrimaryKey.SequenceEqual(kv.Value.Schema.PrimaryKey)) return null;
-                    try { transform = SchemaDesign.MigrationTo(bc.Schema, kv.Value.Schema, migrationName).Plan(context, like.Name, bc.Schema).Transform; }
+                    var m = new SchemaMigration(migrationName, "base");
+                    foreach (var f in bc.Schema.Fields)
+                    {
+                        int i = kv.Value.Schema.IndexOf(f.Name);
+                        if (i >= 0 && !kv.Value.Schema.Fields[i].Type.Equals(f.Type)) m.Convert(f.Name, kv.Value.Schema.Fields[i].Type);
+                    }
+                    try { transform = m.Plan(context, like.Name, bc.Schema).Transform; }
                     catch (ConstraintViolationException) { return null; }
                 }
-                int before = bc.Count;
-                var projected = Project(bc, kv.Value.Schema, transform, like.Name, context, skipBad: true);
-                dropped += before - projected.Count;
-                collections[kv.Key] = projected;
+                collections[kv.Key] = Project(bc, kv.Value.Schema, transform, like.Name, context, skipBad: true, kv.Value);
             }
-            return Rekey(baseline, like, collections);
+            return Rekey(like, collections);
         }
 
+        /// <summary>
+        /// Records of <paramref name="from"/> in schema <paramref name="to"/>: fields by name; a field <paramref name="from"/>
+        /// lacks, or whose value does not fit, takes the value of the same row in <paramref name="fill"/> (else nothing).
+        /// </summary>
         private static RecordCollection Project(RecordCollection from, Schema to, Func<IReadOnlyDictionary<string, object>, Dictionary<string, object>> transform,
-            string dataset, DataContext context, bool skipBad)
+            string dataset, DataContext context, bool skipBad, RecordCollection fill)
         {
             var c = new RecordCollection(from.Name, to);
+            var missing = to.Fields.Where(f => from.Schema.IndexOf(f.Name) < 0).Select(f => f.Name).ToList();
             foreach (var r in from.Records)
             {
                 try
                 {
                     IReadOnlyDictionary<string, object> input = transform != null ? transform(r.ToDictionary()) : r.ToDictionary();
-                    var dict = input.Where(x => to.Contains(x.Key)).ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal);
+                    var dict = new Dictionary<string, object>(StringComparer.Ordinal);
+                    var unfit = new List<string>();
+                    foreach (var f in to.Fields)
+                    {
+                        if (!input.TryGetValue(f.Name, out var v) || missing.Contains(f.Name)) continue;
+                        if (v == null || DataValues.TryNormalize(v, f.Type, out var nv, out _, context.Types)) dict[f.Name] = v;
+                        else if (fill != null) unfit.Add(f.Name);
+                        else dict[f.Name] = v;   // BuildValues reports it
+                    }
+                    var key = to.HasPrimaryKey ? RecordFactory.KeyFromValues(to, to.Fields.Select(f => dict.TryGetValue(f.Name, out var v) ? v : null).ToArray()) : r.Key;
+                    if (to.HasPrimaryKey) key = RecordFactory.NormalizeKey(to, key.Parts.ToArray(), context.Types);
+                    if (fill != null && fill.TryGet(key, out var same))
+                        foreach (var f in missing.Concat(unfit)) dict[f] = same[f];
                     var values = RecordFactory.BuildValues(dataset, to, dict, null, context.Types);
                     c.Put(new DataRecord(to, to.HasPrimaryKey ? RecordFactory.KeyFromValues(to, values) : r.Key, values));
                 }
-                catch (ConstraintViolationException) when (skipBad) { }   // a base row that cannot be read: treated as not seeded before
+                catch (Exception ex) when (skipBad && (ex is ConstraintViolationException || ex is ArgumentException)) { }   // a base row that cannot be read: treated as not seeded before
             }
             c.SetSequence(from.Sequence);
             return c;
@@ -696,35 +956,56 @@ namespace AroAro.DataCore.Workspaces
         private static DatasetState Baseline(DataContext context, string source, string dataset)
             => context.Datasets.TryGet(BaselineDataset(source, dataset), out var d) ? DatasetState.Capture(d) : null;
 
-        /// <summary>The seeded values become the next base; baselines of datasets the seed no longer has go (storage stays one copy of the seed).</summary>
-        private static void UpdateBaselines(DataContext context, string source, List<Item> items, SeedRecord previous, SeedOptions options)
-        {
-            var prefix = RecordDataset + "/" + source + "/";
-            var seeded = new HashSet<string>(items.Select(i => i.Seed.Name), StringComparer.Ordinal);
-            foreach (var name in context.Datasets.All.Select(d => d.Name).Where(n => n.StartsWith(prefix, StringComparison.Ordinal)).ToList())
-                if (!options.KeepBaseline || !seeded.Contains(name.Substring(prefix.Length))) context.Drop(name);
-            if (!options.KeepBaseline) return;
-            foreach (var it in items.Where(i => i.StoreBaseline))
-            {
-                var name = BaselineDataset(source, it.Seed.Name);
-                context.Drop(name);
-                StateWriter.Install(context, it.Seed, newId: Guid.NewGuid().ToString("N"), newName: name);
-            }
-        }
+        private static string KeyHash(RowKey key)
+            => ContentManifest.Sha256Hex(Encoding.UTF8.GetBytes(key.ToStorageString())).Substring(0, 16);
 
-        private static void Record(DataContext context, string source, SeedReport report, SeedRecord previous, List<string> datasets)
+        /// <summary>
+        /// The record: fingerprint and options, datasets delivered (so far), the seed's schemas and the keys of the rows it
+        /// delivered (16 hex digits of SHA-256 each), so a later seed knows what the user removed even without a baseline.
+        /// </summary>
+        private static void WriteRecord(DataContext context, string source, SeedReport report, SeedRecord previous, SeedOptions options, List<Item> items)
         {
             if (!context.Datasets.TryGet(RecordDataset, out var d))
             {
-                var schema = Schema.Builder().Key("source", DataType.String).Add("fingerprint", DataType.String).Add("content_version", DataType.String)
-                    .Add("policy", DataType.String).Add("applied_at", DataType.Timestamp).Add("datasets", DataType.String)
+                var schema = Schema.Builder().Key("source", DataType.String).Add("fingerprint", DataType.String).Add("options", DataType.String)
+                    .Add("content_version", DataType.String).Add("policy", DataType.String).Add("applied_at", DataType.Timestamp)
+                    .Add("datasets", DataType.String).Add("schemas", DataType.String).Add("delivered", DataType.String)
                     .Add("previous_fingerprint", DataType.String).Add("previous_version", DataType.String).Add("applications", DataType.Int64).Build();
                 d = context.Datasets.CreateTable(RecordDataset, schema, "Seeds applied to this context (DataSeed); internal");
             }
+            var seeded = new SortedSet<string>(previous?.Datasets ?? Array.Empty<string>(), StringComparer.Ordinal);
+            var schemas = new SortedDictionary<string, Dictionary<string, Schema>>(previous?.Schemas ?? new Dictionary<string, Dictionary<string, Schema>>(), StringComparer.Ordinal);
+            var delivered = new SortedDictionary<string, Dictionary<string, HashSet<string>>>(previous?.Delivered ?? new Dictionary<string, Dictionary<string, HashSet<string>>>(), StringComparer.Ordinal);
+            foreach (var it in items.Where(i => i.Delivered))
+            {
+                seeded.Add(it.Seed.Name);
+                schemas[it.Seed.Name] = it.Seed.Collections.ToDictionary(kv => kv.Key, kv => kv.Value.Schema, StringComparer.Ordinal);
+                if (!delivered.TryGetValue(it.Seed.Name, out var per)) delivered[it.Seed.Name] = per = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+                foreach (var kv in it.Seed.Collections)
+                {
+                    if (!per.TryGetValue(kv.Key, out var set)) per[kv.Key] = set = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var r in kv.Value.Records) set.Add(KeyHash(r.Key));
+                }
+            }
+            var sj = JsonNode.Object();
+            foreach (var kv in schemas)
+            {
+                var o = JsonNode.Object();
+                foreach (var c in kv.Value.OrderBy(x => x.Key, StringComparer.Ordinal)) o.Set(c.Key, c.Value.ToJson(context.Types));
+                sj.Set(kv.Key, o);
+            }
+            var dj = JsonNode.Object();
+            foreach (var kv in delivered)
+            {
+                var o = JsonNode.Object();
+                foreach (var c in kv.Value.OrderBy(x => x.Key, StringComparer.Ordinal)) o.Set(c.Key, string.Join(" ", c.Value.OrderBy(h => h, StringComparer.Ordinal)));
+                dj.Set(kv.Key, o);
+            }
             ((DataTable)d).Upsert(new Dictionary<string, object>
             {
-                ["source"] = source, ["fingerprint"] = report.Fingerprint, ["content_version"] = report.ContentVersion, ["policy"] = report.Policy.ToString(),
-                ["applied_at"] = DateTimeOffset.UtcNow, ["datasets"] = JsonNode.Array(datasets.Select(JsonNode.From)).ToJson(),
+                ["source"] = source, ["fingerprint"] = report.Fingerprint, ["options"] = options.Signature, ["content_version"] = report.ContentVersion,
+                ["policy"] = report.Policy.ToString(), ["applied_at"] = DateTimeOffset.UtcNow,
+                ["datasets"] = JsonNode.Array(seeded.Select(JsonNode.From)).ToJson(), ["schemas"] = sj.ToJson(), ["delivered"] = dj.ToJson(),
                 ["previous_fingerprint"] = previous?.Fingerprint, ["previous_version"] = previous?.ContentVersion, ["applications"] = (previous?.Applications ?? 0) + 1
             }, new WriteOptions { Source = "seed:" + source });
         }
