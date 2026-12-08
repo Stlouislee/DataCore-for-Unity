@@ -65,6 +65,18 @@ namespace AroAro.DataCore.Tooling
         /// <summary>Platforms the content is for (<c>android</c>, <c>ios</c>, <c>webgl</c>, <c>desktop</c>, <c>mobile</c>); empty means all.</summary>
         public IReadOnlyList<string> Platforms { get; set; } = Array.Empty<string>();
 
+        /// <summary>
+        /// Columns or members of this item that are ordinary data although named like secrets (<c>secret</c>, <c>token</c> …):
+        /// the named-field secret rules skip them. Known token formats are still reported.
+        /// </summary>
+        public IReadOnlyList<string> AllowFields { get; set; } = Array.Empty<string>();
+
+        /// <summary>
+        /// When set (to the reason), the secret rules do not apply to this item; reports show one information issue with the
+        /// reason instead. Without a reason it is ignored and reported.
+        /// </summary>
+        public string IgnoreSecretRules { get; set; }
+
         /// <summary>The path to read the content from while authoring or building: <see cref="Source"/>, else <see cref="Location"/>.</summary>
         public string ReadPath => string.IsNullOrEmpty(Source) ? Location : Source;
 
@@ -75,6 +87,8 @@ namespace AroAro.DataCore.Tooling
         {
             var n = JsonNode.Object().Set("location", Location).SetIf("source", Source).SetIf("kind", Kind).SetIf("dataset", Dataset).SetIf("format", Format);
             if (Platforms != null && Platforms.Count > 0) n.Set("platforms", JsonNode.Array(Platforms.Select(JsonNode.From)));
+            if (AllowFields != null && AllowFields.Count > 0) n.Set("allowFields", JsonNode.Array(AllowFields.Select(JsonNode.From)));
+            n.SetIf("ignoreSecretRules", IgnoreSecretRules);
             return n;
         }
 
@@ -84,8 +98,14 @@ namespace AroAro.DataCore.Tooling
             var item = new ContentItem
             {
                 Location = n.GetString("location") ?? throw new FormatException("A content item needs a 'location'."),
-                Source = n.GetString("source"), Kind = n.GetString("kind"), Dataset = n.GetString("dataset"), Format = n.GetString("format")
+                Source = n.GetString("source"), Kind = n.GetString("kind"), Dataset = n.GetString("dataset"), Format = n.GetString("format"),
+                IgnoreSecretRules = n.GetString("ignoreSecretRules")
             };
+            if (n["allowFields"] is JsonNode af && !af.IsNull)
+            {
+                if (af.Kind != JsonKind.Array) throw new FormatException("'allowFields' must be an array of strings.");
+                item.AllowFields = af.Items.Select(x => x.AsString()).ToList();
+            }
             if (n["platforms"] is JsonNode p && !p.IsNull)
             {
                 if (p.Kind != JsonKind.Array) throw new FormatException("'platforms' must be an array of strings.");

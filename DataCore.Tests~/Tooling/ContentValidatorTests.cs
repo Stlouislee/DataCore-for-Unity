@@ -289,7 +289,7 @@ public class ContentValidatorTests
         var secrets = Of(issues, "secret", PlatformIssueSeverity.Error).ToList();
         Assert.Contains(secrets, i => i.Name == "shipped:/notes.txt" && i.Message.Contains("line 2 has a GitHub token ("));
         Assert.Contains(secrets, i => i.Name == "shipped:/users.csv" && i.Message.Contains("api_token"));
-        Assert.Contains(secrets, i => i.Name == "shipped:/config.json" && i.Message.Contains("connection string"));
+        Assert.Contains(secrets, i => i.Name == "shipped:/config.json" && i.Message.Contains("member 'Password'"));
         Assert.Contains(secrets, i => i.Name == "shipped:/config.json" && i.Message.Contains("client_secret"));
         Assert.All(issues, i => Assert.DoesNotContain(Password, i.ToString()));
         Assert.All(issues, i => Assert.DoesNotContain(Token, i.ToString()));

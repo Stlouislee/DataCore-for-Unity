@@ -108,13 +108,22 @@ namespace AroAro.DataCore.Tooling
             var defs = new DataDefinitions();
             var data = new List<(ContentItem Item, Schema Schema, HashSet<string> Filled)>();
             var sizes = new List<(string Name, long Bytes)>();
-            using (var ctx = NewContext(target))
+            var ctx = NewContext(target);
+            using (ctx)
             {
                 foreach (var item in Expand(content.Items.Where(i => i != null && i.AppliesTo(target.Platform)), files))
                 {
+                    int first = issues.Count;
+                    try { CheckItem(item); }
+                    finally { ApplyAllowances(item, issues, first); }
+                }
+            }
+
+            void CheckItem(ContentItem item)
+            {
                     var name = item.Location ?? item.Source ?? "?";
-                    if (!CheckLocation(item, target, issues)) continue;
-                    if (files == null) { issues.Add(new PlatformIssue("location", name, PlatformIssueSeverity.Warning, "not checked: no file system to read content from.")); continue; }
+                    if (!CheckLocation(item, target, issues)) return;
+                    if (files == null) { issues.Add(new PlatformIssue("location", name, PlatformIssueSeverity.Warning, "not checked: no file system to read content from.")); return; }
                     var read = item.ReadPath;
                     var kind = item.Kind ?? KindOf(read, files);
                     bool shipped = IsShipped(item.Location);
@@ -123,18 +132,23 @@ namespace AroAro.DataCore.Tooling
                         if (kind == ContentKinds.Project)
                         {
                             var bundle = ProjectFiles(files, read);
-                            if (bundle == null) { issues.Add(Missing(item)); continue; }
+                            if (bundle == null) { issues.Add(Missing(item)); return; }
                             if (shipped) sizes.Add((name, bundle.Sum(f => f.Bytes)));
                             CheckBundle(name, bundle, defs, issues, options);
-                            continue;
+                            return;
                         }
-                        if (!files.Exists(read)) { issues.Add(Missing(item)); continue; }
+                        if (!files.Exists(read)) { issues.Add(Missing(item)); return; }
+                        if (shipped && !string.IsNullOrEmpty(item.Source) && DataLocation.Parse(item.Location).Path.Length == 0)
+                        {
+                            issues.Add(new PlatformIssue("location", name, PlatformIssueSeverity.Error, "is the shipped content's root, but its source is a single file: the build cannot place it.", "name the file: shipped:/name.ext (a folder source may use shipped:/)"));
+                            return;
+                        }
                         long bytes = Length(files, read);
                         if (shipped) sizes.Add((name, bytes));
                         if (bytes > options.MaxReadBytes)
                         {
-                            issues.Add(new PlatformIssue("format", name, PlatformIssueSeverity.Info, $"not read to check its format and contents ({Mb(bytes)} > {Mb(options.MaxReadBytes)})."));
-                            continue;
+                            issues.Add(new PlatformIssue("format", name, PlatformIssueSeverity.Info, $"not read: its format is not checked and it is not scanned for secrets ({Mb(bytes)} > {Mb(options.MaxReadBytes)})."));
+                            return;
                         }
                         var raw = ReadAll(files, read);
                         switch (kind)
@@ -144,7 +158,7 @@ namespace AroAro.DataCore.Tooling
                                 catch (Exception ex) when (IsDataError(ex)) { issues.Add(new PlatformIssue("format", name, PlatformIssueSeverity.Error, "is not a valid definitions document: " + Short(ex.Message))); }
                                 break;
                             case ContentKinds.Pack:
-                                var entries = PackFiles(raw, name, issues);
+                                var entries = PackFiles(raw, name, issues, options.MaxReadBytes);
                                 if (entries != null) CheckBundle(name, entries, defs, issues, options);
                                 break;
                             case ContentKinds.Data:
@@ -160,7 +174,6 @@ namespace AroAro.DataCore.Tooling
                     {
                         issues.Add(new PlatformIssue("location", name, PlatformIssueSeverity.Error, "cannot be read: " + Short(ex.Message)));
                     }
-                }
             }
 
             issues.AddRange(Validate(defs, target, options));
@@ -178,6 +191,33 @@ namespace AroAro.DataCore.Tooling
             return issues;
         }
 
+        /// <summary>
+        /// The item's exceptions to the secret rules: <see cref="ContentItem.AllowFields"/> drops findings about those columns or
+        /// members (named-field rules only, never known token formats); <see cref="ContentItem.IgnoreSecretRules"/> (with its reason)
+        /// replaces every secret finding of the item with one information issue that shows the reason.
+        /// </summary>
+        private static void ApplyAllowances(ContentItem item, List<PlatformIssue> issues, int first)
+        {
+            var name = item.Location ?? item.Source ?? "?";
+            if (item.IgnoreSecretRules != null)
+            {
+                if (item.IgnoreSecretRules.Trim().Length == 0)
+                {
+                    issues.Add(new PlatformIssue("secret", name, PlatformIssueSeverity.Warning, "IgnoreSecretRules is set without a reason, so it is not applied.", "say why the secret rules do not apply"));
+                    return;
+                }
+                int removed = 0;
+                for (int i = issues.Count - 1; i >= first; i--)
+                    if (issues[i].Kind == "secret") { issues.RemoveAt(i); removed++; }
+                issues.Add(new PlatformIssue("secret", name, PlatformIssueSeverity.Info, $"secret checks skipped for this item ({removed} findings): {item.IgnoreSecretRules.Trim()}"));
+                return;
+            }
+            if (item.AllowFields == null || item.AllowFields.Count == 0) return;
+            for (int i = issues.Count - 1; i >= first; i--)
+                if (issues[i].Kind == "secret" && item.AllowFields.Any(f => issues[i].Message.Contains("column '" + f + "'") || issues[i].Message.Contains("member '" + f + "'")))
+                    issues.RemoveAt(i);
+        }
+
         /// <summary>A folder (not a project) stands for each file in it, at the same relative path under its location.</summary>
         private static IEnumerable<ContentItem> Expand(IEnumerable<ContentItem> items, IFileSystem files)
         {
@@ -191,7 +231,7 @@ namespace AroAro.DataCore.Tooling
                 if (inside == null || inside.Count == 0) { yield return item; continue; }
                 foreach (var rel in inside)
                     yield return new ContentItem(DataLocation.Combine(item.Location, rel), string.IsNullOrEmpty(item.Source) ? null : item.Source.TrimEnd('/', '\\') + "/" + rel)
-                    { Format = item.Format, Platforms = item.Platforms };
+                    { Format = item.Format, Platforms = item.Platforms, AllowFields = item.AllowFields, IgnoreSecretRules = item.IgnoreSecretRules };
             }
         }
 
@@ -315,29 +355,73 @@ namespace AroAro.DataCore.Tooling
         }
 
         /// <summary>
-        /// Secrets in a text file (JSON, CSV, project files …): known token formats, URLs with a password, connection
-        /// strings with a password, and JSON members named like secrets holding a string. Issues give the line, never the value.
+        /// Secrets in a text file (JSON, CSV, XML, YAML, <c>.env</c>, project files …). Errors: known token formats (AWS, GitHub,
+        /// GitLab, Slack, Google, Stripe, JWT, private keys), URLs with a password, and values named like secrets
+        /// (<see cref="LooksLikeSecretField"/>: JSON members, XML attributes, <c>name: value</c>, <c>NAME=value</c>, connection-string
+        /// passwords) that also look like a credential (<see cref="LooksLikeCredential"/>). A secret-like name with an ordinary
+        /// value (a flag, a number, a sentence) is a warning. Issues give the line, never the value.
         /// </summary>
         public static IReadOnlyList<PlatformIssue> ScanText(string name, string text)
         {
             var issues = new List<PlatformIssue>();
             if (string.IsNullOrEmpty(text)) return issues;
-            int Line(int at) { int n = 1; for (int i = 0; i < at && i < text.Length; i++) if (text[i] == '\n') n++; return n; }
+            var lineStarts = new List<int> { 0 };
+            for (int i = 0; i < text.Length; i++) if (text[i] == '\n') lineStarts.Add(i + 1);
+            int Line(int at) { int lo = 0, hi = lineStarts.Count - 1; while (lo < hi) { int mid = (lo + hi + 1) / 2; if (lineStarts[mid] <= at) lo = mid; else hi = mid - 1; } return lo + 1; }
             foreach (var t in Tokens.Concat(TextOnly))
                 foreach (Match m in t.Pattern.Matches(text))
                 {
                     issues.Add(SecretIssue(name, $"line {Line(m.Index)} has {t.Name} ({Redact(m.Value)})."));
                     if (issues.Count >= 50) return issues;
                 }
-            foreach (Match m in JsonMember.Matches(text))
-            {
-                var member = m.Groups["name"].Value;
-                if (!LooksLikeSecretField(member) || m.Groups["value"].Value.Length == 0) continue;
-                issues.Add(SecretIssue(name, $"line {Line(m.Index)}: member '{member}' holds a secret ({Redact(m.Groups["value"].Value)})."));
-                if (issues.Count >= 50) break;
-            }
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var pattern in NamedValues)
+                foreach (Match m in pattern.Matches(text))
+                {
+                    var member = m.Groups["n"].Value;
+                    var value = m.Groups["v"].Value;
+                    if (!LooksLikeSecretField(member) || value.Length == 0) continue;
+                    int line = Line(m.Index);
+                    if (!seen.Add(line + "|" + member)) continue;
+                    issues.Add(LooksLikeCredential(value)
+                        ? SecretIssue(name, $"line {line}: member '{member}' holds a value that looks like a credential ({Redact(value)}).")
+                        : new PlatformIssue("secret", name, PlatformIssueSeverity.Warning, $"line {line}: member '{member}' is named like a secret, but its value does not look like a credential ({Redact(value)}).",
+                            "if it is ordinary data, list it in the item's AllowFields"));
+                    if (issues.Count >= 50) return issues;
+                }
             return issues;
         }
+
+        /// <summary>
+        /// Whether a value looks like a credential rather than ordinary data: at least 16 characters, no spaces, not a number,
+        /// boolean or placeholder (<c>changeme</c>, <c>&lt;token&gt;</c>, <c>${VAR}</c>, <c>xxxx</c> …), and varied enough
+        /// (two or more character classes and about 3 bits of entropy per character).
+        /// </summary>
+        public static bool LooksLikeCredential(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return false;
+            var v = value.Trim().Trim('"', '\'');
+            if (v.Length < 16 || v.Any(char.IsWhiteSpace)) return false;
+            var lower = v.ToLowerInvariant();
+            if (lower == "true" || lower == "false" || double.TryParse(v, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _)) return false;
+            foreach (var p in Placeholders) if (lower.Contains(p)) return false;
+            int classes = (v.Any(char.IsLower) ? 1 : 0) + (v.Any(char.IsUpper) ? 1 : 0) + (v.Any(char.IsDigit) ? 1 : 0) + (v.Any(c => !char.IsLetterOrDigit(c)) ? 1 : 0);
+            if (classes < 2) return false;
+            var counts = v.GroupBy(c => c).Select(g => (double)g.Count() / v.Length);
+            double entropy = -counts.Sum(q => q * Math.Log(q, 2));
+            return entropy >= 3.0;
+        }
+
+        private static readonly string[] Placeholders = { "changeme", "change_me", "your_", "your-", "<", "${", "{{", "xxxx", "****", "placeholder", "example", "redacted", "todo", "replace" };
+
+        // Named values: JSON members (strings, numbers), XML attributes / quoted assignments, YAML and .env lines, connection-string passwords.
+        private static readonly Regex[] NamedValues =
+        {
+            new Regex(@"""(?<n>[A-Za-z0-9_\-. ]{1,64})""\s*:\s*(?:""(?<v>(?:[^""\\]|\\.)*)""|(?<v>-?\d[\d.eE+\-]*))", RegexOptions.CultureInvariant),
+            new Regex(@"(?<![A-Za-z0-9_\-.])(?<n>[A-Za-z_][A-Za-z0-9_\-.]{0,63})[ \t]*[=:][ \t]*(?:""(?<v>[^""\r\n]*)""|'(?<v>[^'\r\n]*)')", RegexOptions.CultureInvariant),
+            new Regex(@"(?m)^[ \t]*(?:export[ \t]+)?(?<n>[A-Za-z_][A-Za-z0-9_\-.]{0,63})[ \t]*[=:][ \t]*(?<v>[^\s#;'""][^\s;]*)", RegexOptions.CultureInvariant),
+            new Regex(@"(?i)(?<![A-Za-z0-9_])(?<n>password|pwd)[ \t]*=[ \t]*(?<v>[^;""'\s]+)", RegexOptions.CultureInvariant),
+        };
 
         /// <summary>
         /// Whether a column or JSON member name says it holds a secret (<c>password</c>, <c>token</c>, <c>api_key</c>,
@@ -353,12 +437,14 @@ namespace AroAro.DataCore.Tooling
             return StrictSecretParts.Any(p => n == p || (p.Contains('_') ? n.Contains(p) : words.Contains(p)));
         }
 
-        private static readonly string[] StrictSecretParts = { "password", "passwd", "pwd", "secret", "token", "api_key", "apikey", "access_key", "private_key", "client_secret", "auth_token" };
+        private static readonly string[] StrictSecretParts = { "password", "passwd", "pwd", "secret", "token", "api_key", "apikey", "access_key", "private_key", "client_secret", "auth_token", "secret_access_key" };
 
         private static readonly (string Name, Regex Pattern)[] Tokens =
         {
             ("an AWS access key", new Regex(@"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", RegexOptions.CultureInvariant)),
             ("a GitHub token", new Regex(@"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})", RegexOptions.CultureInvariant)),
+            ("a GitLab token", new Regex(@"\bglpat-[A-Za-z0-9_\-]{20,}", RegexOptions.CultureInvariant)),
+            ("an AWS secret access key", new Regex(@"(?i)aws_?secret_?access_?key[""']?\s*[:=]\s*[""']?[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])", RegexOptions.CultureInvariant)),
             ("a Slack token", new Regex(@"\bxox[abprs]-[A-Za-z0-9-]{10,}", RegexOptions.CultureInvariant)),
             ("a Google API key", new Regex(@"\bAIza[0-9A-Za-z_\-]{35}", RegexOptions.CultureInvariant)),
             ("a Stripe key", new Regex(@"\b[sr]k_live_[0-9A-Za-z]{16,}", RegexOptions.CultureInvariant)),
@@ -370,13 +456,47 @@ namespace AroAro.DataCore.Tooling
         private static readonly (string Name, Regex Pattern)[] TextOnly =
         {
             ("a URL with a password", new Regex(@"\b[a-zA-Z][a-zA-Z0-9+.\-]*://[^/\s:@""']+:[^/\s@""']+@", RegexOptions.CultureInvariant)),
-            ("a connection string with a password", new Regex(@"(?i)\b(?:password|pwd)\s*=\s*[^;""'\s]+", RegexOptions.CultureInvariant)),
         };
-
-        private static readonly Regex JsonMember = new Regex(@"""(?<name>[A-Za-z0-9_\-. ]{1,64})""\s*:\s*""(?<value>(?:[^""\\]|\\.)*)""", RegexOptions.CultureInvariant);
 
         private static PlatformIssue SecretIssue(string name, string message)
             => new PlatformIssue("secret", name, PlatformIssueSeverity.Error, message, "keep secrets out of content: use a credential key and the platform's credential store");
+
+        private static readonly Regex UrlInText = new Regex(@"\b[a-zA-Z][a-zA-Z0-9+.\-]*://[^\s'""<>]+", RegexOptions.CultureInvariant);
+
+        /// <summary>
+        /// <paramref name="text"/> with every URL's user info and secret-named query values (<c>api_key</c>, <c>token</c> …)
+        /// replaced by <c>***</c>. Every <see cref="PlatformIssue"/> applies it to its name, message and remedy, so reports,
+        /// logs, exceptions and editor windows never show them.
+        /// </summary>
+        public static string RedactText(string text)
+        {
+            if (string.IsNullOrEmpty(text) || text.IndexOf("://", StringComparison.Ordinal) < 0) return text;
+            return UrlInText.Replace(text, m =>
+            {
+                var url = m.Value;
+                int start = url.IndexOf("://", StringComparison.Ordinal) + 3;
+                int end = url.IndexOfAny(new[] { '/', '?', '#' }, start);
+                var authority = end < 0 ? url.Substring(start) : url.Substring(start, end - start);
+                int at = authority.LastIndexOf('@');
+                if (at >= 0) url = url.Substring(0, start) + "***@" + authority.Substring(at + 1) + (end < 0 ? "" : url.Substring(end));
+                int q = url.IndexOf('?');
+                if (q < 0) return url;
+                int hash = url.IndexOf('#', q);
+                var query = hash < 0 ? url.Substring(q + 1) : url.Substring(q + 1, hash - q - 1);
+                var parts = query.Split('&').Select(part =>
+                {
+                    int eq = part.IndexOf('=');
+                    var key = eq < 0 ? part : part.Substring(0, eq);
+                    string decoded;
+                    try { decoded = Uri.UnescapeDataString(key); } catch (UriFormatException) { decoded = key; }
+                    return eq >= 0 && (ConnectionDefinition.LooksLikeSecretName(decoded) || LooksLikeSecretField(decoded)) ? key + "=***" : part;
+                });
+                return url.Substring(0, q + 1) + string.Join("&", parts) + (hash < 0 ? "" : url.Substring(hash));
+            });
+        }
+
+        /// <summary>Whether a URL carries a secret: user info or a secret-named query parameter.</summary>
+        internal static bool UrlHasSecret(string url) => !string.Equals(RedactText(url), url, StringComparison.Ordinal);
 
         /// <summary>A secret's description for reports: its length only, never its characters.</summary>
         internal static string Redact(string value) => $"value redacted, {value?.Length ?? 0} characters";
@@ -416,7 +536,17 @@ namespace AroAro.DataCore.Tooling
                         if (!f.Nullable && !f.HasDefault)
                             issues.Add(new PlatformIssue("schema", kv.Key, PlatformIssueSeverity.Error, $"new field '{f.Name}' is required and has no default: rows saved by the released version cannot be upgraded.", "make it nullable or give it a default"));
                     }
-                    else if (!was.Fields[i].Type.Equals(f.Type))
+                    else
+                    {
+                        if (was.Fields[i].Nullable && !f.Nullable)
+                        {
+                            steps.Add($"require {f.Name}");
+                            issues.Add(new PlatformIssue("schema", kv.Key, f.HasDefault ? PlatformIssueSeverity.Warning : PlatformIssueSeverity.Error,
+                                $"field '{f.Name}' was optional and is now required{(f.HasDefault ? "; saved nulls get the default on upgrade" : " with no default: saved rows with no value cannot be upgraded")}.",
+                                f.HasDefault ? null : "keep it nullable, or give it a default"));
+                        }
+                    }
+                    if (i >= 0 && !was.Fields[i].Type.Equals(f.Type))
                     {
                         steps.Add($"convert {f.Name}: {was.Fields[i].Type} → {f.Type}");
                         issues.Add(new PlatformIssue("schema", kv.Key, PlatformIssueSeverity.Warning, $"field '{f.Name}' changes type ({was.Fields[i].Type} → {f.Type}); saved values are converted on upgrade and may fail or lose precision."));
@@ -526,7 +656,7 @@ namespace AroAro.DataCore.Tooling
                             try { Merge(defs, DataDefinitions.Parse(Encoding.UTF8.GetString(raw))); }
                             catch (Exception ex) when (IsDataError(ex)) { issues.Add(new PlatformIssue("format", e.Path, PlatformIssueSeverity.Error, "is not a valid definitions document: " + Short(ex.Message))); }
                         }
-                        else if (kind == ContentKinds.Pack) { var b = PackFiles(raw, e.Path, issues); if (b != null) CheckBundle(e.Path, b, defs, issues, options); }
+                        else if (kind == ContentKinds.Pack) { var b = PackFiles(raw, e.Path, issues, options.MaxReadBytes); if (b != null) CheckBundle(e.Path, b, defs, issues, options); }
                         else if (kind == ContentKinds.Data && !IsProjectFile(e.Path)) CheckData(ctx, item, path, raw, e.Path, issues);
                         else if (LooksLikeText(raw)) issues.AddRange(ScanText(e.Path, Encoding.UTF8.GetString(raw)));
                     }
@@ -598,6 +728,8 @@ namespace AroAro.DataCore.Tooling
             const string ship = "ship it at shipped:/… (the build copies it into StreamingAssets) and read it from there";
             if (IsUrl(loc, out var scheme))
             {
+                if (UrlHasSecret(loc))
+                    issues.Add(SecretIssue(name, "the URL carries a secret (user info or a secret query parameter) that would ship in the build."));
                 if (hasSource) issues.Add(new PlatformIssue("location", name, PlatformIssueSeverity.Error, "is a URL but also has a source to ship; shipped content goes on shipped:/…."));
                 if (WebSchemes.Contains(scheme) && !target.Http) issues.Add(new PlatformIssue("location", name, PlatformIssueSeverity.Error, $"needs HTTP, which {target.Platform} does not have."));
                 else if (!WebSchemes.Contains(scheme) && !target.RawSockets) issues.Add(new PlatformIssue("location", name, PlatformIssueSeverity.Error, $"uses {scheme}://, which needs raw sockets; {target.Platform} has none."));
@@ -607,7 +739,12 @@ namespace AroAro.DataCore.Tooling
             try { mount = DataLocation.Parse(loc).Mount; }
             catch (Security.AccessDeniedException ex) { issues.Add(new PlatformIssue("location", name, PlatformIssueSeverity.Error, Short(ex.Message))); return false; }
 
-            if (mount != null && mount != DataLocation.Persistent && DataLocation.IsContentMount(mount)) return true;   // shipped:, memory:, app mounts: every platform
+            if (mount != null && mount != DataLocation.Persistent && DataLocation.IsContentMount(mount))
+            {
+                if (hasSource && mount != DataLocation.Shipped)
+                    issues.Add(new PlatformIssue("location", name, PlatformIssueSeverity.Error, $"is on the '{mount}' mount, but the build only places sources on shipped:/, so nothing would be there.", ship));
+                return true;   // shipped:, memory:, app mounts: every platform
+            }
             if (mount == DataLocation.Persistent || (mount == null && !Path.IsPathRooted(loc) && !IsAssetsPath(loc)))
             {
                 if (hasSource)
@@ -625,7 +762,7 @@ namespace AroAro.DataCore.Tooling
                 return true;
             }
             // an absolute path on this machine
-            issues.Add(new PlatformIssue("location", name, target.Platform == "desktop" ? PlatformIssueSeverity.Warning : PlatformIssueSeverity.Error,
+            issues.Add(new PlatformIssue("location", name, target.Platform == "desktop" && !hasSource ? PlatformIssueSeverity.Warning : PlatformIssueSeverity.Error,
                 $"is an absolute path on this machine; {(target.FileSystem ? "other devices will not have it" : $"{target.Platform} has no file system")}.", ship));
             return true;
         }
@@ -648,12 +785,16 @@ namespace AroAro.DataCore.Tooling
                 return (null, null);
             }
             if (LooksLikeText(raw)) issues.AddRange(ScanText(name, Encoding.UTF8.GetString(raw)));
+            else issues.Add(new PlatformIssue("secret", name, PlatformIssueSeverity.Info, $"binary {format.Name} file: its bytes are not scanned for token formats; column names and values are checked after reading."));
             if (!format.CanRead) { issues.Add(new PlatformIssue("format", name, PlatformIssueSeverity.Error, $"format '{format.Name}' cannot be read.")); return (null, null); }
             FormatResult result;
             try { using (var s = new MemoryStream(raw, writable: false)) result = format.Read(s, new FormatOptions()); }
             catch (Exception ex) when (!(ex is OutOfMemoryException) && !(ex is OperationCanceledException))
             {
-                issues.Add(new PlatformIssue("format", name, PlatformIssueSeverity.Error, $"cannot be read as {format.Name}: {Short(ex.Message)}"));
+                bool loose = item.Kind == null && item.Dataset == null && (format.Name == "json" || format.Name == "geojson");
+                issues.Add(loose
+                    ? new PlatformIssue("format", name, PlatformIssueSeverity.Info, $"is not a table {format.Name} reads ({Short(ex.Message)}); it ships as a plain file.")
+                    : new PlatformIssue("format", name, PlatformIssueSeverity.Error, $"cannot be read as {format.Name}: {Short(ex.Message)}"));
                 return (null, null);
             }
             var schema = result.Schema;
@@ -665,7 +806,14 @@ namespace AroAro.DataCore.Tooling
             foreach (var f in schema.Fields)
             {
                 if (LooksLikeSecretField(f.Name) && filled.Contains(f.Name))
-                    issues.Add(SecretIssue(name, $"column '{f.Name}' holds secrets (values redacted)."));
+                {
+                    int c = schema.IndexOf(f.Name);
+                    bool credential = rows.Any(r => c < r.Length && r[c] is string sv && LooksLikeCredential(sv));
+                    issues.Add(credential
+                        ? SecretIssue(name, $"column '{f.Name}' is named like a secret and holds values that look like credentials (values redacted).")
+                        : new PlatformIssue("secret", name, PlatformIssueSeverity.Warning, $"column '{f.Name}' is named like a secret, but its values do not look like credentials.",
+                            "if it is ordinary data, list it in the item's AllowFields"));
+                }
                 if (f.HasRole(FieldRoles.Sensitive) && filled.Contains(f.Name) && item.Dataset == null)
                     issues.Add(SensitiveIssue(name, f.Name, null));
             }
@@ -676,17 +824,39 @@ namespace AroAro.DataCore.Tooling
 
         private sealed class BundleFile { public string Path; public long Bytes; public Func<byte[]> Read; }
 
-        private static List<BundleFile> PackFiles(byte[] raw, string name, List<PlatformIssue> issues)
+        private static List<BundleFile> PackFiles(byte[] raw, string name, List<PlatformIssue> issues, long maxRead)
         {
             try
             {
                 var list = new List<BundleFile>();
+                long total = 0, maxEntry = maxRead, maxTotal = Math.Min(ProjectExchange.MaxUnpackedBytes, 4 * maxRead);
                 using (var zip = new ZipArchive(new MemoryStream(raw, writable: false), ZipArchiveMode.Read))
                     foreach (var e in zip.Entries.Where(e => !e.FullName.EndsWith("/", StringComparison.Ordinal)))
                     {
+                        var path = e.FullName.Replace('\\', '/');
+                        if (e.Length > maxEntry)
+                        {
+                            issues.Add(new PlatformIssue("format", name + "#" + path, PlatformIssueSeverity.Info, $"not unpacked to check ({Mb(e.Length)} > {Mb(maxEntry)}); not scanned for secrets."));
+                            list.Add(new BundleFile { Path = path, Bytes = e.Length, Read = () => Array.Empty<byte>() });
+                            continue;
+                        }
                         byte[] bytes;
-                        using (var s = e.Open()) using (var ms = new MemoryStream()) { s.CopyTo(ms); bytes = ms.ToArray(); }
-                        list.Add(new BundleFile { Path = e.FullName.Replace('\\', '/'), Bytes = bytes.LongLength, Read = () => bytes });
+                        using (var s = e.Open()) using (var ms = new MemoryStream())
+                        {
+                            var buf = new byte[81920]; int n;
+                            while ((n = s.Read(buf, 0, buf.Length)) > 0)
+                            {
+                                ms.Write(buf, 0, n);
+                                total += n;
+                                if (ms.Length > maxEntry || total > maxTotal)
+                                {
+                                    issues.Add(new PlatformIssue("format", name, PlatformIssueSeverity.Error, $"expands beyond {Mb(Math.Min(maxEntry, maxTotal))} while checking it (a zip bomb, or sizes that do not match); not checked further."));
+                                    return null;
+                                }
+                            }
+                            bytes = ms.ToArray();
+                        }
+                        list.Add(new BundleFile { Path = path, Bytes = bytes.LongLength, Read = () => bytes });
                     }
                 if (!list.Any(f => f.Path == "manifest.json"))
                     issues.Add(new PlatformIssue("format", name, PlatformIssueSeverity.Error, "is not a DataCore pack (no manifest.json)."));

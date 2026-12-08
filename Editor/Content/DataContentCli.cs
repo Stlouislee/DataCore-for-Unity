@@ -93,7 +93,7 @@ namespace AroAro.DataCore.Editor
         private static void Help(TextWriter o)
         {
             o.WriteLine("usage: -executeMethod " + MethodName + " <validate|prepare|cleanup|pack|snapshot|help> [options]");
-            o.WriteLine("  validate [--target T]... [--content list.json] [--project-path dir]");
+            o.WriteLine("  validate [--target T]... [--content list.json] [--level Off|Warn|Error] [--project-path dir]");
             o.WriteLine("  prepare  --target T [--content list.json] [--content-version V] [--level Off|Warn|Error] [--streaming-assets dir]");
             o.WriteLine("  cleanup  [--report Library/DataCore/LastBuild.json]");
             o.WriteLine("  pack     --project P.dcproject --out world.dcpack [--name N]");
@@ -156,8 +156,9 @@ namespace AroAro.DataCore.Editor
 
         private static DataContentBuildOptions Options(Dictionary<string, List<string>> o, BuildTarget target)
         {
-            var options = DataContentBuildOptions.FromSettings(null, target);
-            options.ProjectPath = ProjectDir(o);
+            var options = DataContentBuildOptions.FromSettings(null, target, null, ProjectDir(o));
+            options.Owner = DataContentBuild.OwnerCli;
+            if (One(o, "root") is string root) options.Root = root;
             if (One(o, "content") is string list) { options.Content = new[] { ContentSet.Parse(File.ReadAllText(Full(o, list))) }; options.DataAssets = null; }
             if (One(o, "content-version") is string v) options.ContentVersion = v;
             if (One(o, "streaming-assets") is string sa) options.StreamingAssetsPath = Full(o, sa);
@@ -175,12 +176,14 @@ namespace AroAro.DataCore.Editor
             {
                 var options = Options(o, target);
                 var content = ContentSet.Merge(options.Content ?? DataContentBuild.Declared());
-                if (content.IsEmpty && (options.DataAssets?.Count ?? 0) == 0) { output.WriteLine($"{target}: no content declared."); continue; }
+                if (content.IsEmpty && (options.DataAssets?.Count ?? 0) == 0 && options.SetupIssues.Count == 0) { output.WriteLine($"{target}: no content declared."); continue; }
+                if (options.Level == ContentValidationLevel.Off) { output.WriteLine($"{target}: checks are off (--level Off)."); continue; }
                 var issues = DataContentBuild.Validate(DataContentBuild.CapabilitiesFor(target), options);
                 foreach (var i in issues) output.WriteLine($"{target}: {i}");
                 int e = issues.Count(i => i.Severity == PlatformIssueSeverity.Error);
-                output.WriteLine($"{target}: {content.Items.Count + (options.DataAssets?.Count ?? 0)} items, {e} errors, {issues.Count(i => i.Severity == PlatformIssueSeverity.Warning)} warnings.");
-                errors += e;
+                output.WriteLine($"{target}: {content.Items.Count + (options.DataAssets?.Count ?? 0)} items, {e} errors, {issues.Count(i => i.Severity == PlatformIssueSeverity.Warning)} warnings"
+                    + (options.Level == ContentValidationLevel.Warn && e > 0 ? " (--level Warn: not failing)." : "."));
+                if (options.Level == ContentValidationLevel.Error) errors += e;
             }
             return errors > 0 ? Failed : Ok;
         }
@@ -191,7 +194,7 @@ namespace AroAro.DataCore.Editor
             var report = DataContentBuild.Prepare(target, Options(o, target));
             foreach (var i in report.Issues) output.WriteLine(i.ToString());
             output.WriteLine(report.Summary);
-            if (!report.Skipped) output.WriteLine("Run 'cleanup' after the build to remove the placed files.");
+            if (!report.Skipped) output.WriteLine("The files stay for the build (the build hook uses them as they are). Run 'cleanup' after the build to remove them.");
             return Ok;
         }
 
@@ -199,7 +202,11 @@ namespace AroAro.DataCore.Editor
         {
             var path = One(o, "report") is string rp ? Full(o, rp) : Path.Combine(ProjectDir(o), "Library", "DataCore", "LastBuild.json");
             var r = DataContentBuild.CleanupLast(path);
-            output.WriteLine(r == null ? $"nothing to clean up ({path} not found)." : $"cleaned up {r.PlacedFiles.Count} placed files.");
+            // Without the report (no Library/), the placement record next to the content still says what was placed.
+            var recovery = DataContentBuild.Recover(ProjectDir(o), One(o, "root") ?? DataContentSettings.Instance.RootSetting,
+                One(o, "streaming-assets") is string sa ? Full(o, sa) : null, path, keepCli: false);
+            output.WriteLine(r == null && !recovery.CleanedUp ? $"nothing to clean up ({path} not found)." : $"cleaned up {r?.PlacedFiles.Count ?? 0} placed files.");
+            foreach (var p in (r?.CleanupProblems ?? Array.Empty<string>()).Concat(recovery.Problems)) output.WriteLine("kept: " + p);
             return Ok;
         }
 

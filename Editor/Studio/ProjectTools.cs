@@ -86,6 +86,7 @@ namespace AroAro.DataCore.Editor.Studio
         private int _target;
         private IReadOnlyList<PlatformCheck> _checks;
         private DataContext _checked;
+        private int _declared;
 
         /// <summary>The last checks drawn (tests).</summary>
         internal IReadOnlyList<PlatformCheck> Checks => _checks;
@@ -94,16 +95,20 @@ namespace AroAro.DataCore.Editor.Studio
         {
             var names = PlatformChecks.Targets.Select(x => x.Name).ToArray();
             int t = EditorGUILayout.Popup("Target", _target, names);
-            var declared = DataContentBuild.Declared();
             EditorGUILayout.BeginHorizontal();
-            EditorGUILayout.LabelField("Content", declared.Count == 0 ? "none declared" : $"{declared.Sum(d => d.Items.Count)} items declared");
+            EditorGUILayout.LabelField("Content", _declared == 0 ? "none declared" : $"{_declared} items declared");
             if (GUILayout.Button("Edit…", GUILayout.Width(60))) SettingsService.OpenProjectSettings("Project/DataCore");
             EditorGUILayout.EndHorizontal();
+            // Checks (and the declared content, which may call providers and read files) are refreshed on change or on request, not every repaint.
             if (t != _target || _checks == null || _checked != s.Context || GUILayout.Button("Check again"))
             {
                 _target = t;
                 _checked = s.Context;
-                try { _checks = PlatformChecks.Run(PlatformChecks.Targets[_target].Target, s.Context); }
+                try
+                {
+                    _declared = DataContentBuild.Declared().Sum(d => d.Items.Count);
+                    _checks = PlatformChecks.Run(PlatformChecks.Targets[_target].Target, s.Context);
+                }
                 catch (Exception ex) when (!(ex is ExitGUIException)) { _checks = Array.Empty<PlatformCheck>(); s.Fail(ex); }
             }
             if (s.Context == null) EditorGUILayout.HelpBox("No context chosen: only the declared content is checked.", MessageType.None);

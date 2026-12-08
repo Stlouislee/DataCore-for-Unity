@@ -165,18 +165,18 @@ your IDE shows them.
   views, `ParseValue`), `DataDefinitions`, `SchemaDesign`.
   - content checks: `ContentSet` (`Items`, `ContentVersion`, `Add`, `Merge`, `ToJson`/`FromJson`/`Parse`; JSON
     format `datacore-content`), `ContentItem` (`Location`, `Source`, `Kind`, `Dataset`, `Format`, `Platforms`,
-    `ReadPath`, `AppliesTo`), `ContentKinds` (`Data`, `Definitions`, `Pack`, `Project`, `File`);
+    `AllowFields`, `IgnoreSecretRules`, `ReadPath`, `AppliesTo`), `ContentKinds` (`Data`, `Definitions`, `Pack`, `Project`, `File`);
     `ContentValidator` (`Validate(ContentSet, IFileSystem, PlatformCapabilities, options)`,
     `Validate(DataDefinitions, target, options)`, `Validate(ContentManifest, fs, root, target, options)`,
-    `ScanSecrets`, `ScanText`, `CheckSchemas`, `CheckBudget`, `KindOf`, `LooksLikeSecretField`),
+    `ScanSecrets`, `ScanText`, `CheckSchemas`, `CheckBudget`, `KindOf`, `LooksLikeSecretField`, `LooksLikeCredential`, `RedactText`),
     `ContentBudget` (`MaxTotalBytes`, `MaxFileBytes`, `MaxInMemoryBytes`, `Severity`, `For`, `Unlimited`),
     `ContentValidationOptions` (`Budget`, `Published`, `Credentials`, `Connectors`, `MaxReadBytes`). Issues are
     `PlatformIssue`s of kind `location`, `budget`, `format`, `connection`, `secret`, `credential`, `sensitive`, `schema`.
 - Build integration (Editor assembly, `AroAro.DataCore.Editor`): `DataContentBuild` (`Prepare`, `Cleanup`,
-  `CleanupLast`, `Validate`, `Declared`, `Register`/`Unregister`, `AddProvider`, `CapabilitiesFor`, `ProjectPath`),
+  `CleanupLast`, `Recover`/`Recovery`, `RootProblem`, `MarkerFileName`, `OwnerBuild`/`OwnerCli`/`OwnerApi`, `Validate`, `Declared`, `Register`/`Unregister`, `AddProvider`, `CapabilitiesFor`, `ProjectPath`),
   `DataContentBuildOptions` (`Content`, `Level`, `ContentVersion`, `Root`, `ProjectPath`, `StreamingAssetsPath`,
-  `Budget`, `Published`, `Credentials`, `Connectors`, `ReportPath`, `FromSettings`), `DataContentBuildReport`
-  (`Issues`, `Manifest`, `PlacedFiles`, `CreatedDirectories`, `Skipped`, `Failed`, `CleanedUp`, `Summary`,
+  `Budget`, `Published`, `Credentials`, `Connectors`, `ReportPath`, `FromSettings`), `PlacedFile`, `DataContentBuildReport`
+  (`Owner`, `UsedExisting`, `CleanupProblems`, `Issues`, `Manifest`, `PlacedFiles`, `CreatedDirectories`, `Skipped`, `Failed`, `CleanedUp`, `Summary`,
   `ToJson`/`FromJson`), `ContentValidationLevel` (`Off`, `Warn`, `Error`), `DataContentSettings` (Project
   Settings → DataCore, `ProjectSettings/DataCoreContent.asset`), `DataContentCli` (`Run` for `-executeMethod`,
   `ExecuteAsync`; `validate`, `prepare`, `cleanup`, `pack`, `snapshot`), `PlatformChecks` (`Run`, `Draw`),

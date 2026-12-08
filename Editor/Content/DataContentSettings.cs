@@ -32,16 +32,21 @@ namespace AroAro.DataCore.Editor
             [Tooltip("data, definitions, pack, project or file; empty: from the file")] public string kind;
             [Tooltip("Optional: the dataset it fills (checked against the declared schema)")] public string dataset;
             [Tooltip("Optional: platforms it is for (android, ios, webgl, desktop, mobile); empty: all")] public List<string> platforms = new List<string>();
+            [Tooltip("Columns or members that are ordinary data although named like secrets (secret, token …)")] public List<string> allowFields = new List<string>();
+            [Tooltip("Optional: why the secret rules do not apply to this item (empty: they apply)")] public string ignoreSecretRules;
 
             public ContentItem ToItem() => new ContentItem(location, string.IsNullOrWhiteSpace(source) ? null : source, string.IsNullOrWhiteSpace(kind) ? null : kind)
             {
                 Dataset = string.IsNullOrWhiteSpace(dataset) ? null : dataset,
-                Platforms = (platforms ?? new List<string>()).Where(p => !string.IsNullOrWhiteSpace(p)).ToList()
+                Platforms = (platforms ?? new List<string>()).Where(p => !string.IsNullOrWhiteSpace(p)).ToList(),
+                AllowFields = (allowFields ?? new List<string>()).Where(p => !string.IsNullOrWhiteSpace(p)).ToList(),
+                IgnoreSecretRules = string.IsNullOrWhiteSpace(ignoreSecretRules) ? null : ignoreSecretRules
             };
 
             public static Item From(ContentItem i) => new Item
             {
-                location = i.Location, source = i.Source, kind = i.Kind, dataset = i.Dataset, platforms = (i.Platforms ?? Array.Empty<string>()).ToList()
+                location = i.Location, source = i.Source, kind = i.Kind, dataset = i.Dataset, platforms = (i.Platforms ?? Array.Empty<string>()).ToList(),
+                allowFields = (i.AllowFields ?? Array.Empty<string>()).ToList(), ignoreSecretRules = i.IgnoreSecretRules
             };
         }
 
@@ -59,6 +64,12 @@ namespace AroAro.DataCore.Editor
         public List<Item> Content => content;
         public string ContentFile { get => contentFile; set => contentFile = value; }
         public string Root { get => string.IsNullOrWhiteSpace(root) ? "DataCore" : root; set => root = value; }
+
+        /// <summary>The root exactly as set (checked by <see cref="DataContentBuild.RootProblem"/>; an empty one is an error).</summary>
+        public string RootSetting => root;
+
+        /// <summary>Why the <see cref="ContentFile"/> could not be read at the last <see cref="ToContentSet"/>, or <c>null</c>.</summary>
+        public string ContentFileProblem { get; private set; }
         public ContentValidationLevel Level { get => level; set => level = value; }
         public string ContentVersion { get => contentVersion; set => contentVersion = value; }
         public string PublishedDefinitions { get => publishedDefinitions; set => publishedDefinitions = value; }
@@ -75,12 +86,20 @@ namespace AroAro.DataCore.Editor
         {
             var set = new ContentSet((content ?? new List<Item>()).Where(i => i != null && !string.IsNullOrWhiteSpace(i.location)).Select(i => i.ToItem()),
                 string.IsNullOrWhiteSpace(contentVersion) ? null : contentVersion);
+            ContentFileProblem = null;
             if (!string.IsNullOrWhiteSpace(contentFile))
             {
-                var path = Path.IsPathRooted(contentFile) ? contentFile : Path.Combine(projectPath ?? DataContentBuild.ProjectPath, contentFile);
-                var file = ContentSet.Parse(File.ReadAllText(path));
-                set.Items.AddRange(file.Items);
-                if (set.ContentVersion == null) set.ContentVersion = file.ContentVersion;
+                try
+                {
+                    var path = Path.IsPathRooted(contentFile) ? contentFile : Path.Combine(projectPath ?? DataContentBuild.ProjectPath, contentFile);
+                    var file = ContentSet.Parse(File.ReadAllText(path));
+                    set.Items.AddRange(file.Items);
+                    if (set.ContentVersion == null) set.ContentVersion = file.ContentVersion;
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is FormatException || ex is ArgumentException)
+                {
+                    ContentFileProblem = ex.Message;
+                }
             }
             return set;
         }
