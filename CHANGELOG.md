@@ -1,5 +1,44 @@
 ## Unreleased
 
+### Snapshots, offline fallback and content updates (P10 G)
+- `SourceSnapshot.CaptureAsync(context, source, fileSystem, path, format = "parquet")` writes a registered
+  source's current data to a file (Reference/CachedReference sources are read from the source; other modes
+  write their local dataset) with a `<path>.snapshot.json` sidecar: schema, rows, SHA-256, capture time. It
+  reads back with `FileConnector`. Capturing is an audited `Export`; sensitive fields need `ReadSensitive`.
+- `SourceOptions.Fallback` and `SourceOptions.PersistentCache` name snapshot files in the platform file
+  system. When the source cannot be read, a source serves its in-memory cache, else the persistent cache,
+  else the fallback, and its status becomes the new `ConnectionState.ServingFallback`, with
+  `ConnectionStatus.DataTime` (also `DataSource.DataTime`) saying when that data was fetched. The next
+  successful read returns it to `Connected`. `StatusChanged` now fires for these transitions in every mode.
+  CachedReference fills and refreshes write the persistent cache (skipped, with a diagnostic, when
+  exporting the source is not allowed). An Import/ScheduledRefresh that fails keeps local data and only
+  fills an empty target from the fallback. Local write errors and server refusals (`AccessDeniedException`)
+  are never answered from a cache or fallback.
+- Data served from a snapshot or cache is delivered in the schema queries planned against, matched by
+  field name (never by position): a field the data lacks is null, an extra one is dropped, and a different
+  type converts only without loss, otherwise a `DataTypeMismatchException` names the source and field. After
+  recovering from a fallback-derived schema, the next query plans against the live schema.
+- `ContentUpdater.CheckAsync` / `ApplyAsync` update content from a manifest URL the app supplies, through
+  the platform network transport. Manifests must be Ed25519-signed by a key in
+  `ContentUpdateOptions.TrustedKeys`; unsigned manifests are refused unless `AllowUnsigned` is set (DX D7).
+  `AllowUnsigned` gives no protection against tampering (anyone who can alter the response can serve an
+  unsigned manifest); use it only over trusted transports in development. Weak trusted keys (identity and
+  other small-order points, e.g. an all-zero placeholder) are refused with reason `bad_key`, and signatures
+  with a small-order R are rejected. The names `manifest.json` and `manifest.document.json` are reserved,
+  and cleaning up the previous version only deletes plain relative paths inside its directory under `Root`.
+  Every file's size and SHA-256 must match the signed manifest, paths must be plain relative paths, and
+  older dotted-numeric versions are refused unless `AllowDowngrade`. Files are staged under
+  `ContentUpdateOptions.Root`/version; an interrupted apply resumes with the verified files; the optional
+  `Install` step runs before the version is recorded (`ContentUpdater.Installed`). `ContentUpdater.SignManifest`
+  signs manifests in CI (the private seed comes from a secret store, never from a file).
+- `AroAro.DataCore.Security.Ed25519`: managed Ed25519 (RFC 8032) verify and sign, no native dependency;
+  tested against the RFC 8032 §7.1 vectors.
+
+### Behaviour changes — sources
+- `ConnectionState` has a new last member, `ServingFallback`; `switch` statements over it may need a case.
+- `DataSource.StatusChanged` is now raised for Reference/CachedReference/refresh sources when they lose or
+  regain the source (it was raised only by live subscriptions).
+
 ### Columnar execution (P9 A)
 - The query engine runs on column chunks of 4,096 rows: typed vectors (`long`, `double`, `decimal`, `bool`,
   timestamps; boxed for other types) with a selection vector. Scans, filters, projections, distinct,

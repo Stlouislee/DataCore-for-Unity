@@ -58,12 +58,25 @@ namespace AroAro.DataCore.Connectivity
 
         public ConnectionOptions Connection { get; set; } = new ConnectionOptions();
 
+        /// <summary>
+        /// A snapshot file (<see cref="SourceSnapshot"/>) served when the source is unreachable and there is
+        /// no newer data, e.g. <c>shipped:/snapshots/traffic.parquet</c>. Read through the platform file system.
+        /// </summary>
+        public string Fallback { get; set; }
+
+        /// <summary>
+        /// Where the last data read successfully from the source is kept between runs, e.g.
+        /// <c>persistent:/cache/traffic.parquet</c>; served (before <see cref="Fallback"/>) when the source is unreachable.
+        /// Written by CachedReference fills and by refreshes; Reference mode only reads it.
+        /// </summary>
+        public string PersistentCache { get; set; }
+
         public static SourceOptions Import(string target = null, ImportConflict ifExists = ImportConflict.Fail) => new SourceOptions { Mode = SourceMode.Import, Target = target, IfExists = ifExists };
         public static SourceOptions Live(IReadOnlyList<string> key = null) => new SourceOptions { Mode = SourceMode.LiveSubscription, Key = key, IfExists = ImportConflict.Replace };
     }
 
     /// <summary>A registered external source (SPEC §4 DataSource): connector, settings, mode, status.</summary>
-    public sealed class DataSource : IDisposable
+    public sealed partial class DataSource : IDisposable
     {
         private readonly SourceCollection _owner;
         private IDataSubscription _subscription;
@@ -84,6 +97,9 @@ namespace AroAro.DataCore.Connectivity
         public SourceMode Mode => Options.Mode;
         public DatasetRef Ref { get; }
         public ConnectionStatus Status { get; private set; } = new ConnectionStatus(ConnectionState.Disconnected);
+
+        /// <summary>When the data this source serves was fetched (from the source, a persistent cache or a fallback snapshot).</summary>
+        public DateTimeOffset? DataTime => Status.DataTime;
         public DateTimeOffset? LastRefresh { get; private set; }
         public Exception LastError { get; private set; }
 
@@ -98,7 +114,12 @@ namespace AroAro.DataCore.Connectivity
 
         internal async Task StartAsync(CancellationToken ct)
         {
-            Status = await Connector.ConnectAsync(Options.Connection, ct).ConfigureAwait(false);
+            try { Status = await Connector.ConnectAsync(Options.Connection, ct).ConfigureAwait(false); }
+            catch (Exception ex) when (HasFallback && !(ex is OperationCanceledException))
+            {
+                LastError = ex;   // offline at start: the fallback serves until the source answers
+                Status = new ConnectionStatus(ConnectionState.Failed, ex.Message);
+            }
             switch (Mode)
             {
                 case SourceMode.Reference:
@@ -260,6 +281,7 @@ namespace AroAro.DataCore.Connectivity
         public async Task RefreshAsync(ImportConflict ifExists = ImportConflict.Replace, CancellationToken ct = default)
         {
             if (Mode == SourceMode.Reference || Mode == SourceMode.CachedReference) { _querySource.Expire(); Updated?.Invoke(this); return; }
+            bool read = false;   // only a failed read (source unreachable) falls back; local write errors surface
             try
             {
                 if (Connector is FileConnector fc && fc.ReadFile(Ref) is FormatResult fr && fr.IsGraph)
@@ -281,15 +303,18 @@ namespace AroAro.DataCore.Connectivity
                     _cursor = r.Cursor ?? _cursor;
                     token = paging ? r.NextPageToken : null;
                 } while (token != null);
+                read = true;
                 _owner.Write(this, schema, rows, ifExists, ChangeOperation.Replace, null);
                 LastRefresh = DateTimeOffset.UtcNow;
                 LastError = null;
+                Fetched(schema, rows, LastRefresh.Value);
                 Updated?.Invoke(this);
             }
             catch (Exception ex) when (!(ex is OperationCanceledException))
             {
                 LastError = ex;
                 Context.Diagnostics.Record("source", "refresh failed: " + ex.Message, Name);
+                if (!read && ImportFallback(ifExists, ex)) { Updated?.Invoke(this); return; }
                 throw;
             }
         }
@@ -358,14 +383,25 @@ namespace AroAro.DataCore.Connectivity
                 if (Cached)
                 {
                     var c = Fill();
-                    foreach (var b in ColumnBatch.Slices(c.Schema, c.Rows)) yield return b;
+                    var cs = Target(c.Schema, c.Offline);
+                    foreach (var b in ColumnBatch.Slices(cs, Conform(cs, c.Schema, c.Rows).ToList())) yield return b;
                     yield break;
                 }
-                var page = Async.Wait(_src.Connector.ReadAsync(new ReadRequest(_src.Ref), ct));
+                DataResult page;
+                FormatResult offline = null;
+                try { page = Async.Wait(_src.Connector.ReadAsync(new ReadRequest(_src.Ref), ct)); _src.Reached(); }
+                catch (Exception ex) when (_src.TryFallback(ex, out offline)) { page = null; }
+                if (offline != null)
+                {
+                    var os = Target(offline.Schema, true);
+                    foreach (var b in ColumnBatch.Slices(os, Conform(os, offline.Schema, offline.Rows).ToList())) yield return b;
+                    yield break;
+                }
+                var target = Target(page.Schema, false);
                 while (true)
                 {
-                    if (page.Batches != null) foreach (var b in page.Batches) yield return b;
-                    else foreach (var b in ColumnBatch.Slices(page.Schema, page.Rows)) yield return b;
+                    if (page.Batches != null && Same(target, page.Schema)) foreach (var b in page.Batches) yield return b;
+                    else foreach (var b in ColumnBatch.Slices(target, Conform(target, page.Schema, page.Rows).ToList())) yield return b;
                     if (!Paging || page.NextPageToken == null) yield break;
                     ct.ThrowIfCancellationRequested();
                     page = Async.Wait(_src.Connector.ReadAsync(new ReadRequest(_src.Ref) { PageToken = page.NextPageToken }, ct));
@@ -374,7 +410,62 @@ namespace AroAro.DataCore.Connectivity
 
             private readonly DataSource _src;
             private Schema _schema;
-            private (DateTimeOffset At, List<object[]> Rows, Schema Schema) _cache;
+            private (DateTimeOffset At, List<object[]> Rows, Schema Schema, bool Offline) _cache;
+
+            /// <summary>The schema queries see came from a fallback; it is replaced by the live one once the source answers.</summary>
+            private bool _schemaFromFallback, _schemaStale;
+
+            /// <summary>
+            /// The schema rows are delivered in: the one queries already planned against (fixed until the source
+            /// recovers from a fallback-derived schema). Fixes it from <paramref name="from"/> when there is none.
+            /// </summary>
+            private Schema Target(Schema from, bool offline)
+            {
+                lock (this)
+                {
+                    if (_schema == null) { _schema = from; _schemaFromFallback = offline; }
+                    else if (!offline && _schemaFromFallback) _schemaStale = true;   // next query plans against the live schema
+                    return _schema;
+                }
+            }
+
+            private static bool Same(Schema a, Schema b)
+            {
+                if (ReferenceEquals(a, b)) return true;
+                if (a.Fields.Count != b.Fields.Count) return false;
+                for (int i = 0; i < a.Fields.Count; i++)
+                    if (a.Fields[i].Name != b.Fields[i].Name || !a.Fields[i].Type.Equals(b.Fields[i].Type)) return false;
+                return true;
+            }
+
+            /// <summary>
+            /// Rows of <paramref name="from"/> as rows of <paramref name="target"/>, by field name: a field the
+            /// rows lack is null, a field the target lacks is dropped, a different type converts only without loss
+            /// (otherwise <see cref="DataTypeMismatchException"/> naming the field). Live and snapshot data never
+            /// land under the wrong columns, whatever their column order.
+            /// </summary>
+            private IEnumerable<object[]> Conform(Schema target, Schema from, IEnumerable<object[]> rows)
+            {
+                if (Same(target, from)) return rows;
+                var map = target.Fields.Select(f => from.IndexOf(f.Name)).ToArray();
+                var convert = target.Fields.Select((f, i) => map[i] >= 0 && !from.Fields[map[i]].Type.Equals(f.Type)).ToArray();
+                return rows.Select(r =>
+                {
+                    var o = new object[map.Length];
+                    for (int i = 0; i < map.Length; i++)
+                    {
+                        if (map[i] < 0) continue;
+                        var v = r[map[i]];
+                        if (convert[i] && v != null)
+                        {
+                            if (!DataValues.TryNormalize(v, target.Fields[i].Type, out v, out var error))
+                                throw new DataTypeMismatchException($"Source '{_src.Name}': field '{target.Fields[i].Name}' is {from.Fields[map[i]].Type} in the data served and {target.Fields[i].Type} in the schema queries use: {error}");
+                        }
+                        o[i] = v;
+                    }
+                    return o;
+                });
+            }
 
             public ConnectorQuerySource(DataSource src) { _src = src; }
             public string Name => _src.Name;
@@ -384,36 +475,68 @@ namespace AroAro.DataCore.Connectivity
             public bool IsRemote => false;
             private bool Cached => _src.Mode == SourceMode.CachedReference;
 
-            public Schema Schema => _schema ??= Cached ? Fill().Schema : Async.Wait(_src.Connector.GetSchemaAsync(_src.Ref, CancellationToken.None));
+            public Schema Schema
+            {
+                get
+                {
+                    lock (this)
+                    {
+                        if (_schemaStale) { _schema = null; _schemaStale = false; }
+                        if (_schema != null) return _schema;
+                    }
+                    if (Cached) { var c = Fill(); return Target(c.Schema, c.Offline); }
+                    return RemoteSchema();
+                }
+            }
 
-            public void Invalidate() { _cache = default; _schema = null; }
+            private Schema RemoteSchema()
+            {
+                try { var s = Async.Wait(_src.Connector.GetSchemaAsync(_src.Ref, CancellationToken.None)); return Target(s, false); }
+                catch (Exception ex) when (_src.TryFallback(ex, out var offline)) { return Target(offline.Schema, true); }
+            }
+
+            public void Invalidate() { lock (this) { _cache = default; _schema = null; _schemaFromFallback = _schemaStale = false; _fetchedAt = null; } }
+
+            /// <summary>When the in-memory cache was read from the source (or the fallback's capture time).</summary>
+            private DateTimeOffset? _fetchedAt;
 
             /// <summary>Reads the source again on next use, keeping the old cache for offline fallback.</summary>
-            public void Expire() { if (_cache.Rows != null) _cache = (DateTimeOffset.MinValue, _cache.Rows, _cache.Schema); }
+            public void Expire() { if (_cache.Rows != null) _cache = (DateTimeOffset.MinValue, _cache.Rows, _cache.Schema, _cache.Offline); }
 
-            private (DateTimeOffset At, List<object[]> Rows, Schema Schema) Fill()
+            private (DateTimeOffset At, List<object[]> Rows, Schema Schema, bool Offline) Fill()
             {
                 var c = _cache;
                 if (c.Rows != null && DateTimeOffset.UtcNow - c.At < _src.Options.CacheTtl) return c;
                 try
                 {
                     var rows = Pages(null, null, CancellationToken.None, out var schema).ToList();
-                    _cache = (DateTimeOffset.UtcNow, rows, schema);
+                    _cache = (DateTimeOffset.UtcNow, rows, schema, false);
+                    _fetchedAt = _cache.At;
                     _src.LastRefresh = _cache.At;
+                    _src.Fetched(schema, rows, _cache.At);
                     return _cache;
                 }
-                catch (Exception ex) when (c.Rows != null && !(ex is OperationCanceledException))
+                catch (Exception ex) when (c.Rows != null && !(ex is OperationCanceledException) && !(ex is Security.AccessDeniedException))
                 {
                     // Offline: serve the last cache (SPEC §12.3 Offline Access).
                     _src.LastError = ex;
                     _src.Context.Diagnostics.Record("source", "unreachable, serving cache: " + ex.Message, _src.Name);
+                    _src.ServingOffline(ex, _fetchedAt);
                     return c;
+                }
+                catch (Exception ex) when (_src.TryFallback(ex, out var offline))
+                {
+                    // Nothing in memory: the persistent cache or the fallback snapshot. The source is tried again on next use.
+                    _cache = (DateTimeOffset.MinValue, offline.Rows, offline.Schema, true);
+                    _fetchedAt = _src.DataTime;
+                    return _cache;
                 }
             }
 
             private IEnumerable<object[]> Pages(ScalarExpr filter, long? limit, CancellationToken ct, out Schema schema)
             {
                 var first = Async.Wait(_src.Connector.ReadAsync(new ReadRequest(_src.Ref) { Filter = filter, Limit = limit }, ct));
+                if (!Cached) _src.Reached();
                 schema = first.Schema;
                 return Rest(first, filter, limit, ct);
             }
@@ -432,7 +555,12 @@ namespace AroAro.DataCore.Connectivity
                 }
             }
 
-            public IEnumerable<object[]> Scan(CancellationToken ct) => Cached ? Fill().Rows : Pages(null, null, ct, out _);
+            public IEnumerable<object[]> Scan(CancellationToken ct)
+            {
+                if (Cached) { var c = Fill(); return Conform(Target(c.Schema, c.Offline), c.Schema, c.Rows); }
+                try { var rows = Pages(null, null, ct, out var schema); return Conform(Target(schema, false), schema, rows); }
+                catch (Exception ex) when (_src.TryFallback(ex, out var offline)) { return Conform(Target(offline.Schema, true), offline.Schema, offline.Rows); }
+            }
 
             public bool CanFilter(ScalarExpr predicate)
                 => !Cached && _src.Descriptor.Can(ConnectorCapabilities.Pushdown) && _src.Connector is IPushdownConnector p && p.CanFilter(predicate);
@@ -440,9 +568,11 @@ namespace AroAro.DataCore.Connectivity
             public IEnumerable<object[]> ScanWhere(ScalarExpr predicate, long? limit, CancellationToken ct)
             {
                 if (Cached) return null;
-                var first = Async.Wait(_src.Connector.ReadAsync(new ReadRequest(_src.Ref) { Filter = predicate, Limit = limit }, ct));
+                DataResult first;
+                try { first = Async.Wait(_src.Connector.ReadAsync(new ReadRequest(_src.Ref) { Filter = predicate, Limit = limit }, ct)); _src.Reached(); }
+                catch (Exception ex) when (_src.TryFallback(ex, out _)) { return null; }   // offline: the engine filters the fallback rows from Scan
                 if (predicate != null && !first.FilterApplied) return null;   // declined at run time: the engine filters
-                return Rest(first, predicate, limit, ct);
+                return Conform(Target(first.Schema, false), first.Schema, Rest(first, predicate, limit, ct));
             }
         }
     }
