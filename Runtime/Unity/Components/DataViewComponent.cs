@@ -52,6 +52,7 @@ namespace AroAro.DataCore.UnityIntegration
         private void Attach()
         {
             if (_view != null) return;
+            if (WaitForContent(Attach)) return;      // the context's content is loading: attach to complete data, not half of it
             var ctx = Context;
             if (ctx == null) return;
             if (ctx.Views.TryGet(ViewName, out var existing)) { _view = existing; _ownsView = false; }

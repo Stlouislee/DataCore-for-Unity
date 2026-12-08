@@ -50,7 +50,7 @@ namespace AroAro.DataCore.UnityIntegration
             outputDataset = saveAs;
         }
 
-        private void Start() { if (runOnStart) Run(); }
+        private void Start() { if (runOnStart && !WaitForContent(() => Run())) Run(); }   // runs on the loaded content
         private void OnDisable() => Job?.Cancel();
 
         /// <summary>Starts a run (cancelling a previous one). Validation errors are reported through <see cref="onFailed"/>.</summary>

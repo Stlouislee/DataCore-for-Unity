@@ -119,6 +119,12 @@ your IDE shows them.
     `KeepBaseline`, `Force`, `ConnectSources`, `Connectors`), `SeedPolicy` (`IfMissing`, `Replace`, `UpgradeMerge`);
     `SeedReport` (`Status`, `Datasets`, `Conflicts`, `Migrations`, `Problems`, `Created`/`Updated`/`Skipped`),
     `SeedDatasetReport`, `SeedAction`, `SeedMigration`, `SeedStatus`, `SeedRecord`, `SeedException`.
+  - content plans (DX K7): `DataContentPlan` (`Steps`, `Policy`, `ContentVersion`, `ConnectSources`, `Add`, `RunAsync(context, options | resolve)`,
+    `ToContentSet`, `IsAsset`, `AssetMount` (`asset:/…`, content the host carries), `ToJson`/`FromJson`/`Parse`; JSON format
+    `datacore-content-plan`), `ContentStep` (`Item` (a `ContentItem`), `Policy`, `Key`, `Name`), `ContentPlanRunOptions`
+    (`FileSystem`, `SourceFileSystem`, `Resolve`, `Policy`, `Force`, `ConnectSources`, `Connectors`, `Platform`, `BatchViews`),
+    `ContentPlanReport` (`Steps`, `Succeeded`, `Problems`, `Seeds`), `ContentStepReport` (`Index`, `Status`, `Seed`, `Problems`, `Note`),
+    `ContentStepStatus` (`Applied`, `Unchanged`, `Skipped`, `Failed`).
   - internal datasets: `DatasetNames.IsInternal` / `IsHidden` / `InternalPrefix` (`AroAro.DataCore.Model`), `ProjectSaveOptions.IncludeInternal`.
 
 ## Models, quality, provenance
@@ -182,6 +188,9 @@ your IDE shows them.
   `ExecuteAsync`; `validate`, `prepare`, `cleanup`, `pack`, `snapshot`), `PlatformChecks` (`Run`, `Draw`),
   `PlatformCheck`; `DataContentBuild.BuildRoots` / `ShippedDataAssets` and `DataContentBuildOptions.DataAssets` (data assets
   shipped with the content). Menu `Tools/DataCore/Validate Content`.
+  - component content: `ComponentContent` (`InScenes([scenePaths])`, `From(scene)`: the plans of `DataContextBehaviour`s in the
+    build's scenes, declared to `DataContentBuild` through a provider; `OpenInStudioAsync(component, show)`, `ContextName`),
+    `DataContextBehaviourEditor` (the component's Inspector: `Validate(component, targetIndex)`, `Checks`, `ImportPlan`).
 
 ## Agents and Unity
 
@@ -190,10 +199,18 @@ your IDE shows them.
 - Unity (`AroAro.DataCore.UnityIntegration`):
   - `DataContextBehaviour`, `DataViewComponent`, `DataSourceComponent`, `DataStreamComponent`,
     `DataOperatorComponent`, `DataWorkspaceComponent`, `DataBatchExport`;
+  - `DataContextBehaviour` content and storage (DX K7): `Storage` (`DataStorageMode`: `Auto`, `Memory`, `LiteDb`, `Browser`),
+    `EffectiveStorage`, `ResolveStorage(mode, storageFile, platform)`, `StorageNote`; `Content` (`DataContentEntry`: `asset`,
+    `location`, `source`, `kind` (`ContentEntryKind`), `dataset`, `key`, `policy` (`ContentEntryPolicy`), `platforms`, `format`),
+    `SeedPolicy`, `ContentVersion`, `ConnectSources`, `Plan` (get/set a `DataContentPlan`), `HasContent`, `ToContentSet`,
+    `ContentStatus` (`DataContentStatus`: `NotLoaded`, `Loading`, `Ready`, `Failed`), `Ready` (a `Task`, never faults),
+    `onReady`, `onContentFailed`, `ContentReport`, `ContentProblems`, `IsLoadingContent`, `ReloadContentAsync(replace)`,
+    `RunPlanAsync(context, options)`; `DataCoreBehaviour.WaitForContent(resume)` / `ContextComponent` (components that show
+    data wait for the content);
   - bindings: `DataPropertyBinding`, `DataEntityBinding`, `DataSelectionBinding`, `DataParameterBinding`;
   - `NativeArrayConnector`, UI Toolkit data sources;
   - data assets: `DataAsset` (`Format`, `Schema`, `EdgeSchema`, `Key`, `Options`, `Ship`, `ShipIsAutomatic`, `ShippedPath`,
-    `ShippedLocation`, `Rows`, `Sample`, `Issues`, `FailedValues`, `Sha256`, `OpenRead`, `OpenShipped`, `LoadInto`),
+    `ShippedLocation`, `Rows`, `Sample`, `Issues`, `FailedValues`, `Sha256`, `OpenRead`, `OpenShipped`, `LoadInto`, `ToContentSource`),
     `ShipMode` (`Embedded`, `StreamingAssets`, `None`).
 - ECS (`AroAro.DataCore.Ecs`, assembly `AroAro.DataCore.Entities`, only with `com.unity.entities`):
   - `EntityFieldMap<T>` (typed field → `IComponentData` setters: `Float`, `Double`, `Int`, `Long`, `Bool`; `Template`);
