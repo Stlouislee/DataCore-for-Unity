@@ -84,13 +84,22 @@ namespace AroAro.DataCore.Connectivity
         public TimeSpan Delay(int attempt) => TimeSpan.FromMilliseconds(Math.Min(MaxDelay.TotalMilliseconds, InitialDelay.TotalMilliseconds * Math.Pow(Multiplier, Math.Max(0, attempt - 1))));
     }
 
-    public enum ConnectionState { Disconnected, Connecting, Connected, Reconnecting, Failed }
+    public enum ConnectionState
+    {
+        Disconnected, Connecting, Connected, Reconnecting, Failed,
+        /// <summary>The source is unreachable and a source is serving its persistent cache or fallback snapshot (<see cref="SourceOptions.Fallback"/>); <see cref="ConnectionStatus.DataTime"/> says how old the data is.</summary>
+        ServingFallback
+    }
 
     public sealed class ConnectionStatus
     {
         public ConnectionStatus(ConnectionState state, string message = null) { State = state; Message = message; }
+        public ConnectionStatus(ConnectionState state, string message, DateTimeOffset? dataTime) : this(state, message) { DataTime = dataTime; }
         public ConnectionState State { get; }
         public string Message { get; }
+
+        /// <summary>When the data being served was fetched from the source, if known (set by sources; <c>null</c> from connectors).</summary>
+        public DateTimeOffset? DataTime { get; }
         public static readonly ConnectionStatus Connected = new ConnectionStatus(ConnectionState.Connected);
     }
 

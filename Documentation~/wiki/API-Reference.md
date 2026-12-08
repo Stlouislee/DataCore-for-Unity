@@ -87,6 +87,10 @@ your IDE shows them.
   - connectors: `FileConnector`, `HttpConnector`, `SqlConnector` with `SqlDialect`, `GatewayConnector`
     with `GatewayServer`, `GatewayOperatorExecutor`;
   - `SourceOptions`, `SourceMode`, `DataSource.RefreshAsync`, `DataSource.PushChangesAsync`;
+  - offline data: `SourceOptions.Fallback` and `SourceOptions.PersistentCache` (snapshot files served when
+    the source is unreachable), `ConnectionState.ServingFallback`, `ConnectionStatus.DataTime`, `DataSource.DataTime`;
+  - snapshots: `SourceSnapshot.CaptureAsync` (a source's current data as a file plus a `.snapshot.json`
+    sidecar), `SourceSnapshot.ReadInfo`, `SnapshotInfo`;
   - formats: `IDataFormatProvider`, `ParquetFormat`;
   - messaging: `IDataTransport`, `InMemoryBroker`.
 - Streaming (`AroAro.DataCore.Streaming`): `DataStream`, `StreamOptions`, `StreamReplay`, `TimeRange`.
@@ -94,7 +98,11 @@ your IDE shows them.
   - `Workspace` and `MergeOptions`: `Checkpoint`, `Rollback`, `CompareToBase`, `Publish`, `ComputeAsync`, `SaveAsync`;
   - `DataProject`: `Save`, `Open`;
   - `ProjectExchange`: `Pack`, `Unpack` and their async forms;
-  - `InMemoryFileSystem`.
+  - `InMemoryFileSystem`;
+  - content updates: `ContentUpdater.CheckAsync`, `ApplyAsync`, `Installed`, `SignManifest`, with
+    `ContentUpdateOptions` (`TrustedKeys`, `AllowUnsigned`, `Root`, `Install` …), `ContentUpdate`,
+    `ContentApplyResult`, `InstalledContent`, `ContentUpdateException` (`Reason`), and the manifest contract
+    `IContentManifestReader` / `ContentManifestJson`, `ContentUpdateManifest`, `ContentUpdateFile`.
 
 ## Models, quality, provenance
 
@@ -107,7 +115,8 @@ your IDE shows them.
 ## Security and sync
 
 - Security (`AroAro.DataCore.Security`): `DataPrincipal`, `IIdentityProvider`, `TokenIdentityProvider`,
-  `IPolicyProvider`, `RolePolicy`, `DataAction`, `AccessDeniedException`, `AuditEntry`.
+  `IPolicyProvider`, `RolePolicy`, `DataAction`, `AccessDeniedException`, `AuditEntry`, `Ed25519`
+  (`Verify`, `Sign`, `PublicKeyFromSeed`; managed, RFC 8032).
 - Sync (`AroAro.DataCore.Sync`): `ISyncProvider`, `IArtifactSyncProvider`, `SyncServer`, `HttpSyncProvider`,
   `SyncOptions`, `ConflictPolicy`, `SyncResolution`, `SyncResult`.
 
