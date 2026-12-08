@@ -155,6 +155,7 @@ namespace AroAro.DataCore.Editor
         internal readonly List<string> _leftDirs = new List<string>();
         internal bool ManifestWritten;
         internal string ManifestSha;
+        internal string MarkerFile;
         internal byte[] PreviousManifest;
 
         internal bool Touched => _placed.Count > 0 || ManifestWritten || _dirs.Count > 0;
@@ -175,7 +176,7 @@ namespace AroAro.DataCore.Editor
                 .Set("time", Time.ToString("o", System.Globalization.CultureInfo.InvariantCulture)).Set("skipped", Skipped).Set("usedExisting", UsedExisting).Set("failed", Failed)
                 .Set("cleanedUp", CleanedUp).Set("errors", Errors).Set("warnings", Warnings).Set("issues", issues)
                 .Set("cleanupProblems", JsonNode.Array(CleanupProblems.Select(JsonNode.From)))
-                .SetIf("contentDirectory", ContentDirectory).SetIf("manifestPath", ManifestPath).Set("manifestWritten", ManifestWritten).SetIf("manifestSha256", ManifestSha)
+                .SetIf("contentDirectory", ContentDirectory).SetIf("markerPath", MarkerFile).SetIf("manifestPath", ManifestPath).Set("manifestWritten", ManifestWritten).SetIf("manifestSha256", ManifestSha)
                 .Set("placed", JsonNode.Array(_placed.Select(p => JsonNode.Object().Set("path", p.Path).Set("sha256", p.Sha256))))
                 .Set("createdDirectories", JsonNode.Array(_dirs.Select(JsonNode.From)));
             if (PreviousManifest != null) n.Set("previousManifest", Convert.ToBase64String(PreviousManifest));
@@ -191,7 +192,7 @@ namespace AroAro.DataCore.Editor
             {
                 Target = n.GetString("target"), Platform = n.GetString("platform"), Owner = n.GetString("owner"), Skipped = n.GetBoolean("skipped"),
                 UsedExisting = n.GetBoolean("usedExisting"), Failed = n.GetBoolean("failed"), CleanedUp = n.GetBoolean("cleanedUp"),
-                ContentDirectory = n.GetString("contentDirectory"), ManifestPath = n.GetString("manifestPath"),
+                ContentDirectory = n.GetString("contentDirectory"), MarkerFile = n.GetString("markerPath"), ManifestPath = n.GetString("manifestPath"),
                 ManifestWritten = n.GetBoolean("manifestWritten"), ManifestSha = n.GetString("manifestSha256"),
                 PreviousManifest = n.GetString("previousManifest") is string pm ? Convert.FromBase64String(pm) : null,
                 Manifest = n["manifest"] is JsonNode m && !m.IsNull ? ContentManifest.FromJson(m) : null
@@ -212,7 +213,8 @@ namespace AroAro.DataCore.Editor
     /// </summary>
     /// <remarks>
     /// The build never damages or leaves junk in the project: placements are recorded in <c>Library/DataCore/LastBuild.json</c>
-    /// and in a marker next to the content (<see cref="MarkerFileName"/>, so recovery works without <c>Library/</c>); a file is
+    /// and in a record beside StreamingAssets (<see cref="MarkerPath"/>: a hidden file Unity neither imports nor ships, so recovery
+    /// works without <c>Library/</c>); a file is
     /// removed only while it still has the bytes the build placed; a failed or cancelled build is cleaned up after the build,
     /// on the next editor load, or at the next build (<see cref="Recover"/>). Content prepared by <c>DataContentCli prepare</c>
     /// stays until <c>DataContentCli cleanup</c>: the build hook then uses it as it is (it places nothing and only checks it).
@@ -221,8 +223,17 @@ namespace AroAro.DataCore.Editor
     {
         public const string OwnerBuild = "build", OwnerCli = "cli", OwnerApi = "api";
 
-        /// <summary>The placement record kept in the content folder until cleanup (never listed in the manifest).</summary>
-        public const string MarkerFileName = ".datacore-placed.json";
+        /// <summary>
+        /// Where the placement record of a content folder is kept until cleanup: a hidden file next to the StreamingAssets folder
+        /// (<c>Assets/.datacore-placed-&lt;root&gt;.json</c>). Unity does not import files starting with a dot, and only StreamingAssets
+        /// is copied into a player, so the record is never shipped (a record inside StreamingAssets would be).
+        /// </summary>
+        public static string MarkerPath(string streamingAssetsPath, string root)
+        {
+            var streaming = Path.GetFullPath(streamingAssetsPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var safe = new string((root ?? "DataCore").Select(c => char.IsLetterOrDigit(c) || c == '-' || c == '_' || c == '.' ? c : '_').ToArray());
+            return Path.Combine(Path.GetDirectoryName(streaming), ".datacore-placed-" + safe + ".json");
+        }
 
         private static readonly List<ContentSet> _registered = new List<ContentSet>();
         private static readonly List<Func<IEnumerable<ContentSet>>> _providers = new List<Func<IEnumerable<ContentSet>>>();
@@ -370,6 +381,7 @@ namespace AroAro.DataCore.Editor
 
             var (_, streaming, dir) = Paths(options);
             report.ContentDirectory = dir;
+            report.MarkerFile = MarkerPath(streaming, options.Root);
             report.ManifestPath = Path.Combine(dir, ContentManifest.DefaultFileName);
             var issues = new List<PlatformIssue>(options.SetupIssues);
 
@@ -451,7 +463,7 @@ namespace AroAro.DataCore.Editor
                 foreach (var (src, dst, rel, item) in plan)
                 {
                     if (!IsInside(dir, dst)) continue;
-                    if (rel == MarkerFileName || string.Equals(rel, ContentManifest.DefaultFileName, StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(rel, ContentManifest.DefaultFileName, StringComparison.OrdinalIgnoreCase))
                     {
                         issues.Add(Issue("placement", item.Location, PlatformIssueSeverity.Error, $"'{rel}' is reserved in the content folder."));
                         continue;
@@ -474,10 +486,12 @@ namespace AroAro.DataCore.Editor
                 }
 
                 EnsureDirectory(dir, report);
-                var files = new ManagedFileSystem(dir, confined: true);
+                // Files left by an earlier build that could not be removed (e.g. locked) are not this build's content.
+                var left = new HashSet<string>(recovery.LeftFiles.Select(f => Path.GetRelativePath(dir, f.Path).Replace('\\', '/')), StringComparer.OrdinalIgnoreCase);
+                IFileSystem files = new ManagedFileSystem(dir, confined: true);
+                if (left.Count > 0) files = new HidingFileSystem(files, left);
                 var manifest = ContentManifest.Build(files, "", options.ContentVersion ?? content.ContentVersion,
                     p => platformsOf.TryGetValue(p, out var ps) && ps != null && ps.Count > 0 ? ps : null);
-                manifest.Remove(MarkerFileName);
                 report.Manifest = manifest;
                 // An earlier build's manifest was restored or removed by the recovery above, so one here is the project's own.
                 if (File.Exists(report.ManifestPath)) report.PreviousManifest = File.ReadAllBytes(report.ManifestPath);
@@ -561,14 +575,15 @@ namespace AroAro.DataCore.Editor
                     if (Directory.Exists(d) && !Directory.EnumerateFileSystemEntries(d).Any()) { Directory.Delete(d); if (File.Exists(d + ".meta")) File.Delete(d + ".meta"); }
                     else if (Directory.Exists(d) && report._leftFiles.Count > 0) report._leftDirs.Add(d);
                 });
-            if (report.ContentDirectory != null)
+            if (report.ContentDirectory != null && report.Touched)
                 Try("could not update the placement record", () =>
                 {
-                    var marker = Path.Combine(report.ContentDirectory, MarkerFileName);
+                    var marker = report.MarkerFile;
+                    if (marker == null) return;
                     if (report._leftFiles.Count > 0 && Directory.Exists(report.ContentDirectory))
                     {
                         // Keep a record of what is still ours, so a later cleanup (next build, editor load, CLI) removes it.
-                        var left = new DataContentBuildReport { Owner = report.Owner, ContentDirectory = report.ContentDirectory };
+                        var left = new DataContentBuildReport { Owner = report.Owner, ContentDirectory = report.ContentDirectory, MarkerFile = marker };
                         left._placed.AddRange(report._leftFiles);
                         left._dirs.AddRange(report._leftDirs);
                         WriteMarker(left);
@@ -593,10 +608,9 @@ namespace AroAro.DataCore.Editor
             if (!File.Exists(reportPath)) return null;
             var r = DataContentBuildReport.FromJson(JsonNode.Parse(File.ReadAllText(reportPath)));
             r.ReportPath = reportPath;
-            r.UsedExisting = false;
             Cleanup(r);
             // Without Library/ (or with an older report) the marker in the content folder still knows what was placed.
-            if (r.ContentDirectory != null) RecoverMarker(r.ContentDirectory, new List<string>(), keepCli: false);
+            if (r.MarkerFile != null) RecoverMarker(r.MarkerFile, new List<string>(), keepCli: false);
             return r;
         }
 
@@ -629,9 +643,9 @@ namespace AroAro.DataCore.Editor
             {
                 var project = Path.GetFullPath(projectPath ?? ProjectPath);
                 reportPath ??= Path.Combine(project, "Library", "DataCore", "LastBuild.json");
-                string dir = null;
+                string marker = null;
                 if (RootProblem(root ?? "DataCore") == null)
-                    dir = Path.GetFullPath(Path.Combine(streamingAssetsPath ?? Path.Combine(project, "Assets", "StreamingAssets"), root ?? "DataCore"));
+                    marker = MarkerPath(streamingAssetsPath ?? Path.Combine(project, "Assets", "StreamingAssets"), root ?? "DataCore");
                 if (File.Exists(reportPath))
                 {
                     DataContentBuildReport last = null;
@@ -645,13 +659,13 @@ namespace AroAro.DataCore.Editor
                         result.LeftFiles.AddRange(last._leftFiles.Where(f => !result.LeftFiles.Any(x => string.Equals(x.Path, f.Path, StringComparison.OrdinalIgnoreCase))));
                         result.LeftDirs.AddRange(last._leftDirs);
                         result.CleanedUp = true;
-                        if (last.ContentDirectory != null && last.ContentDirectory != dir) RecoverMarker(last.ContentDirectory, result.Problems, keepCli: false);
+                        if (last.MarkerFile != null && last.MarkerFile != marker) RecoverMarker(last.MarkerFile, result.Problems, keepCli: false);
                     }
                 }
-                if (dir != null)
+                if (marker != null)
                 {
-                    bool had = File.Exists(Path.Combine(dir, MarkerFileName));
-                    var active = RecoverMarker(dir, result.Problems, keepCli, result);
+                    bool had = File.Exists(marker);
+                    var active = RecoverMarker(marker, result.Problems, keepCli, result);
                     if (active != null) result.ActiveCli = active;
                     else if (had) result.CleanedUp = true;
                 }
@@ -660,13 +674,12 @@ namespace AroAro.DataCore.Editor
             return result;
         }
 
-        /// <summary>Cleans up from the placement record in <paramref name="dir"/>; returns the record when it is a kept CLI preparation.</summary>
-        private static DataContentBuildReport RecoverMarker(string dir, List<string> problems, bool keepCli, Recovery into = null)
+        /// <summary>Cleans up from the placement record at <paramref name="marker"/>; returns the record when it is a kept CLI preparation.</summary>
+        private static DataContentBuildReport RecoverMarker(string marker, List<string> problems, bool keepCli, Recovery into = null)
         {
-            var marker = Path.Combine(dir, MarkerFileName);
             if (!File.Exists(marker)) return null;
             DataContentBuildReport r;
-            try { r = ReadMarker(dir); }
+            try { r = ReadMarker(marker); }
             catch (Exception ex) when (ex is FormatException || ex is IOException || ex is UnauthorizedAccessException || ex is ArgumentException)
             {
                 problems.Add($"'{marker}' cannot be read ({ex.Message}); nothing removed.");
@@ -685,24 +698,26 @@ namespace AroAro.DataCore.Editor
         private static void WriteMarker(DataContentBuildReport report)
         {
             var dir = report.ContentDirectory;
-            Directory.CreateDirectory(dir);
+            var path = report.MarkerFile ?? throw new InvalidOperationException("no placement record path");
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
             string Rel(string p) => Path.GetRelativePath(dir, p).Replace('\\', '/');
-            var n = JsonNode.Object().Set("format", "datacore-placed").Set("version", 1).SetIf("owner", report.Owner)
+            var n = JsonNode.Object().Set("format", "datacore-placed").Set("version", 2).SetIf("owner", report.Owner)
+                .Set("contentDirectory", Path.GetRelativePath(Path.GetDirectoryName(path), dir).Replace('\\', '/'))
                 .Set("placed", JsonNode.Array(report._placed.Select(p => JsonNode.Object().Set("path", Rel(p.Path)).Set("sha256", p.Sha256))))
                 .Set("createdDirectories", JsonNode.Array(report._dirs.Select(d => JsonNode.From(Rel(d)))))
                 .Set("manifestWritten", report.ManifestWritten).SetIf("manifestSha256", report.ManifestSha);
             if (report.PreviousManifest != null) n.Set("previousManifest", Convert.ToBase64String(report.PreviousManifest));
-            var path = Path.Combine(dir, MarkerFileName);
             var tmp = path + ".tmp";
             File.WriteAllText(tmp, n.ToJson(indented: true));
             if (File.Exists(path)) { ClearReadOnly(path); File.Replace(tmp, path, null); }
             else File.Move(tmp, path);
         }
 
-        private static DataContentBuildReport ReadMarker(string dir)
+        private static DataContentBuildReport ReadMarker(string marker)
         {
-            var n = JsonNode.Parse(File.ReadAllText(Path.Combine(dir, MarkerFileName)));
+            var n = JsonNode.Parse(File.ReadAllText(marker));
             if (n.GetString("format") != "datacore-placed") throw new FormatException("not a DataCore placement record.");
+            var dir = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(marker), n.Required("contentDirectory").AsString()));
             string Abs(string rel)
             {
                 var full = Path.GetFullPath(Path.Combine(dir, rel));
@@ -711,7 +726,7 @@ namespace AroAro.DataCore.Editor
             }
             var r = new DataContentBuildReport
             {
-                Owner = n.GetString("owner"), ContentDirectory = dir, ManifestPath = Path.Combine(dir, ContentManifest.DefaultFileName),
+                Owner = n.GetString("owner"), ContentDirectory = dir, MarkerFile = marker, ManifestPath = Path.Combine(dir, ContentManifest.DefaultFileName),
                 ManifestWritten = n.GetBoolean("manifestWritten"), ManifestSha = n.GetString("manifestSha256"),
                 PreviousManifest = n.GetString("previousManifest") is string pm ? Convert.FromBase64String(pm) : null
             };
@@ -767,6 +782,7 @@ namespace AroAro.DataCore.Editor
 
         private static void Write(DataContentBuildReport report, bool markerToo)
         {
+            if (report.UsedExisting) return;      // the CLI's record (LastBuild.json, marker) stays as it is until its cleanup
             if (markerToo && report.Touched) WriteMarker(report);
             if (string.IsNullOrEmpty(report.ReportPath)) return;
             Directory.CreateDirectory(Path.GetDirectoryName(report.ReportPath));
@@ -873,6 +889,32 @@ namespace AroAro.DataCore.Editor
             if (recovery.ActiveCli == null && options.Content.Count == 0 && (options.DataAssets?.Count ?? 0) == 0 && options.SetupIssues.Count == 0) return null;
             return DataContentBuild.Prepare(target, options);
         }
+    }
+
+    /// <summary>A file system without some files (paths relative to its root): leftovers the manifest must not list or read.</summary>
+    internal sealed class HidingFileSystem : IFileSystem, IDirectoryListing
+    {
+        private readonly IFileSystem _inner;
+        private readonly HashSet<string> _hidden;
+        public HidingFileSystem(IFileSystem inner, HashSet<string> hidden) { _inner = inner; _hidden = hidden; }
+        private static string Norm(string p)
+        {
+            var n = (p ?? "").Replace('\\', '/');
+            while (n.StartsWith("./", StringComparison.Ordinal)) n = n.Substring(2);
+            return n == "." ? "" : n.TrimStart('/');
+        }
+        private bool Hidden(string p) => _hidden.Contains(Norm(p));
+        public bool Exists(string path) => !Hidden(path) && _inner.Exists(path);
+        public Stream OpenRead(string path) => Hidden(path) ? throw new FileNotFoundException("hidden", path) : _inner.OpenRead(path);
+        public Stream OpenWrite(string path) => _inner.OpenWrite(path);
+        public bool Delete(string path) => _inner.Delete(path);
+        public string Resolve(string path) => _inner.Resolve(path);
+        public IEnumerable<string> List(string directory, string pattern = "*")
+        {
+            var dir = Norm(directory);
+            return _inner.List(directory, pattern).Where(f => !_hidden.Contains((dir.Length == 0 ? "" : dir + "/") + Path.GetFileName(f))).ToList();
+        }
+        public IEnumerable<string> ListDirectories(string directory) => _inner is IDirectoryListing d ? d.ListDirectories(directory) : Enumerable.Empty<string>();
     }
 
     /// <summary>On editor load (delayed), undoes what a failed, cancelled or crashed build left in StreamingAssets.</summary>

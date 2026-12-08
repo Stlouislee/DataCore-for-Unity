@@ -24,6 +24,7 @@ namespace AroAro.DataCore.Tests
         private string P(params string[] parts) => Path.Combine(new[] { _project }.Concat(parts).ToArray());
         private string Shipped(params string[] parts) => Path.Combine(new[] { _project, "Assets", "StreamingAssets", "DataCore" }.Concat(parts).ToArray());
         private string LastBuild => P("Library", "DataCore", "LastBuild.json");
+        private string Marker => DataContentBuild.MarkerPath(P("Assets", "StreamingAssets"), "DataCore");
 
         private void WriteFile(string path, string text)
         {
@@ -57,7 +58,7 @@ namespace AroAro.DataCore.Tests
             return s;
         }
 
-        private bool NothingLeft() => !Directory.Exists(P("Assets", "StreamingAssets"));
+        private bool NothingLeft() => !Directory.Exists(P("Assets", "StreamingAssets")) && !File.Exists(Marker);
 
         // ── #1 read-only sources, files that cannot be removed ─────
 
@@ -121,7 +122,7 @@ namespace AroAro.DataCore.Tests
             try { Assert.IsNull(DataContentBuildProcessor.Preprocess(BuildTarget.StandaloneWindows64, empty, null, _project)); }
             finally { UnityEngine.Object.DestroyImmediate(empty); }
             Assert.IsFalse(File.Exists(Shipped("cities.csv")));
-            Assert.IsFalse(File.Exists(Shipped(DataContentBuild.MarkerFileName)));
+            Assert.IsFalse(File.Exists(Marker));
             CollectionAssert.AreEqual(before, File.ReadAllBytes(Shipped("manifest.json")), "the project's manifest is restored");
         }
 
@@ -129,8 +130,9 @@ namespace AroAro.DataCore.Tests
         public void Recovery_Works_Without_Library()
         {
             var report = DataContentBuild.Prepare(BuildTarget.StandaloneWindows64, Options(new ContentItem("shipped:/cities.csv", "Assets/Data/cities.csv")));
-            Assert.IsTrue(File.Exists(Shipped(DataContentBuild.MarkerFileName)));
-            Assert.IsNull(report.Manifest.Find(DataContentBuild.MarkerFileName), "the record is not shipped content");
+            Assert.IsTrue(File.Exists(Marker));
+            StringAssert.DoesNotStartWith(Path.GetFullPath(P("Assets", "StreamingAssets")), Path.GetFullPath(Marker), "the record is outside StreamingAssets (never shipped)");
+            StringAssert.StartsWith(".", Path.GetFileName(Marker), "hidden: Unity does not import it");
             Directory.Delete(P("Library"), true);
             var r = DataContentBuild.Recover(_project, "DataCore", keepCli: true);
             Assert.IsTrue(r.CleanedUp);
