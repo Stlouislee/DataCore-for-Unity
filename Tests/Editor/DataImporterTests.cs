@@ -299,6 +299,43 @@ namespace AroAro.DataCore.Tests
             Assert.AreEqual("explicit", DataAssets.ShippedToStreamingAssets(new string[0]).Single(e => e.AssetPath == P("cities.parquet")).Reason);
         }
 
+        [Test]
+        public void Auto_Large_Files_In_Packages_Never_Ship_Explicit_Ones_Do()
+        {
+            // A data file inside a package (this package, which the test host references as a local, writable package).
+            var package = UnityEditor.PackageManager.PackageInfo.FindForAssembly(typeof(DataAsset).Assembly);
+            Assert.IsNotNull(package);
+            var assetPath = $"Packages/{package.name}/P10EPackageTmp.jsonl";
+            var big = new StringBuilder();
+            for (int i = 0; big.Length < (1 << 20) + 1024; i++) big.Append("{\"id\":").Append(i).Append(",\"name\":\"row number ").Append(i).Append("\"}\n");
+            File.WriteAllText(Path.Combine(package.resolvedPath, "P10EPackageTmp.jsonl"), big.ToString());
+            try
+            {
+                AssetDatabase.ImportAsset(assetPath, ImportAssetOptions.ForceSynchronousImport);
+                var a = AssetDatabase.LoadAssetAtPath<DataAsset>(assetPath);
+                Assert.IsNotNull(a);
+                Assert.AreEqual(ShipMode.StreamingAssets, a.Ship);
+                Assert.IsTrue(a.ShipIsAutomatic);
+                var holder = ScriptableObject.CreateInstance<DataAssetHolder>();
+                holder.data = a;
+                AssetDatabase.CreateAsset(holder, P("pkgholder.asset"));
+                Assert.IsTrue(AssetDatabase.GetDependencies(P("pkgholder.asset"), true).Contains(assetPath), "the holder does reference it");
+                Assert.IsFalse(DataAssets.ShippedToStreamingAssets(new[] { P("pkgholder.asset") }).Any(e => e.AssetPath == assetPath), "Auto files in packages never ship");
+
+                var imp = (DataFileImporter)AssetImporter.GetAtPath(assetPath);
+                imp.shipAs = DataShipSetting.StreamingAssets;
+                Save(imp);
+                Assert.AreEqual("explicit", DataAssets.ShippedToStreamingAssets(new string[0]).Single(e => e.AssetPath == assetPath).Reason);
+            }
+            finally
+            {
+                AssetDatabase.DeleteAsset(assetPath);
+                var file = Path.Combine(package.resolvedPath, "P10EPackageTmp.jsonl");
+                if (File.Exists(file)) File.Delete(file);
+                if (File.Exists(file + ".meta")) File.Delete(file + ".meta");
+            }
+        }
+
         // ── 10E-03 ──
 
         [Test]
