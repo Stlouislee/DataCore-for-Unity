@@ -42,7 +42,7 @@ namespace AroAro.DataCore.Editor
             var all = new List<PlatformCheck>();
             if (context != null) all.AddRange(PlatformValidator.Validate(context, caps).Select(i => new PlatformCheck(Context, i)));
             options ??= DataContentBuildOptions.FromSettings(null, target);
-            if (content != null) options.Content = content;
+            if (content != null) { options.Content = content; options.DataAssets = null; }
             all.AddRange(DataContentBuild.Validate(caps, options).Select(i => new PlatformCheck(Content, i)));
             return all.OrderByDescending(c => c.Issue.Severity).ToList();
         }

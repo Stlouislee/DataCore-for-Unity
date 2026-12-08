@@ -235,40 +235,34 @@ namespace AroAro.DataCore.Tests
             finally { DataContentBuild.Unregister(set); UnityEngine.Object.DestroyImmediate(settings); }
         }
 
-        private sealed class FakeAssetList : IShippedAssetList
-        {
-            public DataContentBuildRoots Roots;
-            public List<ContentItem> Items = new List<ContentItem>();
-            public IEnumerable<ContentItem> Shipped(DataContentBuildRoots roots) { Roots = roots; return Items; }
-        }
-
         [Test]
-        public void Shipped_Data_Assets_Are_Asked_With_The_Build_Roots_And_Placed()
+        public void Data_Assets_Ship_With_The_Content_And_Unreadable_Values_Are_Reported()
         {
-            var settings = ScriptableObject.CreateInstance<DataContentSettings>();
-            var fake = new FakeAssetList();
-            var before = DataContentBuild.ShippedAssets;
+            var roots = DataContentBuild.BuildRoots(new[] { new ContentSet().Add("shipped:/cities.csv", "Assets/Data/cities.csv").Add("shipped:/x.csv", "C:/elsewhere/x.csv") },
+                new[] { "Assets/Scenes/Main.unity" });
+            CollectionAssert.AreEqual(new[] { "Assets/Scenes/Main.unity", "Assets/Data/cities.csv" }, roots, "declared project sources are build roots; outside files are not");
+
+            var asset = ScriptableObject.CreateInstance<UnityIntegration.DataAsset>();
             try
             {
-                DataContentBuild.ShippedAssets = fake;
-                var roots = new DataContentBuildRoots(new[] { "Assets/Scenes/Main.unity" }, new[] { "Assets/Resources" });
-                Assert.IsEmpty(DataContentBuild.Declared(settings, roots), "an empty ship list declares nothing: the hook stays idle");
-                Assert.IsNull(DataContentBuildProcessor.Preprocess(BuildTarget.StandaloneWindows64, settings, roots));
-
-                settings.Content.Add(new DataContentSettings.Item { location = "shipped:/cities.csv", source = "Assets/Data/cities.csv" });
-                fake.Items.Add(new ContentItem("shipped:/Data/tables/a.csv", "Assets/Data/tables/a.csv") { Format = "csv" });
-                var declared = DataContentBuild.Declared(settings, roots);
-                CollectionAssert.AreEqual(new[] { "Assets/Scenes/Main.unity" }, fake.Roots.Scenes);
-                CollectionAssert.AreEqual(new[] { "Assets/Resources" }, fake.Roots.ResourcesFolders);
-                CollectionAssert.Contains(fake.Roots.Content, "Assets/Data/cities.csv", "declared content is a root");
-                CollectionAssert.Contains(fake.Roots.All, "Assets/Scenes/Main.unity");
-
-                var report = DataContentBuild.Prepare(BuildTarget.StandaloneWindows64, new DataContentBuildOptions { Content = declared, ProjectPath = _project });
+                var so = new SerializedObject(asset);
+                so.FindProperty("_failedValues").longValue = 3;
+                so.ApplyModifiedPropertiesWithoutUndo();
+                var entry = new DataAssetShipEntry
+                {
+                    Asset = asset, AssetPath = "Assets/Data/tables/a.csv", SourceFile = P("Assets", "Data", "tables", "a.csv"),
+                    ShippedPath = "Data/tables/a.csv", Location = "shipped:/Data/tables/a.csv", Format = "csv", Reason = "explicit"
+                };
+                var options = new DataContentBuildOptions { Content = new ContentSet[0], DataAssets = new[] { entry }, ProjectPath = _project };
+                var report = DataContentBuild.Prepare(BuildTarget.StandaloneWindows64, options);
+                Assert.IsFalse(report.Skipped, "a shipped data asset is content even with nothing else declared");
                 Assert.IsTrue(File.Exists(Shipped("Data", "tables", "a.csv")));
                 Assert.IsNotNull(report.Manifest.Find("Data/tables/a.csv"));
+                Assert.That(report.Issues, Has.Some.Matches<PlatformIssue>(i => i.Kind == "format" && i.Severity == PlatformIssueSeverity.Warning && i.Message.Contains("3 values")));
                 DataContentBuild.Cleanup(report);
+                Assert.That(DataContentBuild.Validate(BuildTarget.StandaloneWindows64, options), Has.Some.Matches<PlatformIssue>(i => i.Message.Contains("load as null")));
             }
-            finally { DataContentBuild.ShippedAssets = before; UnityEngine.Object.DestroyImmediate(settings); }
+            finally { UnityEngine.Object.DestroyImmediate(asset); }
         }
 
         // ── 10F-02 Platform tab ────────────────────────────────────

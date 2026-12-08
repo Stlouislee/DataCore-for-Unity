@@ -158,7 +158,7 @@ namespace AroAro.DataCore.Editor
         {
             var options = DataContentBuildOptions.FromSettings(null, target);
             options.ProjectPath = ProjectDir(o);
-            if (One(o, "content") is string list) options.Content = new[] { ContentSet.Parse(File.ReadAllText(Full(o, list))) };
+            if (One(o, "content") is string list) { options.Content = new[] { ContentSet.Parse(File.ReadAllText(Full(o, list))) }; options.DataAssets = null; }
             if (One(o, "content-version") is string v) options.ContentVersion = v;
             if (One(o, "streaming-assets") is string sa) options.StreamingAssetsPath = Full(o, sa);
             if (One(o, "report") is string rp) options.ReportPath = Full(o, rp);
@@ -175,11 +175,11 @@ namespace AroAro.DataCore.Editor
             {
                 var options = Options(o, target);
                 var content = ContentSet.Merge(options.Content ?? DataContentBuild.Declared());
-                if (content.IsEmpty) { output.WriteLine($"{target}: no content declared."); continue; }
+                if (content.IsEmpty && (options.DataAssets?.Count ?? 0) == 0) { output.WriteLine($"{target}: no content declared."); continue; }
                 var issues = DataContentBuild.Validate(DataContentBuild.CapabilitiesFor(target), options);
                 foreach (var i in issues) output.WriteLine($"{target}: {i}");
                 int e = issues.Count(i => i.Severity == PlatformIssueSeverity.Error);
-                output.WriteLine($"{target}: {content.Items.Count} items, {e} errors, {issues.Count(i => i.Severity == PlatformIssueSeverity.Warning)} warnings.");
+                output.WriteLine($"{target}: {content.Items.Count + (options.DataAssets?.Count ?? 0)} items, {e} errors, {issues.Count(i => i.Severity == PlatformIssueSeverity.Warning)} warnings.");
                 errors += e;
             }
             return errors > 0 ? Failed : Ok;

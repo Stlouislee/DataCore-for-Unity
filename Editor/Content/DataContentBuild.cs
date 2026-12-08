@@ -47,76 +47,32 @@ namespace AroAro.DataCore.Editor
         /// <summary>Connectors registered in code, by name.</summary>
         public Func<string, IDataConnector> Connectors { get; set; }
 
-        /// <summary>The build's roots for the data-asset ship list (<see cref="DataContentBuild.ShippedAssets"/>); <c>null</c>: <see cref="DataContentBuildRoots.ForBuild"/>.</summary>
-        public DataContentBuildRoots Roots { get; set; }
+        /// <summary>
+        /// Data assets whose files ship to StreamingAssets (<see cref="Editor.DataAssets.ShippedToStreamingAssets(IEnumerable{string})"/>), placed
+        /// with the content; <see cref="FromSettings"/> fills it. <c>null</c>: none.
+        /// </summary>
+        public IReadOnlyList<DataAssetShipEntry> DataAssets { get; set; }
 
         /// <summary>Where the report goes; <c>null</c>: <c>Library/DataCore/LastBuild.json</c>; empty: not written.</summary>
         public string ReportPath { get; set; }
 
         /// <summary>The project's settings (Project Settings → DataCore) and every declared content list.</summary>
-        public static DataContentBuildOptions FromSettings(DataContentSettings settings = null, BuildTarget? target = null, DataContentBuildRoots roots = null)
+        /// <param name="buildRoots">The build's root assets for the data-asset ship list; <c>null</c>: <see cref="Editor.DataAssets.DefaultBuildRoots"/>. The sources of the declared content are always added.</param>
+        public static DataContentBuildOptions FromSettings(DataContentSettings settings = null, BuildTarget? target = null, IEnumerable<string> buildRoots = null)
         {
             settings ??= DataContentSettings.Instance;
             var caps = DataContentBuild.CapabilitiesFor(target ?? EditorUserBuildSettings.activeBuildTarget);
             DataDefinitions published = null;
             if (!string.IsNullOrWhiteSpace(settings.PublishedDefinitions))
                 published = DataDefinitions.Parse(File.ReadAllText(Path.Combine(DataContentBuild.ProjectPath, settings.PublishedDefinitions)));
+            var declared = DataContentBuild.Declared(settings);
             return new DataContentBuildOptions
             {
-                Content = DataContentBuild.Declared(settings, roots), Roots = roots, Level = settings.Level, Root = settings.Root,
+                Content = declared, DataAssets = DataContentBuild.ShippedDataAssets(declared, buildRoots), Level = settings.Level, Root = settings.Root,
                 ContentVersion = string.IsNullOrWhiteSpace(settings.ContentVersion) ? null : settings.ContentVersion,
                 Budget = settings.BudgetFor(caps), Published = published
             };
         }
-    }
-
-    /// <summary>
-    /// What a build starts from (its root assets): the enabled build scenes, the <c>Resources</c> folders and the sources of
-    /// the declared content, as project-relative paths. A data asset whose shipping is automatic ships only if these depend on it.
-    /// </summary>
-    public sealed class DataContentBuildRoots
-    {
-        public DataContentBuildRoots(IEnumerable<string> scenes = null, IEnumerable<string> resourcesFolders = null, IEnumerable<string> content = null)
-        {
-            Scenes = (scenes ?? Enumerable.Empty<string>()).ToList();
-            ResourcesFolders = (resourcesFolders ?? Enumerable.Empty<string>()).ToList();
-            Content = (content ?? Enumerable.Empty<string>()).Distinct(StringComparer.Ordinal).ToList();
-        }
-
-        public IReadOnlyList<string> Scenes { get; }
-        public IReadOnlyList<string> ResourcesFolders { get; }
-
-        /// <summary>Sources of declared content inside the project (<c>Assets/…</c>, <c>Packages/…</c>).</summary>
-        public IReadOnlyList<string> Content { get; }
-
-        /// <summary>All roots in one list (for <c>AssetDatabase.GetDependencies</c>).</summary>
-        public IReadOnlyList<string> All => Scenes.Concat(ResourcesFolders).Concat(Content).Distinct(StringComparer.Ordinal).ToList();
-
-        /// <summary>These roots plus the project-relative <paramref name="sources"/> of declared content.</summary>
-        public DataContentBuildRoots WithContent(IEnumerable<string> sources)
-            => new DataContentBuildRoots(Scenes, ResourcesFolders, Content.Concat((sources ?? Enumerable.Empty<string>())
-                .Select(x => x.Replace('\\', '/')).Where(x => x.StartsWith("Assets/", StringComparison.Ordinal) || x.StartsWith("Packages/", StringComparison.Ordinal))));
-
-        /// <summary>The enabled scenes of the build settings (or <paramref name="scenes"/>) and every <c>Resources</c> folder under <c>Assets</c>.</summary>
-        public static DataContentBuildRoots ForBuild(IEnumerable<string> scenes = null)
-        {
-            scenes ??= EditorBuildSettings.scenes.Where(s => s.enabled && !string.IsNullOrEmpty(s.path)).Select(s => s.path);
-            var resources = Directory.Exists("Assets")
-                ? Directory.GetDirectories("Assets", "Resources", SearchOption.AllDirectories).Select(d => d.Replace('\\', '/'))
-                : Enumerable.Empty<string>();
-            return new DataContentBuildRoots(scenes, resources);
-        }
-    }
-
-    /// <summary>
-    /// The contract with the data-asset importer (group E): the data assets a build with these roots ships to StreamingAssets,
-    /// as content items (<c>shipped:/…</c> location, asset file as source, format). Rules on the importer's side: an asset set to
-    /// StreamingAssets always ships; an Auto asset over 1 MB ships only if the roots depend on it; assets under <c>Packages/</c>
-    /// only when set explicitly; invalid or empty shipped paths are never listed.
-    /// </summary>
-    public interface IShippedAssetList
-    {
-        IEnumerable<ContentItem> Shipped(DataContentBuildRoots roots);
     }
 
     /// <summary>What <see cref="DataContentBuild.Prepare"/> did: issues, the files it placed and the manifest. Written as <c>LastBuild.json</c>.</summary>
@@ -240,14 +196,7 @@ namespace AroAro.DataCore.Editor
         }
 
         /// <summary>Every declared content list: Project Settings, <see cref="Register"/>ed lists and providers. Empty ones are left out.</summary>
-        public static IReadOnlyList<ContentSet> Declared(DataContentSettings settings = null) => Declared(settings, null);
-
-        /// <summary>
-        /// Every declared content list, plus the data assets that ship to StreamingAssets (<see cref="ShippedAssets"/>) for a
-        /// build whose roots are <paramref name="roots"/> (default: <see cref="DataContentBuildRoots.ForBuild"/>). The roots
-        /// always include the sources of the declared content.
-        /// </summary>
-        public static IReadOnlyList<ContentSet> Declared(DataContentSettings settings, DataContentBuildRoots roots)
+        public static IReadOnlyList<ContentSet> Declared(DataContentSettings settings = null)
         {
             settings ??= DataContentSettings.Instance;
             var all = new List<ContentSet>();
@@ -256,23 +205,39 @@ namespace AroAro.DataCore.Editor
             List<Func<IEnumerable<ContentSet>>> providers;
             lock (_providers) providers = _providers.ToList();
             foreach (var p in providers) all.AddRange(p() ?? Enumerable.Empty<ContentSet>());
-            all = all.Where(s => s != null && !s.IsEmpty).ToList();
-            var assets = ShippedAssets;
-            if (assets != null)
-            {
-                var sources = all.SelectMany(s => s.Items).Select(i => i.Source).Where(x => !string.IsNullOrEmpty(x));
-                var shipped = assets.Shipped((roots ?? DataContentBuildRoots.ForBuild()).WithContent(sources))?.Where(i => i != null).ToList();
-                if (shipped != null && shipped.Count > 0) all.Add(new ContentSet(shipped));
-            }
-            return all;
+            return all.Where(s => s != null && !s.IsEmpty).ToList();
         }
 
         /// <summary>
-        /// The data assets that ship to StreamingAssets (DX K6), asked for every build with the build's roots; <c>null</c>
-        /// when no importer is installed. Each item is a <c>shipped:/</c> location with the asset file as its source. The
-        /// data-asset importer (group E, <c>DataAssets.ShippedToStreamingAssets(roots)</c>) sets this.
+        /// The build's root assets: <paramref name="baseRoots"/> (default <see cref="DataAssets.DefaultBuildRoots"/>: enabled
+        /// scenes and <c>Resources</c> assets) plus the project sources (<c>Assets/…</c>, <c>Packages/…</c>) of <paramref name="content"/>.
         /// </summary>
-        public static IShippedAssetList ShippedAssets { get; set; }
+        public static IReadOnlyList<string> BuildRoots(IEnumerable<ContentSet> content, IEnumerable<string> baseRoots = null)
+            => (baseRoots ?? DataAssets.DefaultBuildRoots())
+                .Concat((content ?? Enumerable.Empty<ContentSet>()).Where(c => c != null).SelectMany(c => c.Items).Select(i => i.Source).Where(x => !string.IsNullOrEmpty(x))
+                    .Select(x => x.Replace('\\', '/')).Where(x => x.StartsWith("Assets/", StringComparison.Ordinal) || x.StartsWith("Packages/", StringComparison.Ordinal)))
+                .Distinct(StringComparer.Ordinal).ToList();
+
+        /// <summary>The data assets a build with this content ships to StreamingAssets (<see cref="DataAssets.ShippedToStreamingAssets(IEnumerable{string})"/> over <see cref="BuildRoots"/>).</summary>
+        public static IReadOnlyList<DataAssetShipEntry> ShippedDataAssets(IEnumerable<ContentSet> content, IEnumerable<string> baseRoots = null)
+            => DataAssets.ShippedToStreamingAssets(BuildRoots(content, baseRoots));
+
+        /// <summary>The declared content plus the data assets of <paramref name="options"/>, as one list.</summary>
+        private static ContentSet AllContent(DataContentBuildOptions options)
+        {
+            var all = ContentSet.Merge(options.Content ?? Declared());
+            foreach (var e in options.DataAssets ?? Array.Empty<DataAssetShipEntry>())
+                if (e != null && !string.IsNullOrEmpty(e.Location) && !string.IsNullOrEmpty(e.SourceFile))
+                    all.Items.Add(new ContentItem(e.Location, e.SourceFile) { Format = e.Format });
+            return all;
+        }
+
+        /// <summary>Data assets with values that cannot be read (they load as null).</summary>
+        private static IEnumerable<PlatformIssue> AssetIssues(DataContentBuildOptions options)
+            => (options.DataAssets ?? Array.Empty<DataAssetShipEntry>()).Where(e => e?.Asset != null && e.Asset.FailedValues > 0)
+                .Select(e => Issue("format", e.Location ?? e.AssetPath, PlatformIssueSeverity.Warning,
+                    $"data asset '{e.AssetPath}' has {e.Asset.FailedValues} values that cannot be read as their field's type; they load as null.",
+                    "fix the file or the field types in the importer"));
 
         /// <summary>The platform capabilities a build target has (WebGL, Android, iOS; anything else: desktop).</summary>
         public static PlatformCapabilities CapabilitiesFor(BuildTarget target)
@@ -294,10 +259,10 @@ namespace AroAro.DataCore.Editor
         {
             if (target == null) throw new ArgumentNullException(nameof(target));
             options ??= DataContentBuildOptions.FromSettings();
-            var content = ContentSet.Merge(options.Content ?? Declared());
+            var content = AllContent(options);
             if (content.IsEmpty) return Array.Empty<PlatformIssue>();
             var (project, _, dir) = Paths(options);
-            return ContentValidator.Validate(content, Files(project, dir), target, ValidationOptions(options));
+            return ContentValidator.Validate(content, Files(project, dir), target, ValidationOptions(options)).Concat(AssetIssues(options)).ToList();
         }
 
         public static IReadOnlyList<PlatformIssue> Validate(BuildTarget target, DataContentBuildOptions options = null)
@@ -314,7 +279,7 @@ namespace AroAro.DataCore.Editor
         {
             options ??= DataContentBuildOptions.FromSettings(null, target);
             var caps = CapabilitiesFor(target);
-            var content = ContentSet.Merge(options.Content ?? Declared());
+            var content = AllContent(options);
             var report = new DataContentBuildReport { Target = target.ToString(), Platform = caps.Platform };
             var items = content.Items.Where(i => i.AppliesTo(caps.Platform)).ToList();
             if (items.Count == 0) { report.Skipped = true; return report; }
@@ -332,6 +297,7 @@ namespace AroAro.DataCore.Editor
             {
                 // The budget is checked on the manifest below, which also counts content already in the folder.
                 issues.AddRange(ContentValidator.Validate(new ContentSet(items), Files(project, dir), caps, vo).Where(i => i.Kind != "budget"));
+                issues.AddRange(AssetIssues(options));
                 if (Stop(options, issues)) return Fail(report, issues, options);
             }
 
@@ -543,16 +509,17 @@ namespace AroAro.DataCore.Editor
         internal static void ValidateContentMenu()
         {
             var target = EditorUserBuildSettings.activeBuildTarget;
-            var declared = Declared();
-            if (declared.Count == 0)
+            var options = DataContentBuildOptions.FromSettings(null, target);
+            var declared = AllContent(options);
+            if (declared.IsEmpty)
             {
                 EditorUtility.DisplayDialog("DataCore content", "No content is declared (Project Settings → DataCore, DataContentBuild.Register or a provider): builds are not changed.", "OK");
                 return;
             }
-            var issues = Validate(target);
+            var issues = Validate(CapabilitiesFor(target), options);
             foreach (var i in issues) Debug.Log("[DataCore] " + i);
             int errors = issues.Count(i => i.Severity == PlatformIssueSeverity.Error), warnings = issues.Count(i => i.Severity == PlatformIssueSeverity.Warning);
-            EditorUtility.DisplayDialog("DataCore content", $"{target}: {declared.Sum(s => s.Items.Count)} items, {errors} errors, {warnings} warnings." + (issues.Count > 0 ? " Details in the Console." : ""), "OK");
+            EditorUtility.DisplayDialog("DataCore content", $"{target}: {declared.Items.Count} items, {errors} errors, {warnings} warnings." + (issues.Count > 0 ? " Details in the Console." : ""), "OK");
         }
     }
 
@@ -566,9 +533,8 @@ namespace AroAro.DataCore.Editor
 
         public int callbackOrder => 0;
 
-        // Roots: the enabled build-settings scenes (a build's report does not list its scenes before it runs), Resources folders, declared content.
-        public void OnPreprocessBuild(BuildReport report)
-            => Last = Preprocess(report.summary.platform, DataContentSettings.Instance, DataContentBuildRoots.ForBuild());
+        // Roots: the enabled build-settings scenes and Resources assets (DataAssets.DefaultBuildRoots) plus the declared content.
+        public void OnPreprocessBuild(BuildReport report) => Last = Preprocess(report.summary.platform, DataContentSettings.Instance);
 
         public void OnPostprocessBuild(BuildReport report)
         {
@@ -577,12 +543,10 @@ namespace AroAro.DataCore.Editor
         }
 
         /// <summary><c>null</c> (and no work at all) when nothing is declared.</summary>
-        internal static DataContentBuildReport Preprocess(BuildTarget target, DataContentSettings settings, DataContentBuildRoots roots = null)
+        internal static DataContentBuildReport Preprocess(BuildTarget target, DataContentSettings settings, IEnumerable<string> buildRoots = null)
         {
-            var declared = DataContentBuild.Declared(settings, roots);
-            if (declared.Count == 0) return null;
-            var options = DataContentBuildOptions.FromSettings(settings, target, roots);
-            options.Content = declared;
+            var options = DataContentBuildOptions.FromSettings(settings, target, buildRoots);
+            if (options.Content.Count == 0 && (options.DataAssets?.Count ?? 0) == 0) return null;
             return DataContentBuild.Prepare(target, options);
         }
     }

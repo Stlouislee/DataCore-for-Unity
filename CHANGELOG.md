@@ -70,9 +70,10 @@
   (`DataContentSettings`, `ProjectSettings/DataCoreContent.asset`: items or a content-list file, root, level,
   budget overrides, content version, released definitions), with `DataContentBuild.Register` or with
   `DataContentBuild.AddProvider`. The build hook is always registered and does nothing when nothing is declared.
-- `IShippedAssetList` / `DataContentBuild.ShippedAssets` and `DataContentBuildRoots` (enabled build scenes,
-  `Resources` folders, declared content sources): the build asks the data-asset importer which assets ship to
-  StreamingAssets for these roots and places them with the declared content.
+- Data assets (P10 E) ship with the content: `DataContentBuildOptions.DataAssets` (filled by `FromSettings` from
+  `DataAssets.ShippedToStreamingAssets` over `DataContentBuild.BuildRoots`: the enabled build scenes, `Resources`
+  assets and the declared content's project sources) are copied to `StreamingAssets/<Root>/<ShippedPath>` and listed in
+  the manifest; assets with `FailedValues > 0` (values that load as null) are reported as warnings.
 - `DataContentCli` for CI: `-executeMethod AroAro.DataCore.Editor.DataContentCli.Run validate|prepare|cleanup|pack|snapshot`
   with `--target`, `--content`, `--project`, `--out`, `--source` …; exit codes 0 (ok), 1 (content errors or
   failure), 2 (usage).
