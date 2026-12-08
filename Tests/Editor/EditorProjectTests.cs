@@ -150,7 +150,7 @@ namespace AroAro.DataCore.Tests
             var t = scratch.Datasets.CreateTable("cities", Schema.Builder().Key("id", DataType.Int32).Add("name", DataType.String).Build());
             t.Insert(new Dictionary<string, object> { ["id"] = 1, ["name"] = "Auckland" });
             t.Insert(new Dictionary<string, object> { ["id"] = 2, ["name"] = "Hamilton" });
-            scratch.Views.Define("city_count", Query.From("cities").Aggregate(Agg.Count("n")).Plan);
+            scratch.Views.Define("city_count", Plan.Query.From("cities").Aggregate(Agg.Count("n")).Plan);
 
             using (var p = DataContext.Create())
             {
@@ -158,11 +158,11 @@ namespace AroAro.DataCore.Tests
                 DataProject.Save(p, "Parts.dcproject", fileSystem: new ManagedFileSystem(Work));
             }
             var project = EditorDataContexts.OpenProject(Path.Combine(Work, "Parts.dcproject"));
-            project.Views.Define("part_count", Query.From("parts").Aggregate(Agg.Count("n")).Plan);   // not saved to the folder
+            project.Views.Define("part_count", Plan.Query.From("parts").Aggregate(Agg.Count("n")).Plan);   // not saved to the folder
 
             var storage = EditorDataContexts.OpenStorage(Path.Combine(Work, "device.db"));
             storage.Datasets.CreateTable("readings", Schema.Builder().Key("id", DataType.Int32).Build()).Insert(new Dictionary<string, object> { ["id"] = 1 });
-            storage.Views.Define("reading_count", Query.From("readings").Aggregate(Agg.Count("n")).Plan);
+            storage.Views.Define("reading_count", Plan.Query.From("readings").Aggregate(Agg.Count("n")).Plan);
 
             EditorUtility.RequestScriptReload();
             yield return new WaitForDomainReload();
