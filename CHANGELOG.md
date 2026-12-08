@@ -59,7 +59,8 @@
   secret query parameters, known token formats, connection-string passwords, secret-named columns and JSON
   members; values are never shown, only their length), sensitive fields shipped in the clear, and schema
   compatibility (data against its declared table; new definitions against the released ones, with the
-  migration listed).
+  migration listed). DataCore's internal datasets (`_datacore_…`) are never checked as app content, and content
+  declared to fill one is an error.
 - `DataContentBuild.Prepare(target, options)` / `Cleanup(report)` (Editor): check the declared content, copy
   each source to its `shipped:/` location under `StreamingAssets/DataCore`, write `manifest.json`, check every
   shipped file, write `Library/DataCore/LastBuild.json` and log a one-line summary. At level `Error` (default)
@@ -69,6 +70,9 @@
   (`DataContentSettings`, `ProjectSettings/DataCoreContent.asset`: items or a content-list file, root, level,
   budget overrides, content version, released definitions), with `DataContentBuild.Register` or with
   `DataContentBuild.AddProvider`. The build hook is always registered and does nothing when nothing is declared.
+- `IShippedAssetList` / `DataContentBuild.ShippedAssets` and `DataContentBuildRoots` (enabled build scenes,
+  `Resources` folders, declared content sources): the build asks the data-asset importer which assets ship to
+  StreamingAssets for these roots and places them with the declared content.
 - `DataContentCli` for CI: `-executeMethod AroAro.DataCore.Editor.DataContentCli.Run validate|prepare|cleanup|pack|snapshot`
   with `--target`, `--content`, `--project`, `--out`, `--source` …; exit codes 0 (ok), 1 (content errors or
   failure), 2 (usage).

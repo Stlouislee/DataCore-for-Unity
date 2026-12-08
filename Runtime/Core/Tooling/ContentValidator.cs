@@ -166,6 +166,11 @@ namespace AroAro.DataCore.Tooling
             issues.AddRange(Validate(defs, target, options));
             foreach (var (item, schema, filled) in data)
             {
+                if (DatasetNames.IsInternal(item.Dataset))
+                {
+                    issues.Add(new PlatformIssue("schema", item.Location, PlatformIssueSeverity.Error, $"'{item.Dataset}' is an internal DataCore dataset; content cannot fill it.", "load it into a dataset of your own"));
+                    continue;
+                }
                 if (item.Dataset == null || !defs.Tables.TryGetValue(item.Dataset, out var declared)) continue;
                 CheckAgainstDeclared(item.Location, item.Dataset, schema, filled, declared, issues);
             }
@@ -388,7 +393,7 @@ namespace AroAro.DataCore.Tooling
             if (published == null) throw new ArgumentNullException(nameof(published));
             if (current == null) throw new ArgumentNullException(nameof(current));
             var issues = new List<PlatformIssue>();
-            foreach (var kv in published.Tables.OrderBy(k => k.Key, StringComparer.Ordinal))
+            foreach (var kv in published.Tables.Where(k => !DatasetNames.IsInternal(k.Key)).OrderBy(k => k.Key, StringComparer.Ordinal))
             {
                 if (!current.Tables.TryGetValue(kv.Key, out var now))
                 {
@@ -734,9 +739,19 @@ namespace AroAro.DataCore.Tooling
                 var id = f.Path.Split('/')[1];
                 filledById[id] = (filledById.TryGetValue(id, out var any) && any) || f.Bytes > 2;
             }
+            // DataCore's own datasets (_datacore_…, e.g. seed records) are not the app's content: not checked.
+            var internalIds = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var f in files.Where(f => f.Path.StartsWith("schemas/", StringComparison.Ordinal) && f.Path.EndsWith(".json", StringComparison.Ordinal) && f.Bytes <= options.MaxReadBytes))
+                try { if (DatasetNames.IsInternal(JsonNode.Parse(Encoding.UTF8.GetString(f.Read())).GetString("name"))) internalIds.Add(Path.GetFileNameWithoutExtension(f.Path)); }
+                catch (Exception ex) when (IsDataError(ex)) { }
+            bool Internal(string path)
+            {
+                var parts = path.Split('/');
+                return parts.Length >= 2 && (parts[0] == "datasets" && internalIds.Contains(parts[1]) || parts[0] == "schemas" && internalIds.Contains(Path.GetFileNameWithoutExtension(parts[1])));
+            }
             foreach (var f in files.OrderBy(f => f.Path, StringComparer.Ordinal))
             {
-                if (f.Bytes > options.MaxReadBytes) continue;
+                if (f.Bytes > options.MaxReadBytes || Internal(f.Path)) continue;
                 var where = name + "#" + f.Path;
                 try
                 {

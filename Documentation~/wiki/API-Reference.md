@@ -180,7 +180,8 @@ your IDE shows them.
   `ToJson`/`FromJson`), `ContentValidationLevel` (`Off`, `Warn`, `Error`), `DataContentSettings` (Project
   Settings → DataCore, `ProjectSettings/DataCoreContent.asset`), `DataContentCli` (`Run` for `-executeMethod`,
   `ExecuteAsync`; `validate`, `prepare`, `cleanup`, `pack`, `snapshot`), `PlatformChecks` (`Run`, `Draw`),
-  `PlatformCheck`. Menu `Tools/DataCore/Validate Content`.
+  `PlatformCheck`, `IShippedAssetList` (`DataContentBuild.ShippedAssets`), `DataContentBuildRoots` (`Scenes`,
+  `ResourcesFolders`, `Content`, `All`, `ForBuild`, `WithContent`). Menu `Tools/DataCore/Validate Content`.
 
 ## Agents and Unity
 

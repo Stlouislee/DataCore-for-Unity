@@ -371,6 +371,25 @@ public class ContentValidatorTests
         Assert.Empty(Of(Check(new ContentSet().Add("shipped:/plain.dcpack"), fs), "sensitive"));
     }
 
+    [Fact]
+    public void Internal_Datasets_Are_Not_The_Apps_Content()
+    {
+        using var ctx = DataContext.Create();
+        using (InternalDatasets.Allow())
+            ctx.Datasets.CreateTable("_datacore_seed", People(true).Tables["people"]).Insert(new Dictionary<string, object> { ["id"] = 1L, ["email"] = "a@example.org" });
+        var (fs, _, shipped) = Files();
+        shipped.Write("seeded.dcpack", ProjectExchange.Pack(ctx, "p", new ProjectSaveOptions { IncludeInternal = true }));
+        Assert.Empty(Of(Check(new ContentSet().Add("shipped:/seeded.dcpack"), fs), "sensitive"));
+
+        var published = new DataDefinitions();
+        published.Tables["_datacore_seed"] = People(false).Tables["people"];
+        Assert.Empty(ContentValidator.CheckSchemas(published, new DataDefinitions()));
+
+        var set = new ContentSet();
+        set.Items.Add(new ContentItem("shipped:/cities.csv") { Dataset = "_datacore_seed" });
+        Assert.Single(Of(Check(set, fs), "schema", PlatformIssueSeverity.Error));
+    }
+
     // ── schema compatibility ───────────────────────────────────
 
     [Fact]
