@@ -669,3 +669,22 @@ var report = await DataSeed.ApplyAsync(app, ContentSource.Archive(shipped, "worl
 | D8 | 平台安全凭据存储（iOS Keychain / Android Keystore）是否放进包内 | 不放进主包：主包只提供接口、编辑器存储和环境变量存储；原生 Keychain/Keystore 实现作为 `Samples~` 或独立的可选包（需要原生插件，维护成本高）。 |
 | D9 | DataProject 格式升到 v2（新增连接、确定性保存） | 升级，提供 v1→v2 迁移（已有 `DataProject.Migrations` 机制）；写 v2，读 v1 和 v2。 |
 | D10 | 示例 CSV 移出 `Runtime/.../Resources` 会破坏 `CaliforniaHousingDataset` 的现有行为 | 移到 `Samples~`，示例改为从样例导入后加载；在 CHANGELOG 中说明。 |
+
+## 8. 实现与本文的差异（P10 完成后，2026-12-09）
+
+以代码为准；用户指南 `Documentation~/wiki/Shipped-And-Runtime-Data.md` 按实际 API 编写。
+
+| 本文 | 实现 |
+|---|---|
+| K7 `storage` Auto 在 WebGL 上选 Browser | 只有设置了存储文件时才选 Browser；未设置时为内存，保持旧场景行为。枚举名 `DataStorageMode` |
+| K7 `RunAsync(ctx, Func<string, ContentSource>)` 返回 `IReadOnlyList<SeedReport>` | `RunAsync(ctx, ContentPlanRunOptions \| Func<ContentStep, ContentSource>)` 返回 `ContentPlanReport` |
+| K8 `ContentValidator.Validate(plan, resolve, target, budget)` | `Validate(ContentSet, IFileSystem, target, options)`，计划用 `plan.ToContentSet()` |
+| K9 `DataContentBuild.Register(plan)`、`Plans`、`ConvertCsvToParquet` | `Register(ContentSet)`；没有 CSV→Parquet 转换 |
+| K14 `ApplyAsync(SeedOptions)` 返回 `SeedReport` | `ApplyAsync(ContentUpdateOptions)` 返回 `ContentApplyResult`；种子经 `Install = DataSeed.Installer(...)` |
+| K10/K14 WebGL 缓存用浏览器存储 | `PersistentCache` 在 WebGL 上跳过（校验器警告）；`ContentUpdater` 需显式 `FileSystem` |
+| §3.2 Studio Pack/Snapshot/Apply as seed、Create 菜单、上下文栏打开 `.dcpack` | 未做；pack/snapshot 只在 CLI。缺失挂载抛 `CapabilityNotSupportedException`（不是 `ContentNotFoundException`） |
+| K6 导入器包含 `.dcpack` | 不包含 |
+| `ReloadContentAsync` | 默认 `ContentReload.KeepUserData`（用户数据优先）；`Replace` 需显式指定 |
+
+未做的部分列在 CHECKLIST.md「P10 · 后续」。
+
