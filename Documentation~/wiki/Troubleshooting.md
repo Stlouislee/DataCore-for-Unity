@@ -41,8 +41,8 @@ message says what to do.
   `ShippedContentOptions.SimulatePlatform`.
 - **`'shipped:/…': shipped content is not mounted. Mount it first …`.** The platform has mounts, but nothing is
   mounted as `shipped` yet: the location was read before `ShippedContent.MountAsync()` finished, or after
-  `UnityHostBootstrap.InstallHost()` replaced the platform (which drops the mount). Await the mount first; install a
-  custom credential store before mounting.
+  `ShippedContent.Unmount()`. Await the mount first. `UnityHostBootstrap.InstallHost()` keeps the mounts, so a custom
+  credential store may be installed before or after mounting.
 - **`'shipped:/…' is on the 'shipped' mount, but this platform's file system has no mounts.`** The context's platform
   file system is not a `MountedFileSystem`: a host or test that installed a plain file system, or a context created
   before `MountAsync` replaced such a platform. Install a `MountedFileSystem` (or mount before creating the

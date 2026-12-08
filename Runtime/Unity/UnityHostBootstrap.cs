@@ -23,11 +23,30 @@ namespace AroAro.DataCore.UnityIntegration
         /// <summary>
         /// The credential store installed platforms get (default: one in memory, kept across <see cref="InstallHost"/>
         /// calls). The editor sets <c>EditorCredentialStore</c>; apps may set a keychain-backed one, then call <see cref="InstallHost"/>.
+        /// A store set here is the app's own: the editor's Play mode hook uses it as it is and never replaces it.
         /// </summary>
         public static ICredentialStore Credentials
         {
             get => _credentials ??= new AroAro.DataCore.Model.InMemoryCredentialStore();
-            set => _credentials = value;
+            set
+            {
+                _credentials = value;
+                AppCredentials = value != null;
+                AppCredentialsSetWhilePlaying = value != null && Application.isPlaying;
+            }
+        }
+
+        /// <summary>True when the current store was set through <see cref="Credentials"/> (not the default, not the editor's).</summary>
+        internal static bool AppCredentials { get; private set; }
+
+        /// <summary>True when the app's store was set while playing (in the editor: it belongs to that Play mode session).</summary>
+        internal static bool AppCredentialsSetWhilePlaying { get; private set; }
+
+        /// <summary>The editor installs its own stores here, so they are not taken for the app's.</summary>
+        internal static void SetEditorCredentials(ICredentialStore store)
+        {
+            _credentials = store;
+            AppCredentials = AppCredentialsSetWhilePlaying = false;
         }
 
 #if UNITY_EDITOR
@@ -46,13 +65,18 @@ namespace AroAro.DataCore.UnityIntegration
             DataCoreMainThread.Capture();
         }
 
-        /// <summary>Routes Core logging, paths and lifecycle events to Unity. Idempotent.</summary>
+        /// <summary>
+        /// Routes Core logging, paths and lifecycle events to Unity. Idempotent. Installs a new platform with the
+        /// current <see cref="Credentials"/>; its file system shares the named mounts of the platform it replaces
+        /// (<c>shipped:</c> from <see cref="ShippedContent.MountAsync"/>, app mounts), so contexts created before
+        /// and after read the same mounts.
+        /// </summary>
         public static void InstallHost()
         {
             DataCoreLog.SetSink(Write, Debug.LogException);
             DataCoreHost.PersistentDataPath = Application.persistentDataPath;
             DataCoreMainThread.RethrowUnhandled = false;
-            DataPlatform.Current = CreatePlatform();
+            DataPlatform.Current = CreatePlatform(DataPlatform.Current.FileSystem as MountedFileSystem);
             if (_hostInstalled) return;
             _hostInstalled = true;
             Application.focusChanged += OnFocusChanged;
@@ -93,8 +117,11 @@ namespace AroAro.DataCore.UnityIntegration
             }
         }
 
-        /// <summary>The Unity platform's capabilities and services (SPEC §17.1).</summary>
-        public static IDataPlatform CreatePlatform()
+        /// <summary>The Unity platform's capabilities and services (SPEC §17.1), with no named mounts yet.</summary>
+        public static IDataPlatform CreatePlatform() => CreatePlatform(null);
+
+        /// <param name="keepMountsOf">A file system whose named mounts the new one shares, or <c>null</c> for none.</param>
+        internal static IDataPlatform CreatePlatform(MountedFileSystem keepMountsOf)
         {
 #if UNITY_WEBGL && !UNITY_EDITOR
             const string name = "webgl"; const bool threads = false, files = false, sockets = false;
@@ -109,7 +136,8 @@ namespace AroAro.DataCore.UnityIntegration
             // HTTP everywhere through UnityWebRequest (the browser's rules in WebGL); secrets in Credentials (memory unless replaced).
             // Files through mounts (DX K1): plain paths and persistent:/ go to persistentDataPath; ShippedContent.MountAsync
             // adds shipped:/. WebGL has no persistent mount, so file features there still report capability_not_supported.
-            var mounts = new MountedFileSystem(files ? new ManagedFileSystem(Application.persistentDataPath) : null);
+            var persistent = files ? new ManagedFileSystem(Application.persistentDataPath) : null;
+            var mounts = keepMountsOf != null ? keepMountsOf.WithDefault(persistent) : new MountedFileSystem(persistent);
             return new DataPlatform(caps, fileSystem: mounts,
                 network: new UnityWebRequestTransport(), credentials: Credentials);
         }

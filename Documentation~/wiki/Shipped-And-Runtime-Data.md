@@ -85,14 +85,15 @@ await ShippedContent.MountAsync(new ShippedContentOptions { SimulatePlatform = "
 (default 64 MB), `Preload`, `SimulatePlatform`, `Source`, `CachePath`, `VerifyHashes` (default true), `MountName`
 (default `shipped`) and `Install` (default true: mount on `DataPlatform.Current`). Call it from the main thread.
 Contexts created before it see the mount too, because it is added to the host's `MountedFileSystem`, which they
-share. Two things replace that file system, and after either, new contexts no longer see `shipped:` and
-`ShippedContent.IsMounted` turns false:
+share.
 
-- `UnityHostBootstrap.InstallHost()` creates a new platform with a new `MountedFileSystem` that has only the
-  persistent mount. If you install your own credential store ([below](#secrets-keys-in-content-values-in-a-credential-store)),
-  do it before you mount anything.
-- On a host whose file system is not a `MountedFileSystem`, `MountAsync` replaces `DataPlatform.Current` itself, so
-  mount before you create contexts.
+- `UnityHostBootstrap.InstallHost()` creates a new platform, but its `MountedFileSystem` shares the named mounts of
+  the one it replaces (`MountedFileSystem.WithDefault`). `shipped:` and your own mounts stay, `ShippedContent.IsMounted`
+  stays true, and contexts created before and after the call read the same mounts. A mount or `Unmount` made later
+  is seen by all of them. So you can install your own credential store
+  ([below](#secrets-keys-in-content-values-in-a-credential-store)) before or after mounting.
+- On a host whose file system is not a `MountedFileSystem`, `MountAsync` replaces `DataPlatform.Current` itself.
+  Contexts created before that cannot read `shipped:`, so mount before you create contexts.
 
 | Platform | How the content is read | What `Materialize.Auto` chooses |
 | --- | --- | --- |
@@ -301,9 +302,10 @@ var checks = new ContentValidationOptions { Credentials = store };          // t
 | `InMemoryCredentialStore` | Memory | Players by default, tests |
 | Your own `ICredentialStore` | For example the iOS Keychain or the Android Keystore; not in the package (decision D8). Set `UnityHostBootstrap.Credentials`, then call `UnityHostBootstrap.InstallHost()`, early (see below) | Players that must keep secrets |
 
-**Install your own store first.** `InstallHost()` builds a new `DataPlatform` (and a new `MountedFileSystem`
-without `shipped:`). Contexts created earlier keep the old platform and its store, and a `shipped:` mount made
-earlier is gone for new contexts. So set it before any content is mounted or any context is created, for example:
+**Install your own store first.** `InstallHost()` builds a new `DataPlatform` with the store. It keeps the mounts,
+`shipped:` included, but contexts created earlier keep the old platform and its store. So set it before any context
+is created, for example in `BeforeSceneLoad`. In the editor, Play mode keeps a store you set this way: it gets a
+`PlayModeCredentialStore` only while the store is the editor's own.
 
 ```csharp
 // Unity
@@ -311,7 +313,7 @@ earlier is gone for new contexts. So set it before any content is mounted or any
 static void UseKeychain()
 {
     UnityHostBootstrap.Credentials = new MyKeychainStore();            // your ICredentialStore
-    UnityHostBootstrap.InstallHost();                                  // before ShippedContent.MountAsync and any context
+    UnityHostBootstrap.InstallHost();                                  // before any context; mounts are kept
 }
 ```
 

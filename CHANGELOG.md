@@ -1,5 +1,12 @@
 ## Unreleased
 
+### Fixes
+- `UnityHostBootstrap.InstallHost()` keeps the mounts of the platform it replaces: the new `MountedFileSystem` shares
+  the old one's named mounts (new `MountedFileSystem.WithDefault`, `SharesMountsWith`), so `shipped:` and app mounts
+  stay, `ShippedContent.IsMounted` stays true, and contexts created before and after read the same mounts. In the
+  editor, the Play mode hook no longer replaces a credential store the app set itself (`EnteredPlayMode` comes after
+  `BeforeSceneLoad`, Awake, Start and the first Update); only the editor's own store is wrapped in a `PlayModeCredentialStore`.
+
 ### Documentation (P10 H)
 - Wiki: new page *Shipped and Runtime Data* (随包数据与运行时数据): the capabilities (mounts, `ShippedContent`, manifests,
   seeds and their policies, content plans, `ContentValidator` and the secret rules, credential stores, snapshots and
