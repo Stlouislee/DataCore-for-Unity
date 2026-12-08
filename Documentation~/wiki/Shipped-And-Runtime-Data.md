@@ -91,7 +91,12 @@ share.
   the one it replaces (`MountedFileSystem.WithDefault`). `shipped:` and your own mounts stay, `ShippedContent.IsMounted`
   stays true, and contexts created before and after the call read the same mounts. A mount or `Unmount` made later
   is seen by all of them. So you can install your own credential store
-  ([below](#secrets-keys-in-content-values-in-a-credential-store)) before or after mounting.
+  ([below](#secrets-keys-in-content-values-in-a-credential-store)) before or after mounting. It adopts the mounts of
+  whatever `MountedFileSystem` `DataPlatform.Current` has; for a platform with no mounts, set
+  `DataPlatform.Current = UnityHostBootstrap.CreatePlatform()`.
+- **Each session starts without mounts.** The player start, and in the editor each start and end of Play mode, install
+  a platform with no mounts and clear `ShippedContent.Current`, even without a domain reload. Mount in
+  `BeforeSceneLoad` or later; mounts made then survive the editor's entry into Play mode.
 - On a host whose file system is not a `MountedFileSystem`, `MountAsync` replaces `DataPlatform.Current` itself.
   Contexts created before that cannot read `shipped:`, so mount before you create contexts.
 
@@ -304,8 +309,9 @@ var checks = new ContentValidationOptions { Credentials = store };          // t
 
 **Install your own store first.** `InstallHost()` builds a new `DataPlatform` with the store. It keeps the mounts,
 `shipped:` included, but contexts created earlier keep the old platform and its store. So set it before any context
-is created, for example in `BeforeSceneLoad`. In the editor, Play mode keeps a store you set this way: it gets a
-`PlayModeCredentialStore` only while the store is the editor's own.
+is created, for example in `BeforeSceneLoad`. In the editor, Play mode keeps a store you set this way, and one you
+set in edit mode. Only the editor's own store, or an `EditorCredentialStore` you set in edit mode, is wrapped in a
+`PlayModeCredentialStore`, so runtime writes never reach EditorPrefs. A store set while playing ends with Play mode.
 
 ```csharp
 // Unity

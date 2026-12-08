@@ -72,26 +72,38 @@ namespace AroAro.DataCore.Editor
             if (!_watching)
             {
                 _watching = true;
-                EditorApplication.playModeStateChanged += s =>
-                {
-                    if (s == PlayModeStateChange.ExitingEditMode || s == PlayModeStateChange.EnteredPlayMode) Install(true);
-                    else if (s == PlayModeStateChange.EnteredEditMode) Install(false);
-                };
+                EditorApplication.playModeStateChanged += OnPlayModeStateChanged;
             }
-            if (UnityHostBootstrap.AppCredentials)
+            var current = UnityHostBootstrap.Credentials;
+            // A store the app set itself (e.g. in BeforeSceneLoad, which runs before EnteredPlayMode) is used as it is,
+            // except an EditorCredentialStore set in edit mode, which Play mode wraps so runtime writes stay in memory.
+            // A store set while playing ends with Play mode: the editor's store comes back in edit mode.
+            if (UnityHostBootstrap.AppCredentials && !(playing && !UnityHostBootstrap.AppCredentialsSetWhilePlaying && current is EditorCredentialStore))
             {
-                // A store the app set itself (e.g. in BeforeSceneLoad, which runs before EnteredPlayMode): use it as it is.
-                // Only one set while playing ends with Play mode; the editor's store comes back in edit mode.
                 if (playing || !UnityHostBootstrap.AppCredentialsSetWhilePlaying) return;
                 UnityHostBootstrap.SetEditorCredentials(new EditorCredentialStore());
                 UnityHostBootstrap.InstallHost();                                  // keeps the mounts
                 return;
             }
-            var current = UnityHostBootstrap.Credentials;
             if (playing ? current is PlayModeCredentialStore : current is EditorCredentialStore) return;
             var editor = current is PlayModeCredentialStore p ? p.Persistent : current as EditorCredentialStore ?? new EditorCredentialStore();
             UnityHostBootstrap.SetEditorCredentials(playing ? new PlayModeCredentialStore(editor) : editor);
             UnityHostBootstrap.InstallHost();                                      // keeps the mounts
+        }
+
+        /// <summary>
+        /// Entering Play mode: the Play mode store (the mounts made so far, e.g. in BeforeSceneLoad and Awake, stay).
+        /// Back in edit mode: the editor's store, and a session with no mounts, so Play mode content does not leak into
+        /// the Studio or the next Play session.
+        /// </summary>
+        internal static void OnPlayModeStateChanged(PlayModeStateChange s)
+        {
+            if (s == PlayModeStateChange.ExitingEditMode || s == PlayModeStateChange.EnteredPlayMode) Install(true);
+            else if (s == PlayModeStateChange.EnteredEditMode)
+            {
+                Install(false);
+                UnityHostBootstrap.ResetSession();
+            }
         }
 
         private static bool _watching;

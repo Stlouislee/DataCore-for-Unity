@@ -116,34 +116,53 @@ namespace AroAro.DataCore.Tests
         /// The order Unity raises Play mode events in, recorded by <see cref="PlayModeOrderProbe"/>; an app store set in
         /// <c>BeforeSceneLoad</c> and a mount made in a component's Awake must both survive <c>EnteredPlayMode</c>,
         /// whose editor hook (<c>EditorCredentialStore.Install</c>) used to replace the store and the platform.
+        /// The probe acts only when this test is selected (<see cref="PlayModeOrderProbe.Arm"/> runs before Play mode).
         /// </summary>
-        [UnityTest]
+        [UnityTest, PrebuildSetup(typeof(PlayModeOrderProbe.Arm))]
         public IEnumerator An_App_Store_Set_In_BeforeSceneLoad_And_An_Awake_Mount_Survive_EnteredPlayMode()
         {
-            float until = Time.realtimeSinceStartup + 10;
-            while (!PlayModeOrderProbe.EnteredPlayMode && Time.realtimeSinceStartup < until) yield return null;
-            for (int i = 0; i < 3; i++) yield return null;
-            Debug.Log("DataCore Play mode order: " + string.Join(" < ", PlayModeOrderProbe.Events));
-            Assert.IsTrue(PlayModeOrderProbe.EnteredPlayMode, "EnteredPlayMode was not raised");
-            Assert.IsNotNull(PlayModeOrderProbe.AppStore, "the BeforeSceneLoad hook did not run");
-            int before = PlayModeOrderProbe.Events.FindIndex(e => e.StartsWith("BeforeSceneLoad"));
-            int entered = PlayModeOrderProbe.Events.FindIndex(e => e.StartsWith("EnteredPlayMode"));
-            Assert.Less(before, entered, "BeforeSceneLoad runs before EnteredPlayMode (the case this guards)");
-            Assert.AreSame(PlayModeOrderProbe.AppStore, UnityHostBootstrap.Credentials, "the app's store was replaced");
-            Assert.AreSame(PlayModeOrderProbe.AppStore, DataPlatform.Current.Credentials);
-            Assert.IsTrue(DataPlatform.Current.FileSystem.Exists("dc-probe-awake:/awake.txt"), "the mount made in Awake was dropped");
-            Assert.IsTrue(DataPlatform.Current.FileSystem.Exists("dc-probe-scene:/scene.txt"), "the mount made after the scene loaded was dropped");
+            try
+            {
+                float until = Time.realtimeSinceStartup + 10;
+                while (!PlayModeOrderProbe.EnteredPlayMode && Time.realtimeSinceStartup < until) yield return null;
+                for (int i = 0; i < 3; i++) yield return null;
+                Debug.Log("DataCore Play mode order: " + string.Join(" < ", PlayModeOrderProbe.Events));
+                Assert.IsTrue(PlayModeOrderProbe.EnteredPlayMode, "EnteredPlayMode was not raised");
+                Assert.IsNotNull(PlayModeOrderProbe.AppStore, "the BeforeSceneLoad hook did not run");
+                int before = PlayModeOrderProbe.Events.FindIndex(e => e.StartsWith("BeforeSceneLoad"));
+                int entered = PlayModeOrderProbe.Events.FindIndex(e => e.StartsWith("EnteredPlayMode"));
+                Assert.Less(before, entered, "BeforeSceneLoad runs before EnteredPlayMode (the case this guards)");
+                Assert.AreSame(PlayModeOrderProbe.AppStore, UnityHostBootstrap.Credentials, "the app's store was replaced");
+                Assert.AreSame(PlayModeOrderProbe.AppStore, DataPlatform.Current.Credentials);
+                Assert.IsTrue(DataPlatform.Current.FileSystem.Exists("dc-probe-awake:/awake.txt"), "the mount made in Awake was dropped");
+                Assert.IsTrue(DataPlatform.Current.FileSystem.Exists("dc-probe-scene:/scene.txt"), "the mount made after the scene loaded was dropped");
+            }
+            finally { PlayModeOrderProbe.CleanUp(); }
         }
 #endif
     }
 
 #if UNITY_EDITOR
-    /// <summary>Records when Unity raises Play mode events, and acts as an app would at each of them.</summary>
+    /// <summary>
+    /// Records when Unity raises Play mode events, and acts as an app would at each of them. Inert unless armed by
+    /// <see cref="Arm"/> (the PrebuildSetup of its test), so manual Play mode and other tests are not affected.
+    /// </summary>
     internal static class PlayModeOrderProbe
     {
+        private const string ArmedKey = "AroAro.DataCore.Tests.PlayModeOrderProbe";
         public static readonly List<string> Events = new List<string>();
         public static bool EnteredPlayMode;
         public static ICredentialStore AppStore;
+        private static GameObject _go;
+
+        /// <summary>Arms the probe for the next Play mode (a SessionState key survives the domain reload).</summary>
+        public sealed class Arm : IPrebuildSetup, IPostBuildCleanup
+        {
+            public void Setup() => UnityEditor.SessionState.SetBool(ArmedKey, true);
+            public void Cleanup() => UnityEditor.SessionState.EraseBool(ArmedKey);
+        }
+
+        private static bool Armed => UnityEditor.SessionState.GetBool(ArmedKey, false);
 
         private static void Log(string e) => Events.Add($"{e} (frame {Time.frameCount})");
 
@@ -151,32 +170,57 @@ namespace AroAro.DataCore.Tests
         private static void Watch()
             => UnityEditor.EditorApplication.playModeStateChanged += s =>
             {
-                if (s != UnityEditor.PlayModeStateChange.EnteredPlayMode) return;
+                if (s != UnityEditor.PlayModeStateChange.EnteredPlayMode || !Armed) return;
                 Log("EnteredPlayMode");
                 EnteredPlayMode = true;
             };
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-        private static void Reset() { Events.Clear(); EnteredPlayMode = false; AppStore = null; Log("SubsystemRegistration"); }
+        private static void Reset()
+        {
+            Events.Clear(); EnteredPlayMode = false; AppStore = null; _go = null;
+            if (Armed) Log("SubsystemRegistration");
+        }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
         private static void BeforeSceneLoad()
         {
+            if (!Armed) return;
             Log("BeforeSceneLoad");
             AppStore = new ForwardingStore(UnityHostBootstrap.Credentials);   // the app's own store (here: over the editor's)
             UnityHostBootstrap.Credentials = AppStore;
             UnityHostBootstrap.InstallHost();
-            UnityEngine.SceneManagement.SceneManager.sceneLoaded += (scene, _) => Log($"sceneLoaded '{scene.name}'");
-            var go = new GameObject("dc-play-order-probe");
-            UnityEngine.Object.DontDestroyOnLoad(go);
-            go.AddComponent<PlayModeOrderProbeBehaviour>();
+            UnityEngine.SceneManagement.SceneManager.sceneLoaded += OnSceneLoaded;
+            _go = new GameObject("dc-play-order-probe");
+            UnityEngine.Object.DontDestroyOnLoad(_go);
+            _go.AddComponent<PlayModeOrderProbeBehaviour>();
         }
+
+        private static void OnSceneLoaded(UnityEngine.SceneManagement.Scene scene, UnityEngine.SceneManagement.LoadSceneMode _)
+            => Log($"sceneLoaded '{scene.name}'");
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         private static void AfterSceneLoad()
         {
+            if (!Armed) return;
             Log("AfterSceneLoad (scene Awake/OnEnable done)");
             Mount("dc-probe-scene", "scene.txt");
+        }
+
+        /// <summary>Disarms the probe and undoes what it did: its mounts, its GameObject and its credential store.</summary>
+        public static void CleanUp()
+        {
+            UnityEditor.SessionState.EraseBool(ArmedKey);
+            UnityEngine.SceneManagement.SceneManager.sceneLoaded -= OnSceneLoaded;
+            if (DataPlatform.Current.FileSystem is MountedFileSystem m) { m.Unmount("dc-probe-awake"); m.Unmount("dc-probe-scene"); }
+            if (_go != null) UnityEngine.Object.Destroy(_go);
+            _go = null;
+            if (AppStore is ForwardingStore f && ReferenceEquals(UnityHostBootstrap.Credentials, f))
+            {
+                UnityHostBootstrap.SetEditorCredentials(f.Inner);            // the editor's Play mode store it wrapped
+                UnityHostBootstrap.InstallHost();
+            }
+            AppStore = null;
         }
 
         internal static void Mount(string name, string file)
@@ -190,6 +234,7 @@ namespace AroAro.DataCore.Tests
         {
             private readonly ICredentialStore _inner;
             public ForwardingStore(ICredentialStore inner) { _inner = inner; }
+            public ICredentialStore Inner => _inner;
             public bool TryGet(string key, out string secret) => _inner.TryGet(key, out secret);
             public void Set(string key, string secret) => _inner.Set(key, secret);
             public bool Remove(string key) => _inner.Remove(key);

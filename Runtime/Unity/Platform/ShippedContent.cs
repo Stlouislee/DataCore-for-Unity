@@ -179,6 +179,9 @@ namespace AroAro.DataCore.UnityIntegration
             return fs;
         }
 
+        /// <summary>Forgets the content of the previous session (the host's new platform has no mounts).</summary>
+        internal static void ResetSession() => Current = null;
+
         /// <summary>Removes the mount installed by <see cref="MountAsync"/>.</summary>
         public static bool Unmount()
         {

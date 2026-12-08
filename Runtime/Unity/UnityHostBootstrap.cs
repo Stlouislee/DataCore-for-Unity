@@ -40,7 +40,7 @@ namespace AroAro.DataCore.UnityIntegration
         internal static bool AppCredentials { get; private set; }
 
         /// <summary>True when the app's store was set while playing (in the editor: it belongs to that Play mode session).</summary>
-        internal static bool AppCredentialsSetWhilePlaying { get; private set; }
+        internal static bool AppCredentialsSetWhilePlaying { get; set; }
 
         /// <summary>The editor installs its own stores here, so they are not taken for the app's.</summary>
         internal static void SetEditorCredentials(ICredentialStore store)
@@ -57,7 +57,7 @@ namespace AroAro.DataCore.UnityIntegration
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void InstallAtRuntime()
         {
-            InstallHost();
+            ResetSession();
 #if UNITY_WEBGL && !UNITY_EDITOR
             DataCoreScheduler.UseInline();
 #endif
@@ -66,17 +66,37 @@ namespace AroAro.DataCore.UnityIntegration
         }
 
         /// <summary>
+        /// Starts a session with no named mounts: a new platform over a new mount table, and no
+        /// <see cref="ShippedContent.Current"/>. Runs when the player (or Play mode) starts and, in the editor, when
+        /// Play mode ends, so mounts never leak from one session into the next (with or without a domain reload).
+        /// Platforms and contexts made earlier keep their own mount table.
+        /// </summary>
+        internal static void ResetSession()
+        {
+            ShippedContent.ResetSession();
+            InstallHost(keepMounts: false);
+        }
+
+        /// <summary>
         /// Routes Core logging, paths and lifecycle events to Unity. Idempotent. Installs a new platform with the
         /// current <see cref="Credentials"/>; its file system shares the named mounts of the platform it replaces
         /// (<c>shipped:</c> from <see cref="ShippedContent.MountAsync"/>, app mounts), so contexts created before
         /// and after read the same mounts.
         /// </summary>
-        public static void InstallHost()
+        /// <remarks>
+        /// The mounts adopted are those of whatever <c>MountedFileSystem</c> <see cref="DataPlatform.Current"/> has,
+        /// including one a test or another host installed. For a platform with no named mounts, set
+        /// <c>DataPlatform.Current = UnityHostBootstrap.CreatePlatform()</c> instead. Each player start and, in the
+        /// editor, each Play mode start and end begins with no mounts.
+        /// </remarks>
+        public static void InstallHost() => InstallHost(keepMounts: true);
+
+        private static void InstallHost(bool keepMounts)
         {
             DataCoreLog.SetSink(Write, Debug.LogException);
             DataCoreHost.PersistentDataPath = Application.persistentDataPath;
             DataCoreMainThread.RethrowUnhandled = false;
-            DataPlatform.Current = CreatePlatform(DataPlatform.Current.FileSystem as MountedFileSystem);
+            DataPlatform.Current = CreatePlatform(keepMounts ? DataPlatform.Current.FileSystem as MountedFileSystem : null);
             if (_hostInstalled) return;
             _hostInstalled = true;
             Application.focusChanged += OnFocusChanged;
