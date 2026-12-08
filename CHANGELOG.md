@@ -156,6 +156,52 @@
 - `context.Sources.TestAsync` gives a `FileConnector` the context's formats, so a following
   `DiscoverAsync` recognises files (it threw before).
 
+### Data seeding (P10 C)
+- `DataSeed.ApplyAsync(context, ContentSource, SeedOptions)` loads content into an **existing** context
+  (first launch, app update, downloaded content). `ContentSource` takes a project folder (`Project`), a
+  `.dcpack` (`Archive`, from a file system, a location such as `shipped:world.dcpack`, or bytes), a
+  definitions document (`Definitions`) or one data file (`File`, with optional key fields); `Detect` picks
+  the kind from the path, `Named` renames it (names cannot contain `/` or `\`). Content is opened in a
+  scratch context with its sources detached: seeding never connects a source or uses a credential unless
+  `SeedOptions.ConnectSources`.
+- The user's data wins (DX D4). `SeedPolicy.IfMissing` (default) creates datasets the context lacks;
+  `Replace` replaces them; `UpgradeMerge` (explicit) is a three-way merge with the seed applied last time
+  as base, the context as target and the new seed as source, reusing `MergeOptions`/`ConflictPolicy`/
+  `MergeConflict`; conflicts default to `PreferTarget`. Under every policy a dataset this source seeded
+  before and the user removed is not re-created (only `Replace` or `Force` re-creates it).
+- Schemas merge three-way too: fields the seed added are added (unless the user removed them), fields only
+  the seed converted are converted, fields the seed removed are removed only when the user has no data in
+  them (otherwise a conflict), fields the user added stay, a type changed on both sides is a conflict.
+  Without the previous seed's schema no field of the context is removed. Changes are reported in
+  `SeedReport.Migrations`.
+- Rows: rows the user deleted are not brought back. With the default `KeepBaseline`, the base is a copy of
+  the seeded values in `_datacore_seed/{source}/{dataset}` (one per dataset, updated in place); without it
+  the record keeps the seeded schemas and a hash of each delivered row key, so deletions are still known
+  (`SeedDatasetReport.KeptDeleted`), and rows that differ are conflicts.
+- All or nothing: schema changes, rows, unique values and masked fields are planned and checked in memory;
+  then existing datasets, their schema changes and the merge bases are written in **one transaction**
+  (new datasets are created just before it and removed again if it fails). A blocked seed (unresolved
+  conflict, unconvertible value, changed key, graph schema change, a keyless table whose rows collide)
+  writes and records nothing. A seed row that takes a unique value a user row holds is a conflict settled
+  by policy (by default the seed's row is skipped).
+- Idempotent across restarts: each source's fingerprint and the options that decide the outcome are
+  recorded in the internal dataset `_datacore_seed` (`DataSeed.Recorded`, `Records`, `Forget`); an
+  unchanged seed writes nothing. Project and pack fingerprints ignore what changes on every save (save
+  time, project name, DataCore version, dataset ids, lineage, workspace histories).
+- `SeedReport`: per dataset (`SeedDatasetReport`) the action and rows inserted, updated, deleted, kept,
+  kept-deleted and conflicted; conflicts, migrations, problems, fingerprints and `Status` (`Applied`,
+  `Unchanged`, `Blocked`).
+- Seeding is a write under the security policy (it needs `Write` on `_datacore_seed`, `Create`/`Write` on
+  the datasets it touches) and is audited (kind `seed`). Sensitive values masked for the acting principal
+  are never overwritten with nothing (`SeedDatasetReport.MaskedKept`).
+- `DataSeed.Installer(context, "world.dcpack", options)` is a ready-made `ContentUpdateOptions.Install`
+  step: it seeds the downloaded content with its version, and a blocked seed throws `SeedException` so the
+  update is not recorded as installed.
+- Internal datasets: `DatasetNames.IsInternal` (prefix `_datacore_`) and `DatasetNames.IsHidden` (prefix
+  `_`). Internal datasets are not saved or packed (`ProjectSaveOptions.IncludeInternal` to include them),
+  not in the catalog, Studio lists or the agent `list_datasets` tool, and cannot be written, created or
+  dropped through the public API (`AccessDeniedException`).
+
 ### Columnar execution (P9 A)
 - The query engine runs on column chunks of 4,096 rows: typed vectors (`long`, `double`, `decimal`, `bool`,
   timestamps; boxed for other types) with a selection vector. Scans, filters, projections, distinct,

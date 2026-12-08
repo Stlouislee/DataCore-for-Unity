@@ -173,7 +173,7 @@ namespace AroAro.DataCore.Editor.Studio
             _op = EditorGUILayout.Popup("Operator", Math.Min(_op, ops.Length - 1), ops.Select(o => $"{o.Domain}/{o.Name}").ToArray());
             var d = ops[Math.Min(_op, ops.Length - 1)];
             EditorGUILayout.LabelField(d.Description ?? "", EditorStyles.wordWrappedMiniLabel);
-            var sources = s.Context.Datasets.All.Select(x => x.Name).Concat(s.Context.Views.All.Select(x => x.Name)).OrderBy(x => x).ToArray();
+            var sources = s.Context.Datasets.All.Where(x => !AroAro.DataCore.Model.DatasetNames.IsInternal(x.Name)).Select(x => x.Name).Concat(s.Context.Views.All.Select(x => x.Name)).OrderBy(x => x).ToArray();
             foreach (var port in d.Inputs)
             {
                 _inputs.TryGetValue(port.Name, out var cur);

@@ -350,6 +350,7 @@ namespace AroAro.DataCore.Model
         internal void Write(Dataset dataset, ChangeOperation operation, WriteOptions options, Action<WriteScope> stage)
         {
             dataset.ThrowIfDropped();
+            InternalDatasets.Check(dataset.Name, "written");
             Security.Demand(AroAro.DataCore.Security.DataAction.Write, "dataset", dataset.Name, audit: true);
             var tx = CurrentTransaction;
             if (tx != null)
@@ -749,6 +750,7 @@ namespace AroAro.DataCore.Model
             if (_context.CurrentTransaction != null)
                 throw new InvalidOperationException("Datasets cannot be created inside a transaction; create them first.");
             if (_context.TryGetDataset(name, out _)) throw new InvalidOperationException($"A dataset named '{name}' already exists.");
+            InternalDatasets.Check(name, "created");
             _context.Security.Demand(AroAro.DataCore.Security.DataAction.Create, "dataset", name, audit: true);
         }
 
@@ -776,6 +778,7 @@ namespace AroAro.DataCore.Model
         public bool Drop(string name)
         {
             _context.ThrowIfDisposed();
+            InternalDatasets.Check(name, "dropped");
             if (_context.TryGetDataset(name, out _)) _context.Security.Demand(AroAro.DataCore.Security.DataAction.Drop, "dataset", name, audit: true);
             if (_context.CurrentTransaction != null)
                 throw new InvalidOperationException("Datasets cannot be dropped inside a transaction.");

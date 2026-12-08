@@ -204,7 +204,7 @@ namespace AroAro.DataCore.Agent
         {
             // Discovery
             Add("list_datasets", "discovery", ToolEffect.Read, "Lists datasets with kind, size, version and description.",
-                Schemas.Obj(), _ => JsonNode.Array(_ctx.Datasets.All.Select(DatasetSummary)));
+                Schemas.Obj(), _ => JsonNode.Array(_ctx.Datasets.All.Where(d => !AroAro.DataCore.Model.DatasetNames.IsInternal(d.Name)).Select(DatasetSummary)));
             Add("search_catalog", "discovery", ToolEffect.Read,
                 "Searches datasets, views, queries, operators, parameters and selections by text, kind, tag, field semantic type or field role.",
                 Schemas.Obj(("text", Schemas.Str("Words matched against names, descriptions, tags and fields")),
