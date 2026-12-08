@@ -73,6 +73,9 @@ namespace AroAro.DataCore.Connectivity
         private readonly DataContext _context;
         private readonly List<IDataFormatProvider> _formats = new List<IDataFormatProvider>();
 
+        /// <summary>The built-in formats, not tied to a context (for <see cref="DataFileProbe"/>, tools and CI). Register more with <see cref="Register"/>.</summary>
+        public FormatRegistry() : this(null) { }
+
         internal FormatRegistry(DataContext context)
         {
             _context = context;
@@ -82,8 +85,9 @@ namespace AroAro.DataCore.Connectivity
 
         public void Register(IDataFormatProvider format)
         {
+            if (format == null) throw new ArgumentNullException(nameof(format));
             lock (_formats) { _formats.RemoveAll(f => f.Name == format.Name); _formats.Add(format); }
-            _context.Extensions.Register(new ExtensionDescriptor(ExtensionPoints.Format, format.Name, "1.0.0", format.MediaType,
+            _context?.Extensions.Register(new ExtensionDescriptor(ExtensionPoints.Format, format.Name, "1.0.0", format.MediaType,
                 capabilities: new[] { format.CanRead ? "read" : null, format.CanWrite ? "write" : null }.Where(x => x != null)), format);
         }
 
@@ -92,6 +96,13 @@ namespace AroAro.DataCore.Connectivity
         public IDataFormatProvider this[string name]
         {
             get { lock (_formats) return _formats.FirstOrDefault(f => f.Name == name) ?? throw new ResourceNotFoundException("format", name); }
+        }
+
+        /// <summary>The format for a file name by extension, or <c>null</c> when none reads it.</summary>
+        public IDataFormatProvider TryForPath(string path)
+        {
+            var ext = Path.GetExtension(path ?? "").TrimStart('.').ToLowerInvariant();
+            lock (_formats) return _formats.LastOrDefault(f => f.Extensions.Contains(ext));
         }
 
         /// <summary>The format for a file name by extension (<c>.csv</c>, <c>.jsonl</c> …).</summary>

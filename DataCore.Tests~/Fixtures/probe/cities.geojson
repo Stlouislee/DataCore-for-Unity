@@ -1,0 +1,53 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "id": 1,
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          175.0,
+          -37.0
+        ]
+      },
+      "properties": {
+        "name": "Auckland",
+        "pop": 1.6,
+        "capital": false
+      }
+    },
+    {
+      "type": "Feature",
+      "id": 2,
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          176.0,
+          -38.0
+        ]
+      },
+      "properties": {
+        "name": "Wellington",
+        "pop": 0.2,
+        "capital": true
+      }
+    },
+    {
+      "type": "Feature",
+      "id": 3,
+      "geometry": {
+        "type": "Point",
+        "coordinates": [
+          177.0,
+          -39.0
+        ]
+      },
+      "properties": {
+        "name": "Christchurch",
+        "pop": 0.4,
+        "capital": false
+      }
+    }
+  ]
+}

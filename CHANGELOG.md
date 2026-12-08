@@ -1,5 +1,33 @@
 ## Unreleased
 
+### Data files: probe, importer and data assets (P10 E)
+- `DataFileProbe.Probe(stream, fileName, options, formats, sampleRows = 50, key, format)` returns a file's format,
+  schema, exact row count, first rows and issues (unreadable file, values that do not convert to a given schema,
+  missing or repeated key values, empty fields) without a context, for every built-in format. Types are inferred
+  from all rows. `DataFiles.Read`/`Load`/`Write` read a file typed to `FormatOptions.Schema` (Parquet and Arrow
+  included), load it into a keyed table or a graph, and write rows with a format.
+- `new FormatRegistry()` gives the built-in formats without a context; `FormatRegistry.TryForPath`.
+- `ArrowIpcFormat` also reads the Arrow IPC file format (`ARROW1`, Feather v2), not only the stream format.
+- `DataAsset` (Unity assembly): a data file's format, settings, schema, row count, preview, issues and ship mode
+  (`Embedded`: bytes in the asset; `StreamingAssets`: read from `shipped:/<ShippedPath>`; `None`: editor only).
+  `LoadInto(context)` loads it at runtime without the editor; in the editor a StreamingAssets asset not yet placed
+  by a build is read from its source file.
+- `DataFileImporter` (Editor) imports `.parquet`, `.parq`, `.arrow`, `.arrows`, `.feather`, `.jsonl`, `.ndjson`,
+  `.geojson` and `.graphml` as DataAssets. Unity's importer stays the default for `.csv`, `.tsv`, `.json` and `.xlsx`;
+  `DataFileImport.UseFor(path, true)` (or Assets › DataCore › Import as Data File) turns the DataCore importer on per
+  file or folder. Settings: format, encoding, delimiter, header, sheet, key, type overrides, "Ship as" (Auto embeds
+  files up to 1 MB, else StreamingAssets), shipped path. The Inspector shows the schema, rows, the first 50 rows,
+  issues and "Open in Studio".
+- `DataAssets.ShippedToStreamingAssets()` lists the assets the build must place under StreamingAssets (source file,
+  shipped path, location, size, SHA-256); two assets on one shipped path are refused.
+- Data Inspector edits are undo steps (`DataEdits`; Edit › Undo/Redo), and "Write back" writes a table loaded from a
+  DataAsset over its source file with the file's format, delimiter and header, keeping the file's row order, then
+  reimports it. Write-back is always explicit. Tables without a primary key can only be inserted into in the Inspector.
+
+### Behaviour changes — editor
+- Files with the extensions above, which Unity imported as plain files (`DefaultAsset`), are now imported as
+  `DataAsset`s. A file that does not parse still imports, with its issues on the asset and a warning.
+
 ### Snapshots, offline fallback and content updates (P10 G)
 - `SourceSnapshot.CaptureAsync(context, source, fileSystem, path, format = "parquet")` writes a registered
   source's current data to a file (Reference/CachedReference sources are read from the source; other modes

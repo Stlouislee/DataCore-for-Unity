@@ -245,9 +245,23 @@ namespace AroAro.DataCore
         }
 
         /// <summary>Reads every batch of an Arrow IPC stream.</summary>
+        /// <summary>Reads record batches from the Arrow IPC stream format, or the file format (<c>ARROW1</c> magic, Feather v2).</summary>
         public static IEnumerable<RecordBatch> ReadStream(Stream stream)
         {
-            using var reader = new ArrowStreamReader(stream, leaveOpen: true);
+            if (!stream.CanSeek)
+            {
+                var copy = new MemoryStream();
+                stream.CopyTo(copy);
+                copy.Position = 0;
+                stream = copy;
+            }
+            long start = stream.Position;
+            var magic = new byte[6];
+            int n = 0, read;
+            while (n < magic.Length && (read = stream.Read(magic, n, magic.Length - n)) > 0) n += read;
+            stream.Position = start;
+            bool file = n == 6 && System.Text.Encoding.ASCII.GetString(magic) == "ARROW1";
+            using var reader = file ? new ArrowFileReader(stream, leaveOpen: true) : new ArrowStreamReader(stream, leaveOpen: true);
             RecordBatch b;
             while ((b = reader.ReadNextRecordBatch()) != null) yield return b;
         }

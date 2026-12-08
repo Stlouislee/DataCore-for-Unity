@@ -524,6 +524,9 @@ namespace AroAro.DataCore.Editor.Studio
             GUILayout.Label($"page {_page + 1}/{pages} · {_count} rows", EditorStyles.miniLabel);
             if (GUILayout.Button("▶", EditorStyles.toolbarButton) && _page + 1 < pages) { _page++; Reload(); }
             if (GUILayout.Button("Reload", EditorStyles.toolbarButton)) Reload();
+            if (ds is DataTable wt && DataAssets.SourceOf(wt) is UnityIntegration.DataAsset source
+                && GUILayout.Button(new GUIContent("Write back", $"Write this table over {AssetDatabase.GetAssetPath(source)} (with its format, delimiter and header) and reimport it"), EditorStyles.toolbarButton))
+                Guard(() => DataEdits.WriteBack(wt, source));
             EditorGUILayout.EndHorizontal();
             if (_error != null) EditorGUILayout.HelpBox(_error, MessageType.Error);
             _scroll = EditorGUILayout.BeginScrollView(_scroll);
@@ -540,30 +543,40 @@ namespace AroAro.DataCore.Editor.Studio
         private void DrawEditor(DataTable table)
         {
             EditorGUILayout.LabelField("Edit row", EditorStyles.boldLabel);
+            bool keyed = table.Schema.PrimaryKey.Count > 0;
+            if (!keyed) EditorGUILayout.HelpBox("This table has no primary key, so rows can be inserted but not edited or deleted. A data file's key is set in its import settings.", MessageType.Info);
             foreach (var f in table.Schema.Fields)
                 using (new EditorGUI.DisabledScope(table.Schema.PrimaryKey.Contains(f.Name)))
                     _edit[f.Name] = EditorGUILayout.TextField(f.Name, _edit.TryGetValue(f.Name, out var v) ? v : "");
             EditorGUILayout.BeginHorizontal();
-            if (GUILayout.Button("Save"))
-                Guard(() =>
-                {
-                    var key = table.Schema.PrimaryKey.Select(k => DataBrowser.ParseValue(_edit[k], table.Schema[k].Type, _context.Types)).ToArray();
-                    var changes = table.Schema.Fields.Where(f => !table.Schema.PrimaryKey.Contains(f.Name))
-                        .ToDictionary(f => f.Name, f => DataBrowser.ParseValue(_edit[f.Name], f.Type, _context.Types));
-                    table.Patch(key.Length == 1 ? key[0] : key, changes);
-                });
-            if (GUILayout.Button("Delete"))
-                Guard(() => table.Delete(table.Schema.PrimaryKey.Select(k => DataBrowser.ParseValue(_edit[k], table.Schema[k].Type, _context.Types)).ToArray()));
+            // Every edit is one undo step (Edit > Undo); the source file changes only with "Write back".
+            using (new EditorGUI.DisabledScope(!keyed))
+            {
+                if (GUILayout.Button("Save"))
+                    Guard(() =>
+                    {
+                        var key = table.Schema.PrimaryKey.Select(k => DataBrowser.ParseValue(_edit[k], table.Schema[k].Type, _context.Types)).ToArray();
+                        var changes = table.Schema.Fields.Where(f => !table.Schema.PrimaryKey.Contains(f.Name))
+                            .ToDictionary(f => f.Name, f => DataBrowser.ParseValue(_edit[f.Name], f.Type, _context.Types));
+                        DataEdits.Patch(table, key.Length == 1 ? key[0] : key, changes);
+                    });
+                if (GUILayout.Button("Delete"))
+                    Guard(() => DataEdits.Delete(table, table.Schema.PrimaryKey.Select(k => DataBrowser.ParseValue(_edit[k], table.Schema[k].Type, _context.Types)).ToArray()));
+            }
             if (GUILayout.Button("Insert as new"))
-                Guard(() => table.Insert(table.Schema.Fields.ToDictionary(f => f.Name, f => DataBrowser.ParseValue(_edit[f.Name], f.Type, _context.Types))));
+                Guard(() => DataEdits.Insert(table, table.Schema.Fields.ToDictionary(f => f.Name, f => DataBrowser.ParseValue(_edit[f.Name], f.Type, _context.Types))));
             EditorGUILayout.EndHorizontal();
         }
 
         private void Guard(Action a)
         {
             try { a(); _selected = -1; Reload(); }
-            catch (Exception ex) { _error = ex.Message; }
+            catch (Exception ex) when (!(ex is ExitGUIException)) { _error = ex.Message; }
         }
+
+
+        private void OnEnable() => Undo.undoRedoPerformed += Reload;
+        private void OnDisable() => Undo.undoRedoPerformed -= Reload;
     }
 
     /// <summary>Graph Inspector (SPEC §16): nodes, edges, properties, adjacency.</summary>
