@@ -60,12 +60,17 @@ namespace AroAro.DataCore.Editor
 
         public override void OnImportAsset(AssetImportContext ctx)
         {
-            var bytes = File.ReadAllBytes(ctx.assetPath);
             var asset = ScriptableObject.CreateInstance<DataAsset>();
             asset.name = Path.GetFileNameWithoutExtension(ctx.assetPath);
-            var imported = Import(ctx.assetPath, bytes);
+            DataAsset.Imported imported;
+            try { imported = Import(ctx.assetPath); }
+            catch (Exception ex)
+            {
+                // Importing never fails for what is in the file: the asset exists, with the reason as its issue.
+                imported = new DataAsset.Imported { FileName = Path.GetFileName(ctx.assetPath), SourcePath = ctx.assetPath.Replace('\\', '/'), Ship = ShipMode.None, Issues = new[] { $"Not imported: {ex.Message}" } };
+            }
             asset.Set(imported);
-            if (imported.Format == null || imported.Schema == null)
+            if (imported.Format == null || imported.Schema == null || imported.FailedValues > 0)
                 foreach (var issue in imported.Issues) ctx.LogImportWarning($"{ctx.assetPath}: {issue}", asset);
             ctx.AddObjectToAsset("data", asset);
             ctx.SetMainObject(asset);
@@ -88,58 +93,86 @@ namespace AroAro.DataCore.Editor
             return formats;
         }
 
-        internal DataAsset.Imported Import(string assetPath, byte[] bytes)
+        /// <summary>Files larger than this are imported without being read (no schema or preview; an issue says so). Default 1 GiB.</summary>
+        public static long MaxProbeBytes { get; set; } = 1L << 30;
+
+        internal DataAsset.Imported Import(string assetPath)
         {
             var formats = Formats();
             var fileName = Path.GetFileName(assetPath);
+            var full = Path.GetFullPath(assetPath);
+            long size = new FileInfo(full).Length;
             var options = FormatOptions();
             var formatName = string.IsNullOrEmpty(format) ? null : format;
             var keyList = (key ?? Array.Empty<string>()).Where(k => !string.IsNullOrWhiteSpace(k)).Select(k => k.Trim()).ToList();
-            var probe = DataFileProbe.Probe(new MemoryStream(bytes, false), fileName, options, formats, PreviewRows, keyList.Count > 0 ? keyList : null, formatName);
-            var issues = probe.Issues.ToList();
-            var overrides = (typeOverrides ?? new List<DataTypeOverride>()).Where(o => !string.IsNullOrWhiteSpace(o?.field) && !string.IsNullOrWhiteSpace(o.type)).ToList();
-            if (probe.Readable && !probe.IsGraph && overrides.Count > 0)
+            var issues = new List<string>();
+
+            // Type overrides go into the one probe: values are typed from the file's own text.
+            var types = new Dictionary<string, DataType>(StringComparer.Ordinal);
+            foreach (var o in (typeOverrides ?? new List<DataTypeOverride>()).Where(o => !string.IsNullOrWhiteSpace(o?.field) && !string.IsNullOrWhiteSpace(o.type)))
             {
-                var b = Schema.Builder();
-                foreach (var f in probe.Schema.Fields)
-                {
-                    var o = overrides.FirstOrDefault(x => x.field == f.Name);
-                    DataType t = null;
-                    if (o != null)
-                    {
-                        try { t = DataType.Parse(o.type.Trim()); }
-                        catch (Exception ex) when (ex is ArgumentException || ex is FormatException || ex is KeyNotFoundException || ex is ResourceNotFoundException) { issues.Add($"Type override for '{f.Name}': '{o.type}' is not a type."); }
-                    }
-                    b.Add(t == null ? f : f.WithType(t));
-                }
-                foreach (var o in overrides.Where(o => !probe.Schema.Contains(o.field))) issues.Add($"Type override for '{o.field}': no such field.");
-                var typed = DataFileProbe.Probe(new MemoryStream(bytes, false), fileName, WithSchema(options, b.Build()), formats, PreviewRows, keyList.Count > 0 ? keyList : null, formatName);
-                issues = typed.Issues.Concat(issues.Where(i => i.StartsWith("Type override", StringComparison.Ordinal))).ToList();
-                probe = typed;
+                try { types[o.field.Trim()] = DataType.Parse(o.type.Trim()); }
+                catch (FormatException) { issues.Add($"Type override for '{o.field}': '{o.type}' is not a type."); }
             }
-            var ship = shipAs == DataShipSetting.Auto ? (bytes.Length <= DataAsset.EmbedLimitBytes ? ShipMode.Embedded : ShipMode.StreamingAssets)
+
+            ProbeResult probe;
+            if (size > MaxProbeBytes)
+            {
+                probe = null;
+                issues.Add($"The file is {size / (1024 * 1024)} MB, more than the importer reads ({MaxProbeBytes / (1024 * 1024)} MB): no schema or preview. It still ships and loads at runtime.");
+            }
+            else
+                using (var s = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16))
+                    probe = DataFileProbe.Probe(s, fileName, options, formats, PreviewRows, keyList.Count > 0 ? keyList : null, formatName, types);
+            if (probe != null) issues.InsertRange(0, probe.Issues);
+
+            bool automatic = shipAs == DataShipSetting.Auto;
+            var ship = automatic ? (size <= DataAsset.EmbedLimitBytes ? ShipMode.Embedded : ShipMode.StreamingAssets)
                 : shipAs == DataShipSetting.Embedded ? ShipMode.Embedded : shipAs == DataShipSetting.StreamingAssets ? ShipMode.StreamingAssets : ShipMode.None;
+            if (ship == ShipMode.Embedded && size > int.MaxValue) { issues.Add("The file is too large to embed in the asset; it ships to StreamingAssets."); ship = ShipMode.StreamingAssets; }
+            string shipped = null;
+            if (ship == ShipMode.StreamingAssets)
+            {
+                shipped = ValidShippedPath(assetPath, shippedPath, out var problem);
+                if (problem != null) issues.Add(problem);
+            }
             return new DataAsset.Imported
             {
-                Format = probe.Format, FileName = fileName, SourcePath = assetPath.Replace('\\', '/'), Sha256 = Sha256(bytes),
+                Format = probe?.Format ?? (formatName ?? formats.TryForPath(fileName)?.Name), FileName = fileName, SourcePath = assetPath.Replace('\\', '/'), Sha256 = Sha256File(full),
                 Encoding = options.Encoding, Delimiter = delimiter, HasHeader = hasHeader, Sheet = sheet,
-                Schema = probe.Schema, EdgeSchema = probe.EdgeSchema, Key = keyList, Issues = issues,
-                Ship = ship, ShippedPath = DefaultShippedPath(assetPath, shippedPath), Bytes = bytes,
-                Rows = probe.Rows ?? -1, Edges = probe.Edges ?? -1, FileBytes = bytes.Length, Sample = probe.Sample
+                Schema = probe?.Schema, EdgeSchema = probe?.EdgeSchema, Key = keyList, Issues = issues,
+                Ship = ship, ShipAutomatic = automatic, ShippedPath = shipped, Bytes = ship == ShipMode.Embedded ? File.ReadAllBytes(full) : null,
+                Rows = probe?.Rows ?? -1, Edges = probe?.Edges ?? -1, FileBytes = size, Sample = probe?.Sample,
+                FailedValues = probe?.FailedValues.Values.Sum() ?? 0
             };
         }
 
-        private static FormatOptions WithSchema(FormatOptions o, Schema schema) => new FormatOptions
+        /// <summary>
+        /// The path under the shipped root: the setting, or the asset path without <c>Assets/</c>. A setting that is not a
+        /// plain relative file path (<c>../x</c>, <c>C:/x</c>, <c>.</c>, <c>a/..</c>) is a problem, and the result is empty.
+        /// </summary>
+        internal static string ValidShippedPath(string assetPath, string setting, out string problem)
         {
-            Encoding = o.Encoding, Delimiter = o.Delimiter, HasHeader = o.HasHeader, Sheet = o.Sheet, Schema = schema
-        };
+            problem = null;
+            bool custom = !string.IsNullOrWhiteSpace(setting);
+            var p = (custom ? setting.Trim() : assetPath).Replace('\\', '/');
+            if (!custom && p.StartsWith("Assets/", StringComparison.Ordinal)) p = p.Substring("Assets/".Length);
+            string normalized;
+            try { normalized = p.StartsWith("/", StringComparison.Ordinal) || p.Contains(":") ? null : Platform.DataLocation.NormalizeRelative(p); }
+            catch (Exception ex) when (ex is ArgumentException || ex is Security.AccessDeniedException || ex is FormatException) { normalized = null; }
+            if (string.IsNullOrEmpty(normalized) || normalized == "." || normalized.EndsWith("/", StringComparison.Ordinal))
+            {
+                problem = $"Shipped path '{p}' is not a relative file path inside the shipped content (no '..', drive or leading '/'); the file is not shipped until it is fixed.";
+                return "";
+            }
+            return normalized;
+        }
 
-        /// <summary>The path under the shipped root: the setting, or the asset path without <c>Assets/</c>.</summary>
-        internal static string DefaultShippedPath(string assetPath, string setting)
+        internal static string Sha256File(string path)
         {
-            var p = string.IsNullOrWhiteSpace(setting) ? assetPath.Replace('\\', '/') : setting.Trim().Replace('\\', '/');
-            if (string.IsNullOrWhiteSpace(setting) && p.StartsWith("Assets/", StringComparison.Ordinal)) p = p.Substring("Assets/".Length);
-            return Platform.DataLocation.NormalizeRelative(p.TrimStart('/'));
+            using (var sha = SHA256.Create())
+            using (var s = File.OpenRead(path))
+                return BitConverter.ToString(sha.ComputeHash(s)).Replace("-", "").ToLowerInvariant();
         }
 
         internal static string Sha256(byte[] bytes)

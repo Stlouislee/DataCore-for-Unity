@@ -10,6 +10,7 @@ using AroAro.DataCore.Platform;
 using AroAro.DataCore.UnityIntegration;
 using AroAro.DataCore.Workspaces;
 using NUnit.Framework;
+using UnityEngine.TestTools;
 using UnityEditor;
 using UnityEngine;
 
@@ -193,13 +194,109 @@ namespace AroAro.DataCore.Tests
                 File.Copy(P("cities.parquet"), target);
                 var mounted = new MountedFileSystem(new InMemoryFileSystem()).Mount(DataLocation.Shipped, new ReadOnlyFileSystem(new ManagedFileSystem(root, confined: true)));
                 using (var ctx = DataContext.Create(new DataContextOptions { Platform = new DataPlatform(fileSystem: mounted) }))
+                using (var shipped = a.OpenShipped(mounted))
                 {
-                    var t = (DataTable)a.LoadInto(ctx, "shipped_cities");
+                    var t = (DataTable)DataFiles.Load(ctx, "shipped_cities", shipped, a.FileName, a.Options, a.Key, format: a.Format);
                     CollectionAssert.AreEqual(new[] { "id" }, t.Schema.PrimaryKey.ToArray());
                     Assert.AreEqual("Wellington", t.Find(2L)["name"]);
                 }
             }
             finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
+        }
+
+        [Test]
+        public void In_The_Editor_LoadInto_Reads_The_Source_File_Not_A_Stale_Copy()
+        {
+            var a = Asset("cities.jsonl");
+            Assert.AreEqual(ShipMode.Embedded, a.Ship);
+            // The file changes on disk before any reimport: the embedded bytes are stale, the source is not.
+            File.AppendAllText(P("cities.jsonl"), "{\"id\":4,\"name\":\"Hamilton\",\"pop\":0.18}\n");
+            using (var ctx = DataContext.Create())
+                Assert.AreEqual(4, ((DataTable)a.LoadInto(ctx)).Count);
+        }
+
+        [Test]
+        public void A_Failing_Override_Imports_And_Loads_The_Same_Way()
+        {
+            var imp = Importer("cities.jsonl");
+            imp.typeOverrides = new List<DataTypeOverride> { new DataTypeOverride { field = "name", type = "int64" } };
+            imp.key = new[] { "id" };
+            Save(imp);
+            var a = Asset("cities.jsonl");
+            Assert.AreEqual(3, a.FailedValues, "shown in the Inspector, available to the validator");
+            using (var ctx = DataContext.Create())
+            {
+                var t = (DataTable)a.LoadInto(ctx, out var problems);
+                Assert.AreEqual(3, t.Count, "the load does not throw: values that do not convert are null, as in the probe");
+                Assert.IsNull(t.Find(1L)["name"]);
+                Assert.That(problems, Has.Some.Contains("3 rows: 'name' is not int64"));
+                Assert.That(a.Issues, Has.Some.Contains("3 rows: 'name' is not int64"));
+            }
+        }
+
+        [Test]
+        public void A_Bad_Shipped_Path_Is_An_Issue_And_Is_Not_Shipped()
+        {
+            foreach (var bad in new[] { "../outside.parquet", "C:/x.parquet", ".", "a/.." })
+            {
+                var imp = Importer("cities.parquet");
+                imp.shipAs = DataShipSetting.StreamingAssets;
+                imp.shippedPath = bad;
+                Save(imp);
+                var a = Asset("cities.parquet");
+                Assert.IsNotNull(a, $"{bad}: the asset keeps its main object");
+                Assert.AreEqual("", a.ShippedPath ?? "", bad);
+                Assert.IsNull(a.ShippedLocation, bad);
+                Assert.That(a.Issues, Has.Some.Contains("Shipped path"), bad);
+                Assert.IsFalse(DataAssets.ShippedToStreamingAssets(new string[0]).Any(e => e.AssetPath == P("cities.parquet")), bad);
+            }
+        }
+
+        [Test]
+        public void Files_Too_Large_To_Probe_Import_With_An_Issue()
+        {
+            long limit = DataFileImporter.MaxProbeBytes;
+            try
+            {
+                DataFileImporter.MaxProbeBytes = 16;
+                AssetDatabase.ImportAsset(P("cities.parquet"), ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+                var a = Asset("cities.parquet");
+                Assert.IsNotNull(a);
+                Assert.IsNull(a.Schema);
+                Assert.AreEqual("parquet", a.Format);
+                Assert.That(a.Issues, Has.Some.Contains("more than the importer reads"));
+            }
+            finally
+            {
+                DataFileImporter.MaxProbeBytes = limit;
+                AssetDatabase.ImportAsset(P("cities.parquet"), ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+            }
+        }
+
+        [Test]
+        public void Auto_Large_Files_Ship_Only_When_Build_Content_References_Them()
+        {
+            // Over 1 MB with Ship as Auto: StreamingAssets, but only shipped when something in the build uses it.
+            var big = new StringBuilder();
+            for (int i = 0; big.Length < (1 << 20) + 1024; i++) big.Append("{\"id\":").Append(i).Append(",\"name\":\"row number ").Append(i).Append("\"}\n");
+            File.WriteAllText(P("big.jsonl"), big.ToString());
+            AssetDatabase.ImportAsset(P("big.jsonl"), ImportAssetOptions.ForceSynchronousImport);
+            var a = Asset("big.jsonl");
+            Assert.AreEqual(ShipMode.StreamingAssets, a.Ship);
+            Assert.IsTrue(a.ShipIsAutomatic);
+            Assert.IsFalse(DataAssets.ShippedToStreamingAssets(new string[0]).Any(e => e.AssetPath == P("big.jsonl")), "not referenced: not shipped");
+
+            var holder = ScriptableObject.CreateInstance<DataAssetHolder>();
+            holder.data = a;
+            AssetDatabase.CreateAsset(holder, P("holder.asset"));
+            var entry = DataAssets.ShippedToStreamingAssets(new[] { P("holder.asset") }).Single(e => e.AssetPath == P("big.jsonl"));
+            Assert.AreEqual("referenced", entry.Reason);
+
+            // Explicit StreamingAssets always ships, referenced or not.
+            var imp = Importer("cities.parquet");
+            imp.shipAs = DataShipSetting.StreamingAssets;
+            Save(imp);
+            Assert.AreEqual("explicit", DataAssets.ShippedToStreamingAssets(new string[0]).Single(e => e.AssetPath == P("cities.parquet")).Reason);
         }
 
         // ── 10E-03 ──
@@ -253,6 +350,62 @@ namespace AroAro.DataCore.Tests
                 Assert.AreEqual("Te Whanganui-a-Tara", table.Find(2L)["name"]);
                 StringAssert.Contains("Te Whanganui-a-Tara", File.ReadAllText(P("semi.csv")), "undo changes the table, never the file");
             }
+        }
+
+        private DataTable OpenSemi(DataContext ctx)
+        {
+            DataFileImport.UseFor(P("semi.csv"), true);
+            var imp = Importer("semi.csv");
+            imp.delimiter = ";";
+            imp.key = new[] { "id" };
+            Save(imp);
+            return (DataTable)DataAssets.OpenInEditor(Asset("semi.csv"), ctx);
+        }
+
+        [Test]
+        public void Write_Back_Refuses_A_File_Changed_On_Disk_Since_It_Was_Opened()
+        {
+            using var ctx = DataContext.Create();
+            var table = OpenSemi(ctx);
+            DataEdits.Patch(table, 1L, new Dictionary<string, object> { ["name"] = "Tāmaki" });
+            File.AppendAllText(P("semi.csv"), "9;Napier;0.06\n");                 // someone else's change
+            var before = File.ReadAllText(P("semi.csv"));
+            var ex = Assert.Throws<WriteBackRefusedException>(() => DataEdits.WriteBack(table));
+            StringAssert.Contains("changed on disk", ex.Message);
+            Assert.AreEqual(before, File.ReadAllText(P("semi.csv")));
+        }
+
+        [Test]
+        public void Write_Back_Is_Atomic_And_Refuses_A_Read_Only_File()
+        {
+            using var ctx = DataContext.Create();
+            var table = OpenSemi(ctx);
+            DataEdits.Patch(table, 1L, new Dictionary<string, object> { ["name"] = "Tāmaki" });
+            var full = Path.GetFullPath(P("semi.csv"));
+            var before = File.ReadAllBytes(full);
+            File.SetAttributes(full, FileAttributes.ReadOnly);
+            try
+            {
+                Assert.Throws<WriteBackRefusedException>(() => DataEdits.WriteBack(table));
+                CollectionAssert.AreEqual(before, File.ReadAllBytes(full));
+            }
+            finally { File.SetAttributes(full, FileAttributes.Normal); }
+            DataEdits.WriteBack(table);
+            Assert.IsFalse(File.Exists(full + ".datacore~"), "no temporary file is left");
+            StringAssert.Contains("1;Tāmaki;1.6", File.ReadAllText(full));
+        }
+
+        [Test]
+        public void Undo_Is_Skipped_When_The_Table_Changed_Outside_DataEdits()
+        {
+            using var ctx = DataContext.Create();
+            var table = OpenSemi(ctx);
+            DataEdits.Patch(table, 1L, new Dictionary<string, object> { ["name"] = "Edited" });
+            table.Patch(2L, new Dictionary<string, object> { ["name"] = "Outside" });   // not through DataEdits
+            LogAssert.Expect(LogType.Warning, new System.Text.RegularExpressions.Regex("changed outside the Data Inspector"));
+            Undo.PerformUndo();
+            Assert.AreEqual("Outside", table.Find(2L)["name"], "the outside change is not lost");
+            Assert.AreEqual("Edited", table.Find(1L)["name"]);
         }
 
         [Test]

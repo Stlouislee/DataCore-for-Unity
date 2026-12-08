@@ -108,6 +108,8 @@ namespace AroAro.DataCore.Editor
             EditorGUILayout.LabelField(schema == null ? $"── not readable · {size}"
                 : asset.IsGraph ? $"── {asset.Rows:N0} nodes · {asset.Edges:N0} edges · {size}"
                 : $"── {asset.Rows:N0} rows · {schema.Fields.Count} fields · {size}", EditorStyles.boldLabel);
+            if (asset.FailedValues > 0)
+                EditorGUILayout.HelpBox($"{asset.FailedValues:N0} values do not convert to their field's type and load as null, in the editor and in builds. Fix the data or the type override.", MessageType.Error);
             foreach (var issue in asset.Issues) EditorGUILayout.HelpBox(issue, schema == null ? MessageType.Error : MessageType.Warning);
             if (schema != null)
             {

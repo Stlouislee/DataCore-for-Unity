@@ -63,6 +63,8 @@ namespace AroAro.DataCore.UnityIntegration
         [SerializeField] private string _sheet = "";
         [SerializeField] private string[] _issues = Array.Empty<string>();
         [SerializeField] private string _sampleJson;
+        [SerializeField] private bool _shipAutomatic;
+        [SerializeField] private long _failedValues;
 
         [NonSerialized] private Schema _schema, _edgeSchema;
         [NonSerialized] private IReadOnlyList<object[]> _sample;
@@ -89,7 +91,16 @@ namespace AroAro.DataCore.UnityIntegration
 
         public ShipMode Ship => _ship;
 
-        /// <summary>Path under the shipped content root (StreamingAssets/DataCore by default), e.g. <c>Data/cities.parquet</c>.</summary>
+        /// <summary>True when <see cref="Ship"/> was chosen by the importer's Auto setting (by size), not set explicitly.</summary>
+        public bool ShipIsAutomatic => _shipAutomatic;
+
+        /// <summary>
+        /// Values that did not convert to their field's type when imported (a type override that does not fit). They load
+        /// as null, in the editor and in players alike; <see cref="Issues"/> says which fields.
+        /// </summary>
+        public long FailedValues => _failedValues;
+
+        /// <summary>Path under the shipped content root (StreamingAssets/DataCore by default), e.g. <c>Data/cities.parquet</c>; empty when the setting is not a valid relative path.</summary>
         public string ShippedPath => _shippedPath;
 
         /// <summary>Where a player reads the file when <see cref="Ship"/> is StreamingAssets: <c>shipped:/Data/cities.parquet</c>; otherwise <c>null</c>.</summary>
@@ -127,33 +138,36 @@ namespace AroAro.DataCore.UnityIntegration
         };
 
         /// <summary>
-        /// Opens the file's bytes: from the asset (Embedded), from <c>shipped:</c> (StreamingAssets; mount it first with
-        /// <see cref="ShippedContent.MountAsync"/>), or, in the editor, from the source file. In the editor a
-        /// StreamingAssets asset whose shipped copy is not there yet (before a build) is read from its source file too.
+        /// Opens the file's bytes. In the editor: the source file in the project (so Play mode always sees the current
+        /// data). In a player: the bytes in the asset (Embedded), or the shipped copy at <see cref="ShippedLocation"/>
+        /// (StreamingAssets; mount it first with <see cref="ShippedContent.MountAsync"/>).
         /// </summary>
         /// <param name="fileSystem">Where <c>shipped:</c> resolves; default the platform's (<see cref="DataPlatform.Current"/>).</param>
         public Stream OpenRead(IFileSystem fileSystem = null)
         {
-            if (_ship == ShipMode.Embedded && HasEmbeddedBytes) return new MemoryStream(_bytes, writable: false);
-            if (_ship == ShipMode.StreamingAssets && ShippedLocation != null)
-            {
-                var fs = fileSystem ?? DataPlatform.Current.FileSystem;
-                bool readable = false;
-                try { readable = fs != null && fs.Exists(ShippedLocation); }
-                catch (Exception ex) when (!(ex is OutOfMemoryException)) { }
-                if (readable) return fs.OpenRead(ShippedLocation);
-                if (!Application.isEditor)
-                    throw new FileNotFoundException($"DataAsset '{name}': '{ShippedLocation}' is not readable. Mount shipped content first (await ShippedContent.MountAsync()), "
-                        + "and make sure the build placed the file (DataContentBuild.Prepare).", ShippedLocation);
-            }
             if (Application.isEditor && !string.IsNullOrEmpty(_sourcePath))
             {
                 var full = Path.GetFullPath(Path.Combine(Application.dataPath, "..", _sourcePath));
                 if (File.Exists(full)) return File.OpenRead(full);
             }
+            if (_ship == ShipMode.Embedded && HasEmbeddedBytes) return new MemoryStream(_bytes, writable: false);
+            if (_ship == ShipMode.StreamingAssets) return OpenShipped(fileSystem);
             throw new FileNotFoundException(_ship == ShipMode.None
                 ? $"DataAsset '{name}' ships as None (editor only); set 'Ship as' to Embedded or StreamingAssets in its import settings."
                 : $"DataAsset '{name}' has no readable bytes (source '{_sourcePath}').", _fileName);
+        }
+
+        /// <summary>Opens the shipped copy at <see cref="ShippedLocation"/> only (for checking what a build placed).</summary>
+        public Stream OpenShipped(IFileSystem fileSystem = null)
+        {
+            if (ShippedLocation == null) throw new InvalidOperationException($"DataAsset '{name}' does not ship to StreamingAssets (or its shipped path is not valid; see its issues).");
+            var fs = fileSystem ?? DataPlatform.Current.FileSystem;
+            bool readable = false;
+            try { readable = fs != null && fs.Exists(ShippedLocation); }
+            catch (Exception ex) when (!(ex is OutOfMemoryException)) { }
+            if (readable) return fs.OpenRead(ShippedLocation);
+            throw new FileNotFoundException($"DataAsset '{name}': '{ShippedLocation}' is not readable. Mount shipped content first (await ShippedContent.MountAsync()), "
+                + "and make sure the build placed the file (DataContentBuild.Prepare).", ShippedLocation);
         }
 
         /// <summary>
@@ -163,10 +177,22 @@ namespace AroAro.DataCore.UnityIntegration
         /// <param name="dataset">The dataset name; default the asset's name.</param>
         public Dataset LoadInto(DataContext context, string dataset = null, ImportConflict ifExists = ImportConflict.Fail, IFileSystem fileSystem = null)
         {
+            var ds = LoadInto(context, out var problems, dataset, ifExists, fileSystem);
+            if (problems.Count > 0) Debug.LogWarning($"DataAsset '{name}' loaded into '{ds.Name}' with problems: {string.Join("; ", problems)}");
+            return ds;
+        }
+
+        /// <summary>
+        /// As <see cref="LoadInto(DataContext, string, ImportConflict, IFileSystem)"/>, returning the problems instead of
+        /// logging them: values that do not convert load as null, rows without a key value or with a repeated key are left
+        /// out (the same rules, and so the same counts, as the import's <see cref="Issues"/>).
+        /// </summary>
+        public Dataset LoadInto(DataContext context, out IReadOnlyList<string> problems, string dataset = null, ImportConflict ifExists = ImportConflict.Fail, IFileSystem fileSystem = null)
+        {
             if (context == null) throw new ArgumentNullException(nameof(context));
             if (Format == null) throw new InvalidOperationException($"DataAsset '{name}' could not be read when imported: {string.Join("; ", Issues)}");
             using (var s = OpenRead(fileSystem ?? context.Platform?.FileSystem))
-                return DataFiles.Load(context, dataset ?? name, s, _fileName, Options, Key.Count > 0 ? Key : null, ifExists, Format);
+                return DataFiles.Load(context, dataset ?? name, s, _fileName, out problems, Options, Key.Count > 0 ? Key : null, ifExists, Format);
         }
 
         internal static char? DelimiterChar(string d) => string.IsNullOrEmpty(d) ? (char?)null : d == "\\t" ? '\t' : d[0];
@@ -192,7 +218,8 @@ namespace AroAro.DataCore.UnityIntegration
             public ShipMode Ship;
             public byte[] Bytes;
             public long Rows = -1, Edges = -1, FileBytes;
-            public bool HasHeader = true;
+            public bool HasHeader = true, ShipAutomatic;
+            public long FailedValues;
             public IReadOnlyList<object[]> Sample;
         }
 
@@ -203,7 +230,7 @@ namespace AroAro.DataCore.UnityIntegration
             _schemaJson = i.Schema?.ToJson().ToJson(); _edgeSchemaJson = i.EdgeSchema?.ToJson().ToJson();
             _key = i.Key?.ToArray() ?? Array.Empty<string>(); _issues = i.Issues?.ToArray() ?? Array.Empty<string>();
             _ship = i.Ship; _shippedPath = i.ShippedPath; _bytes = i.Ship == ShipMode.Embedded ? i.Bytes ?? Array.Empty<byte>() : Array.Empty<byte>();
-            _rows = i.Rows; _edges = i.Edges; _fileBytes = i.FileBytes;
+            _rows = i.Rows; _edges = i.Edges; _fileBytes = i.FileBytes; _shipAutomatic = i.ShipAutomatic; _failedValues = i.FailedValues;
             _sampleJson = i.Schema == null || i.Sample == null ? null
                 : JsonNode.Array(i.Sample.Select(r => JsonNode.Array(i.Schema.Fields.Select((f, c) => c < r.Length ? DataValues.ToJson(r[c], f.Type) : JsonNode.Null)))).ToJson();
             _schema = null; _edgeSchema = null; _sample = null;

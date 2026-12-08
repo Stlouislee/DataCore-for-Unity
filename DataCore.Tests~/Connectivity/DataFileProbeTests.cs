@@ -123,6 +123,7 @@ public class DataFileProbeTests
         Assert.Equal(1, p.Sample[0][0]);                        // converted to int32
         Assert.Null(p.Sample[1][2]);                            // 'lots' is not a float64
         Assert.Contains(p.Issues, i => i.Contains("1 row: 'pop' is not float64") && i.Contains("'lots'"));
+        Assert.Equal(1, p.FailedValues["pop"]);
         Assert.Contains(p.Issues, i => i.Contains("key 'id' repeats"));
 
         // Parquet ignores a schema it is given; the probe converts anyway.
@@ -186,8 +187,14 @@ public class DataFileProbeTests
         using (var s = File.OpenRead(Path.Combine(Dir, "cities.csv")))
             Assert.Throws<InvalidOperationException>(() => DataFiles.Load(ctx, "cities_csv", s, "cities.csv"));
         using (var s = File.OpenRead(Path.Combine(Dir, "cities_bad.csv")))
-            Assert.Throws<FormatException>(() => DataFiles.Load(ctx, "bad", s, "cities_bad.csv", new FormatOptions { Schema = target }));
-        Assert.False(ctx.Datasets.Contains("bad"));
+        {
+            // As the probe: an unconvertible value loads as null and is reported; a repeated key leaves the row out.
+            var bad = (DataTable)DataFiles.Load(ctx, "bad", s, "cities_bad.csv", out var problems, new FormatOptions { Schema = target }, key: new[] { "id" });
+            Assert.Equal(2, bad.Count);
+            Assert.Null(bad.Find(2)["pop"]);
+            Assert.Contains(problems, p => p.Contains("'pop' is not float64"));
+            Assert.Contains(problems, p => p.Contains("1 row left out: key 'id' repeats"));
+        }
         using (var s = File.OpenRead(Path.Combine(Dir, "graph.graphml")))
             Assert.IsType<DataGraph>(DataFiles.Load(ctx, "graph", s, "graph.graphml"));
     }
