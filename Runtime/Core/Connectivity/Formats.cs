@@ -73,6 +73,9 @@ namespace AroAro.DataCore.Connectivity
         private readonly DataContext _context;
         private readonly List<IDataFormatProvider> _formats = new List<IDataFormatProvider>();
 
+        /// <summary>The built-in formats, not tied to a context (for <see cref="DataFileProbe"/>, tools and CI). Register more with <see cref="Register"/>.</summary>
+        public FormatRegistry() : this(null) { }
+
         internal FormatRegistry(DataContext context)
         {
             _context = context;
@@ -82,8 +85,9 @@ namespace AroAro.DataCore.Connectivity
 
         public void Register(IDataFormatProvider format)
         {
+            if (format == null) throw new ArgumentNullException(nameof(format));
             lock (_formats) { _formats.RemoveAll(f => f.Name == format.Name); _formats.Add(format); }
-            _context.Extensions.Register(new ExtensionDescriptor(ExtensionPoints.Format, format.Name, "1.0.0", format.MediaType,
+            _context?.Extensions.Register(new ExtensionDescriptor(ExtensionPoints.Format, format.Name, "1.0.0", format.MediaType,
                 capabilities: new[] { format.CanRead ? "read" : null, format.CanWrite ? "write" : null }.Where(x => x != null)), format);
         }
 
@@ -92,6 +96,13 @@ namespace AroAro.DataCore.Connectivity
         public IDataFormatProvider this[string name]
         {
             get { lock (_formats) return _formats.FirstOrDefault(f => f.Name == name) ?? throw new ResourceNotFoundException("format", name); }
+        }
+
+        /// <summary>The format for a file name by extension, or <c>null</c> when none reads it.</summary>
+        public IDataFormatProvider TryForPath(string path)
+        {
+            var ext = Path.GetExtension(path ?? "").TrimStart('.').ToLowerInvariant();
+            lock (_formats) return _formats.LastOrDefault(f => f.Extensions.Contains(ext));
         }
 
         /// <summary>The format for a file name by extension (<c>.csv</c>, <c>.jsonl</c> …).</summary>
@@ -139,7 +150,9 @@ namespace AroAro.DataCore.Connectivity
         public static FormatResult Table(IReadOnlyList<string> names, IReadOnlyList<string[]> rows, FormatOptions o)
         {
             var schema = o.Schema ?? Schema(names, rows, o);
-            var idx = schema.Fields.Select(f => names.ToList().IndexOf(f.Name)).ToArray();
+            var at = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (int i = 0; i < names.Count; i++) if (!at.ContainsKey(names[i])) at[names[i]] = i;
+            var idx = schema.Fields.Select(f => at.TryGetValue(f.Name, out var i) ? i : -1).ToArray();
             var result = new FormatResult { Schema = schema };
             int line = o.HasHeader ? 2 : 1;
             foreach (var r in rows)
@@ -165,10 +178,22 @@ namespace AroAro.DataCore.Connectivity
             using (var r = new StreamReader(s, o.TextEncoding, detectEncodingFromByteOrderMarks: true)) return r.ReadToEnd();
         }
 
-        public static void WriteText(Stream s, string text)
+        public static void WriteText(Stream s, string text, FormatOptions o = null)
         {
-            var bytes = new UTF8Encoding(false).GetBytes(text);
+            var bytes = WriteEncoding(o).GetBytes(text);
             s.Write(bytes, 0, bytes.Length);
+        }
+
+        /// <summary>
+        /// The encoding text is written in: <see cref="FormatOptions.Encoding"/> (UTF-8 without a BOM by default). A
+        /// character the encoding cannot hold fails (<see cref="EncoderFallbackException"/>) instead of becoming '?'.
+        /// </summary>
+        public static Encoding WriteEncoding(FormatOptions o)
+        {
+            var name = o?.Encoding;
+            if (string.IsNullOrEmpty(name) || name.Equals("utf-8", StringComparison.OrdinalIgnoreCase) || name.Equals("utf8", StringComparison.OrdinalIgnoreCase))
+                return new UTF8Encoding(false, throwOnInvalidBytes: true);
+            return System.Text.Encoding.GetEncoding(name, EncoderFallback.ExceptionFallback, DecoderFallback.ReplacementFallback);
         }
 
         /// <summary>A JSON value without a declared type.</summary>
@@ -223,7 +248,7 @@ namespace AroAro.DataCore.Connectivity
     }
 
     /// <summary>CSV and TSV (RFC 4180 quoting; encoding, delimiter and header options).</summary>
-    public sealed class CsvFormat : IDataFormatProvider
+    public sealed class CsvFormat : IDataFormatProvider, ITextGridFormat
     {
         private readonly char _delimiter;
         public CsvFormat(string name, char delimiter) { Name = name; _delimiter = delimiter; Extensions = new[] { name }; }
@@ -235,10 +260,20 @@ namespace AroAro.DataCore.Connectivity
 
         public FormatResult Read(Stream input, FormatOptions o)
         {
+            var g = ReadGrid(input, o);
+            if (g.Names.Count == 0 && g.Rows.Count == 0) return new FormatResult { Schema = o.Schema ?? Schema.Builder().Build() };
+            return Infer.Table(g.Names, g.Rows, o);
+        }
+
+        TextGrid ITextGridFormat.ReadGrid(Stream input, FormatOptions o) => ReadGrid(input, o);
+
+        /// <summary>The cells as text, unconverted (typed reads keep the original text this way).</summary>
+        internal TextGrid ReadGrid(Stream input, FormatOptions o)
+        {
             var records = Parse(Infer.Text(input, o), o.Delimiter ?? _delimiter);
-            if (records.Count == 0) return new FormatResult { Schema = o.Schema ?? Schema.Builder().Build() };
+            if (records.Count == 0) return new TextGrid();
             var names = o.HasHeader ? records[0].Select(h => h.Trim()).ToList() : Enumerable.Range(1, records.Max(r => r.Length)).Select(i => "column" + i).ToList();
-            return Infer.Table(names, o.HasHeader ? records.Skip(1).ToList() : records, o);
+            return TextGrid.Of(names, o.HasHeader ? records.Skip(1).ToList() : records, o.HasHeader ? 2 : 1, o);
         }
 
         internal static List<string[]> Parse(string text, char d)
@@ -277,7 +312,7 @@ namespace AroAro.DataCore.Connectivity
             var sb = new StringBuilder();
             if (o?.HasHeader != false) sb.Append(string.Join(d.ToString(), schema.Fields.Select(f => Cell(f.Name, d)))).Append('\n');
             foreach (var r in rows) sb.Append(string.Join(d.ToString(), r.Select(v => Cell(DataValues.ToCanonicalString(v), d)))).Append('\n');
-            Infer.WriteText(output, sb.ToString());
+            Infer.WriteText(output, sb.ToString(), o);
         }
 
         private static string Cell(string s, char d)
@@ -285,7 +320,7 @@ namespace AroAro.DataCore.Connectivity
     }
 
     /// <summary>JSON: an array of objects, or an object with a <c>rows</c>/<c>data</c>/<c>items</c> array.</summary>
-    public sealed class JsonFormat : IDataFormatProvider
+    public sealed class JsonFormat : IDataFormatProvider, ITextGridFormat
     {
         public string Name => "json";
         public IReadOnlyList<string> Extensions { get; } = new[] { "json" };
@@ -295,6 +330,12 @@ namespace AroAro.DataCore.Connectivity
 
         public FormatResult Read(Stream input, FormatOptions o) => FromNode(JsonNode.Parse(Infer.Text(input, o)), o);
 
+        TextGrid ITextGridFormat.ReadGrid(Stream input, FormatOptions o) => TextGrid.OfJson(Items(JsonNode.Parse(Infer.Text(input, o))), o);
+
+        internal static IReadOnlyList<JsonNode> Items(JsonNode n)
+            => (n.Kind == JsonKind.Array ? n : n["rows"] ?? n["data"] ?? n["items"] ?? n["results"]
+                ?? throw new FormatException("Expected an array of objects, or an object with 'rows', 'data', 'items' or 'results'.")).Items;
+
         internal static FormatResult FromNode(JsonNode n, FormatOptions o)
         {
             var arr = n.Kind == JsonKind.Array ? n : n["rows"] ?? n["data"] ?? n["items"] ?? n["results"]
@@ -303,11 +344,11 @@ namespace AroAro.DataCore.Connectivity
         }
 
         public void Write(Stream output, Schema schema, IEnumerable<object[]> rows, FormatOptions o)
-            => Infer.WriteText(output, JsonNode.Array(rows.Select(r => Infer.RowJson(schema, r))).ToJson(indented: true));
+            => Infer.WriteText(output, JsonNode.Array(rows.Select(r => Infer.RowJson(schema, r))).ToJson(indented: true), o);
     }
 
     /// <summary>JSON Lines: one object per line.</summary>
-    public sealed class JsonLinesFormat : IDataFormatProvider
+    public sealed class JsonLinesFormat : IDataFormatProvider, ITextGridFormat
     {
         public string Name => "jsonl";
         public IReadOnlyList<string> Extensions { get; } = new[] { "jsonl", "ndjson" };
@@ -315,7 +356,11 @@ namespace AroAro.DataCore.Connectivity
         public bool CanRead => true;
         public bool CanWrite => true;
 
-        public FormatResult Read(Stream input, FormatOptions o)
+        public FormatResult Read(Stream input, FormatOptions o) => Infer.FromObjects(Objects(input, o), o);
+
+        TextGrid ITextGridFormat.ReadGrid(Stream input, FormatOptions o) => TextGrid.OfJson(Objects(input, o), o);
+
+        private static List<JsonNode> Objects(Stream input, FormatOptions o)
         {
             var lines = Infer.Text(input, o).Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
             var objects = new List<JsonNode>();
@@ -324,11 +369,11 @@ namespace AroAro.DataCore.Connectivity
                 try { objects.Add(JsonNode.Parse(lines[i])); }
                 catch (FormatException ex) { throw new FormatException($"Line {i + 1}: {ex.Message}", ex); }
             }
-            return Infer.FromObjects(objects, o);
+            return objects;
         }
 
         public void Write(Stream output, Schema schema, IEnumerable<object[]> rows, FormatOptions o)
-            => Infer.WriteText(output, string.Concat(rows.Select(r => Infer.RowJson(schema, r).ToJson() + "\n")));
+            => Infer.WriteText(output, string.Concat(rows.Select(r => Infer.RowJson(schema, r).ToJson() + "\n")), o);
     }
 
     /// <summary>GeoJSON FeatureCollection → a table: <c>id</c>, <c>geometry_type</c>, <c>geometry</c> (GeoJSON text) and the properties.</summary>
@@ -418,7 +463,7 @@ namespace AroAro.DataCore.Connectivity
     }
 
     /// <summary>Excel .xlsx (Office Open XML): reads one sheet; the first row is the header.</summary>
-    public sealed class XlsxFormat : IDataFormatProvider
+    public sealed class XlsxFormat : IDataFormatProvider, ITextGridFormat
     {
         public string Name => "xlsx";
         public IReadOnlyList<string> Extensions { get; } = new[] { "xlsx" };
@@ -426,7 +471,22 @@ namespace AroAro.DataCore.Connectivity
         public bool CanRead => true;
         public bool CanWrite => false;
 
+        /// <summary>Columns in a sheet (A … XFD, as Excel).</summary>
+        public const int MaxColumns = 16384;
+
+        /// <summary>Largest decompressed size of one part of a workbook; a larger part (a zip bomb) is refused, not unpacked.</summary>
+        public static long MaxPartBytes { get; set; } = 256L << 20;
+
         public FormatResult Read(Stream input, FormatOptions o)
+        {
+            var g = ReadGrid(input, o);
+            if (g.Names.Count == 0 && g.Rows.Count == 0) return new FormatResult { Schema = o.Schema ?? Schema.Builder().Build() };
+            return Infer.Table(g.Names, g.Rows, o);
+        }
+
+        TextGrid ITextGridFormat.ReadGrid(Stream input, FormatOptions o) => ReadGrid(input, o);
+
+        internal TextGrid ReadGrid(Stream input, FormatOptions o)
         {
             using (var zip = new ZipArchive(input, ZipArchiveMode.Read, leaveOpen: true))
             {
@@ -434,8 +494,9 @@ namespace AroAro.DataCore.Connectivity
                 {
                     var entry = zip.GetEntry(path);
                     if (entry == null) return null;
+                    if (entry.Length > MaxPartBytes) throw new FormatException($"Workbook part '{path}' unpacks to {entry.Length} bytes (limit {MaxPartBytes}).");
                     var doc = new XmlDocument { XmlResolver = null };
-                    using (var s = entry.Open())
+                    using (var s = new LimitedStream(entry.Open(), MaxPartBytes, path))
                     using (var r = XmlReader.Create(s, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null })) doc.Load(r);
                     return doc;
                 }
@@ -465,6 +526,7 @@ namespace AroAro.DataCore.Connectivity
                     {
                         // 'r' is optional: without it a cell is the one after the previous cell.
                         int col = c.HasAttribute("r") ? Column(c.GetAttribute("r")) : previous + 1;
+                        if (col < 0 || col >= MaxColumns) throw new FormatException($"Cell '{c.GetAttribute("r")}' is beyond column XFD.");
                         previous = col;
                         string type = c.GetAttribute("t"), v = c.SelectSingleNode("m:v", ns)?.InnerText;
                         cells[col] = type == "s" && v != null ? shared[int.Parse(v, CultureInfo.InvariantCulture)]
@@ -474,18 +536,23 @@ namespace AroAro.DataCore.Connectivity
                     int width = cells.Count == 0 ? 0 : cells.Keys.Max() + 1;
                     grid.Add(Enumerable.Range(0, width).Select(i => cells.TryGetValue(i, out var s) ? s : null).ToArray());
                 }
-                if (grid.Count == 0) return new FormatResult { Schema = o.Schema ?? Schema.Builder().Build() };
+                if (grid.Count == 0) return new TextGrid();
                 int w2 = grid.Max(r => r.Length);
                 var names = o.HasHeader ? Enumerable.Range(0, w2).Select(i => i < grid[0].Length && grid[0][i] != null ? grid[0][i] : "column" + (i + 1)).ToList()
                     : Enumerable.Range(1, w2).Select(i => "column" + i).ToList();
-                return Infer.Table(names, o.HasHeader ? grid.Skip(1).ToList() : grid, o);
+                return TextGrid.Of(names, o.HasHeader ? grid.Skip(1).ToList() : grid, o.HasHeader ? 2 : 1, o);
             }
         }
 
         private static int Column(string reference)
         {
             int col = 0;
-            foreach (var ch in reference) { if (!char.IsLetter(ch)) break; col = col * 26 + (char.ToUpperInvariant(ch) - 'A' + 1); }
+            foreach (var ch in reference)
+            {
+                if (!char.IsLetter(ch)) break;
+                col = col * 26 + (char.ToUpperInvariant(ch) - 'A' + 1);
+                if (col > MaxColumns) return MaxColumns;          // beyond XFD: refused by the caller, never a huge row
+            }
             return col - 1;
         }
 

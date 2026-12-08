@@ -244,12 +244,66 @@ namespace AroAro.DataCore
             finally { writer?.Dispose(); }
         }
 
-        /// <summary>Reads every batch of an Arrow IPC stream.</summary>
+        /// <summary>
+        /// Reads record batches from the Arrow IPC stream format, or the file format (<c>ARROW1</c> magic, Feather v2).
+        /// Lengths in the file are checked against its size first, so a corrupt length is a <see cref="FormatException"/>,
+        /// not a huge allocation.
+        /// </summary>
         public static IEnumerable<RecordBatch> ReadStream(Stream stream)
         {
-            using var reader = new ArrowStreamReader(stream, leaveOpen: true);
+            if (!stream.CanSeek)
+            {
+                var copy = new MemoryStream();
+                stream.CopyTo(copy);
+                copy.Position = 0;
+                stream = copy;
+            }
+            long start = stream.Position;
+            var magic = new byte[6];
+            int n = 0, read;
+            while (n < magic.Length && (read = stream.Read(magic, n, magic.Length - n)) > 0) n += read;
+            stream.Position = start;
+            bool file = n == 6 && System.Text.Encoding.ASCII.GetString(magic) == "ARROW1";
+            CheckLengths(stream, start, file);
+            using var reader = file ? new ArrowFileReader(stream, leaveOpen: true) : new ArrowStreamReader(stream, leaveOpen: true);
             RecordBatch b;
             while ((b = reader.ReadNextRecordBatch()) != null) yield return b;
+        }
+
+        /// <summary>True when the bytes are the Arrow IPC file format (they start with <c>ARROW1</c>).</summary>
+        public static bool IsFileFormat(byte[] bytes) => bytes != null && bytes.Length >= 6 && System.Text.Encoding.ASCII.GetString(bytes, 0, 6) == "ARROW1";
+
+        private static void CheckLengths(Stream s, long start, bool file)
+        {
+            long size = s.Length - start;
+            var buf = new byte[8];
+            int ReadAt(long at, int count)
+            {
+                s.Position = at;
+                int got = 0, r;
+                while (got < count && (r = s.Read(buf, got, count - got)) > 0) got += r;
+                return got;
+            }
+            try
+            {
+                if (file)
+                {
+                    // ARROW1, padding, …, footer, int32 footer length, ARROW1
+                    if (size < 18 || ReadAt(start + size - 6, 6) < 6 || System.Text.Encoding.ASCII.GetString(buf, 0, 6) != "ARROW1")
+                        throw new FormatException("Not a complete Arrow IPC file (missing the closing ARROW1 magic).");
+                    ReadAt(start + size - 10, 4);
+                    int footer = BitConverter.ToInt32(buf, 0);
+                    if (footer <= 0 || footer > size - 16) throw new FormatException($"Corrupt Arrow IPC file: footer length {footer} does not fit a {size}-byte file.");
+                }
+                else if (size >= 8)
+                {
+                    ReadAt(start, 8);
+                    int first = BitConverter.ToInt32(buf, 0);
+                    int length = first == -1 ? BitConverter.ToInt32(buf, 4) : first;   // continuation marker, then the length (older streams: the length)
+                    if (length < 0 || length > size) throw new FormatException($"Corrupt Arrow IPC stream: message length {length} does not fit a {size}-byte file.");
+                }
+            }
+            finally { s.Position = start; }
         }
     }
 }

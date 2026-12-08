@@ -91,7 +91,14 @@ your IDE shows them.
     the source is unreachable), `ConnectionState.ServingFallback`, `ConnectionStatus.DataTime`, `DataSource.DataTime`;
   - snapshots: `SourceSnapshot.CaptureAsync` (a source's current data as a file plus a `.snapshot.json`
     sidecar), `SourceSnapshot.ReadInfo`, `SnapshotInfo`;
-  - formats: `IDataFormatProvider`, `ParquetFormat`;
+  - formats: `IDataFormatProvider`, `FormatRegistry` (`new FormatRegistry()` holds the built-ins without a context;
+    `ForPath`, `TryForPath`, `Register`), `FormatOptions`, `ParquetFormat`; `ArrowIpcFormat` (Runtime assembly) reads
+    the Arrow IPC stream and file (Feather v2) formats;
+  - data files: `DataFileProbe.Probe` → `ProbeResult` (`Format`, `Schema`, `Rows`, `Sample`, `Issues`, `FailedValues`,
+    `IsGraph`, `EdgeSchema`, `Edges`, `EdgeSample`, `Bytes`, `Readable`): a file's schema, rows, first rows and problems
+    without a context; `DataFiles.Read` (typed to `FormatOptions.Schema` for every format), `DataFiles.Load` (into a
+    keyed table, or a graph; `out problems`), `DataFiles.Write`; `DataFileWriteBack.Write` and `WriteBackRefusedException`
+    (lossless write-back or a refusal); `XlsxFormat.MaxColumns`, `XlsxFormat.MaxPartBytes`;
   - messaging: `IDataTransport`, `InMemoryBroker`.
 - Streaming (`AroAro.DataCore.Streaming`): `DataStream`, `StreamOptions`, `StreamReplay`, `TimeRange`.
 - Workspaces (`AroAro.DataCore.Workspaces`):
@@ -165,11 +172,21 @@ your IDE shows them.
   - `DataContextBehaviour`, `DataViewComponent`, `DataSourceComponent`, `DataStreamComponent`,
     `DataOperatorComponent`, `DataWorkspaceComponent`, `DataBatchExport`;
   - bindings: `DataPropertyBinding`, `DataEntityBinding`, `DataSelectionBinding`, `DataParameterBinding`;
-  - `NativeArrayConnector`, UI Toolkit data sources.
+  - `NativeArrayConnector`, UI Toolkit data sources;
+  - data assets: `DataAsset` (`Format`, `Schema`, `EdgeSchema`, `Key`, `Options`, `Ship`, `ShipIsAutomatic`, `ShippedPath`,
+    `ShippedLocation`, `Rows`, `Sample`, `Issues`, `FailedValues`, `Sha256`, `OpenRead`, `OpenShipped`, `LoadInto`),
+    `ShipMode` (`Embedded`, `StreamingAssets`, `None`).
 - ECS (`AroAro.DataCore.Ecs`, assembly `AroAro.DataCore.Entities`, only with `com.unity.entities`):
   - `EntityFieldMap<T>` (typed field → `IComponentData` setters: `Float`, `Double`, `Int`, `Long`, `Bool`; `Template`);
   - `DataViewEntitySync<T>` (`Update()` → `EntitySyncStats`, `TryGetEntity`, `TryGetKey`, `Entities`,
     `FollowsChangeSets`, `Resync`, `MembershipVersion`, `ContentVersion`), `EntitySyncOptions`
     (`ExtraComponents`, `UseChangeSets`, `MaxPendingChangeSets`, `DestroyEntitiesOnDispose`);
   - `EntitySelectionSync<TTag>` with the `DataSelected` tag; `DataCoreEntitySyncSystem.Register(sync)` / `Unregister` / `RegisteredCount(world)`.
-- Editor (`AroAro.DataCore.Editor.Studio`): `DataCoreStudio` (`Open(tool)`, `ToolNames`), `DataInspectorWindow`.
+- Editor (`AroAro.DataCore.Editor.Studio`): `DataCoreStudio` (`Open(tool)`, `ToolNames`, `SelectDataset`), `DataInspectorWindow`.
+- Data files in the editor (`AroAro.DataCore.Editor`): `DataFileImporter` (ScriptedImporter for `.parquet`, `.parq`,
+  `.arrow`, `.arrows`, `.feather`, `.jsonl`, `.ndjson`, `.geojson`, `.graphml`; settings `format`, `encoding`, `delimiter`,
+  `hasHeader`, `sheet`, `key`, `typeOverrides`, `shipAs`, `shippedPath`; `MaxProbeBytes`), `DataShipSetting`,
+  `DataTypeOverride`, `DataFileImport` (`UseFor(path, enable)` turns the importer on for `.csv`/`.tsv`/`.json`/`.xlsx`
+  files or folders, `IsUsedFor`), `DataAssets` (`FindAll`, `ShippedToStreamingAssets([buildRoots])` →
+  `DataAssetShipEntry` (with `Reason`), the build step's ship list; `DefaultBuildRoots`, `OpenInEditor`, `OpenInStudio`,
+  `SourceOf`), `DataEdits` (`Patch`, `Insert`, `Delete`, `Edit`: table edits as undo steps; `WriteBack(table, asset)`).

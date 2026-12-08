@@ -106,6 +106,15 @@ namespace AroAro.DataCore.Editor.Studio
             set { _state.Context = value; _state.Dataset = null; _editorContext = EditorDataContexts.InfoOf(value)?.Key; Repaint(); }
         }
 
+        /// <summary>Selects a dataset of the current context in the tools.</summary>
+        public void SelectDataset(string dataset)
+        {
+            _state.Dataset = dataset;
+            Repaint();
+        }
+
+        public string SelectedDataset => _state.Dataset;
+
         private void OnEnable()
         {
             _tools = new IStudioTool[]

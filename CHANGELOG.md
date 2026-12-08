@@ -1,5 +1,52 @@
 ## Unreleased
 
+### Data files: probe, importer and data assets (P10 E)
+- `DataFileProbe.Probe(stream, fileName, options, formats, sampleRows = 50, key, format, types)` returns a file's
+  format, schema, exact row count, first rows, `FailedValues` per field and issues (unreadable or too-large file,
+  values that do not convert, missing or repeated key values, empty fields, rows with more cells than the header,
+  repeated GraphML node ids, edges to missing nodes) without a context, for every built-in format. A file's content
+  never makes it throw. Types are inferred from all rows; `types` applies type overrides in the same pass.
+- `DataFiles.Read`/`Load`/`Write`. Text formats (CSV, TSV, Excel, JSON) are typed straight from the file's text, so
+  a `string` override keeps `1.50`, `007` and `2024-01-01` as written. `Load` (and `DataAsset.LoadInto`) follow the
+  probe's rules: values that do not convert load as null, rows with a missing or repeated key are left out, and the
+  problems are returned (`out problems`) instead of thrown.
+- `DataFileWriteBack.Write` writes edited rows back into a file losslessly or refuses (`WriteBackRefusedException`):
+  CSV/TSV are patched cell by cell (untouched rows, cells, quoting, blank lines and line endings stay byte for byte;
+  edited cells and new rows follow the column's style), JSON Lines line by line, and JSON/Parquet/Arrow only when
+  DataCore's writer reproduces the unedited file exactly. Nested JSON, wrapper objects and the Arrow IPC file format
+  are refused. Text keeps the file's encoding and byte-order mark. Every result is read back and compared first.
+- Text writers (`CsvFormat`, `JsonFormat`, `JsonLinesFormat`) write in `FormatOptions.Encoding` (they always wrote
+  UTF-8); a character the encoding cannot hold fails instead of becoming `?`.
+- `new FormatRegistry()` gives the built-in formats without a context; `FormatRegistry.TryForPath`.
+- `ArrowIpcFormat` also reads the Arrow IPC file format (`ARROW1`, Feather v2); lengths in Arrow files are checked
+  against the file size before anything is allocated.
+- Excel: cells beyond column XFD and workbook parts that unpack to more than `XlsxFormat.MaxPartBytes` (256 MB) are
+  refused; header lookups no longer cost O(columns²).
+- `DataAsset` (Unity assembly): a data file's format, settings, schema, row count, preview, issues, `FailedValues`
+  and ship mode (`Embedded`, `StreamingAssets`, `None`; `ShipIsAutomatic`). `LoadInto(context[, out problems])` loads
+  it at runtime without the editor. In the editor it reads the source file, so Play mode sees current data;
+  `OpenShipped` reads only the shipped copy.
+- `DataFileImporter` (Editor) imports `.parquet`, `.parq`, `.arrow`, `.arrows`, `.feather`, `.jsonl`, `.ndjson`,
+  `.geojson` and `.graphml` as DataAssets. Unity's importer stays the default for `.csv`, `.tsv`, `.json` and `.xlsx`;
+  `DataFileImport.UseFor(path, true)` (or Assets › DataCore › Import as Data File) turns the DataCore importer on per
+  file or folder. Settings: format, encoding, delimiter, header, sheet, key, type overrides, "Ship as" (Auto embeds
+  files up to 1 MB, else StreamingAssets), shipped path. The file is read once, streamed; files over
+  `DataFileImporter.MaxProbeBytes` (1 GiB) import without a schema, with an issue. An invalid shipped path is an issue
+  and the file is not shipped. The Inspector shows the schema, rows, the first 50 rows, values that do not convert,
+  issues and "Open in Studio".
+- `DataAssets.ShippedToStreamingAssets([buildRoots])` lists what the build places under StreamingAssets: assets set to
+  StreamingAssets explicitly (also in packages), and Auto files over 1 MB in `Assets/` that the build roots (by default
+  enabled scenes and Resources assets, `DataAssets.DefaultBuildRoots`) depend on. Two assets on one shipped path are refused.
+- Data Inspector edits are undo steps (`DataEdits`; Edit › Undo/Redo); an undo is skipped, with a warning, when the
+  table changed outside DataEdits since. "Write back" (`DataEdits.WriteBack`) uses `DataFileWriteBack`, refuses when
+  the file changed on disk since it was opened or cannot be made editable (`AssetDatabase.MakeEditable`, read-only),
+  replaces the file atomically and reimports it. Write-back is always explicit. Tables without a primary key can only
+  be inserted into in the Inspector.
+
+### Behaviour changes — editor
+- Files with the extensions above, which Unity imported as plain files (`DefaultAsset`), are now imported as
+  `DataAsset`s. A file that does not parse still imports, with its issues on the asset and a warning.
+
 ### Snapshots, offline fallback and content updates (P10 G)
 - `SourceSnapshot.CaptureAsync(context, source, fileSystem, path, format = "parquet")` writes a registered
   source's current data to a file (Reference/CachedReference sources are read from the source; other modes

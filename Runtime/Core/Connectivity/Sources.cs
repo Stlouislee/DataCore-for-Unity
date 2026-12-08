@@ -830,13 +830,7 @@ namespace AroAro.DataCore.Connectivity
                 if (policy != ImportConflict.Replace) throw new InvalidOperationException($"Dataset '{src.Target}' already exists; graphs are re-imported with Replace.");
                 ctx.Datasets.Drop(src.Target);
             }
-            var eb = Schema.Builder();
-            foreach (var f in r.EdgeSchema.Fields.Skip(2)) eb.Add(f);
-            var g = ctx.Datasets.CreateGraph(src.Target, r.Schema, eb.Build(), $"From source '{src.Name}'");
-            var nodeFields = r.Schema.Fields.Skip(1).ToList();
-            g.AddNodes(r.Rows.Select(n => ((object)n[0], (IDictionary<string, object>)nodeFields.Select((f, i) => (f.Name, n[i + 1])).Where(x => x.Item2 != null).ToDictionary(x => x.Name, x => x.Item2))));
-            var edgeFields = r.EdgeSchema.Fields.Skip(2).ToList();
-            g.AddEdges(r.Edges.Select(e => ((object)e[0], (object)e[1], (string)null, (IDictionary<string, object>)edgeFields.Select((f, i) => (f.Name, e[i + 2])).Where(x => x.Item2 != null).ToDictionary(x => x.Name, x => x.Item2))));
+            DataFiles.LoadGraph(ctx, src.Target, r, $"From source '{src.Name}'");
         }
 
         public void Dispose()

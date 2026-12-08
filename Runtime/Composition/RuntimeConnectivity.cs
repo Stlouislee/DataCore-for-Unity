@@ -28,11 +28,12 @@ namespace AroAro.DataCore
         }
     }
 
-    /// <summary>Arrow IPC files (SPEC §6 本地文件: Arrow IPC) for reading and export.</summary>
+    /// <summary>Arrow IPC files (SPEC §6 本地文件: Arrow IPC) for reading and export: reads the stream and file formats, writes the stream format.</summary>
     public sealed class ArrowIpcFormat : IDataFormatProvider
     {
         public string Name => "arrow";
         public IReadOnlyList<string> Extensions { get; } = new[] { "arrow", "arrows", "feather" };
+        /// <summary>What <see cref="Write"/> produces: the IPC stream format. <see cref="Read"/> takes the stream and the file (Feather v2) formats.</summary>
         public string MediaType => "application/vnd.apache.arrow.stream";
         public bool CanRead => true;
         public bool CanWrite => true;
