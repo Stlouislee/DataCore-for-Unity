@@ -376,7 +376,10 @@ namespace AroAro.DataCore.Connectivity
             Register("sql", () => throw new InvalidOperationException(SqlNeedsCode), SqlConnector.Placeholder());
             Register("messages", () => new MessageConnector(context.Transports));
             Register("arrays", () => new ArrayConnector());
+            _builtIn = new HashSet<string>(_factories.Keys, StringComparer.Ordinal);
         }
+
+        private readonly HashSet<string> _builtIn;
 
         internal const string SqlNeedsCode = "The SQL connector needs a connection factory: register one in code, e.g. context.Connectors.Register(\"sql\", () => new SqlConnector(factory, SqlDialect.PostgreSql)).";
 
@@ -390,6 +393,13 @@ namespace AroAro.DataCore.Connectivity
         public void Register(string name, Func<IDataConnector> factory, ConnectorDescriptor descriptor)
         {
             if (factory == null) throw new ArgumentNullException(nameof(factory));
+            if (_builtIn != null && _builtIn.Contains(name))
+            {
+                // Replacing a built-in type changes what every later source of that name gets; sources already registered keep their connector.
+                var message = $"connector type '{name}' (built in) replaced by a registration in code; sources registered before keep the previous connector.";
+                _context.Diagnostics.Record("connectors", message, name);
+                if (name != "sql") Platform.DataCoreLog.Warning("[DataCore] " + message);   // 'sql' is meant to be replaced (it needs a connection factory)
+            }
             lock (_factories)
             {
                 _factories[name] = factory;

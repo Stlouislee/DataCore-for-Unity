@@ -235,7 +235,7 @@ public class WikiSnippetTests : IDisposable
     }
 
     [Fact]
-    public void Projects_Keep_Their_Connections()
+    public async Task Projects_Keep_Their_Connections()
     {
         var fs = new ManagedFileSystem(_dir);
         var options = new DataContextOptions { Platform = new DataPlatform(fileSystem: fs) };
@@ -246,6 +246,8 @@ public class WikiSnippetTests : IDisposable
             // ── wiki: Projects keep connections ──
             using var city = DataProject.Open("City.dcproject", fs, options, out var problems);
             foreach (var p in problems) Console.WriteLine(p);    // e.g. "connection 'orders': connector 'sql': … needs a connection factory"
+            foreach (var s in city.Sources.All) Console.WriteLine($"{s.Name} → {s.Options.Connection["url"] ?? s.Options.Dataset}");
+            await city.Sources.ConnectAllAsync();                // explicit: connects, reads, uses credentials
 
             // Version control and shipping: same content → same bytes; only what you choose.
             DataProject.Save(dc, "City.dcproject", fileSystem: fs, options: new ProjectSaveOptions { Deterministic = true });
@@ -255,7 +257,7 @@ public class WikiSnippetTests : IDisposable
             });
             // ────
             Assert.Empty(problems);
-            Assert.Equal("cities", city.Sources["cities"].Name);
+            Assert.True(city.Sources["cities"].IsStarted);
             using var shipped = ProjectExchange.Unpack(seed);
             Assert.Equal(3, shipped.Datasets.GetTable("cities").Count);
         }

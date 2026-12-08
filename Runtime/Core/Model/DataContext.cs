@@ -208,6 +208,12 @@ namespace AroAro.DataCore.Model
         /// <summary>Saved sources a project open could not register (kept as saved, so the next save does not drop them).</summary>
         internal Dictionary<string, AroAro.DataCore.Serialization.JsonNode> UnrestoredConnections { get; } = new Dictionary<string, AroAro.DataCore.Serialization.JsonNode>(StringComparer.Ordinal);
 
+        /// <summary>Saved views waiting for a source to connect, or that failed to restore (kept as saved).</summary>
+        internal Dictionary<string, AroAro.DataCore.Serialization.JsonNode> UnrestoredViews { get; } = new Dictionary<string, AroAro.DataCore.Serialization.JsonNode>(StringComparer.Ordinal);
+
+        /// <summary>Saved named queries waiting for a source to connect, or that failed to restore (kept as saved).</summary>
+        internal Dictionary<string, AroAro.DataCore.Serialization.JsonNode> UnrestoredQueries { get; } = new Dictionary<string, AroAro.DataCore.Serialization.JsonNode>(StringComparer.Ordinal);
+
         private AroAro.DataCore.Models.DataModelRegistry _models;
         private AroAro.DataCore.Models.AssetStore _assets;
 

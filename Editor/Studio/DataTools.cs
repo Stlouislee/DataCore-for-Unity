@@ -109,10 +109,24 @@ namespace AroAro.DataCore.Editor.Studio
                 GUILayout.Label($"{src.Name}  [{src.Descriptor.Name}, {src.Mode}] {src.Status.State} {src.Status.Message}", GUILayout.Width(420));
                 if (src.LastError != null) GUILayout.Label(src.LastError.Message, EditorStyles.miniLabel);
                 using (new EditorGUI.DisabledScope(Running?.IsRunning == true))
-                    if (GUILayout.Button("Refresh", GUILayout.Width(70)))
+                {
+                    if (!src.IsStarted)
+                    {
+                        if (GUILayout.Button(new GUIContent("Connect", "Connects with its settings and credential key (restored sources never connect by themselves)."), GUILayout.Width(70)))
+                            StartConnect(s, src);
+                    }
+                    else if (GUILayout.Button("Refresh", GUILayout.Width(70)))
                         Run(s, $"Refreshing '{src.Name}'", ct => src.RefreshAsync(ct: ct), _ => s.Info($"Refreshed '{src.Name}'."));
+                }
                 if (GUILayout.Button("Remove", GUILayout.Width(70))) s.Try(() => s.Context.Sources.Remove(src.Name), $"Removed '{src.Name}'.");
                 EditorGUILayout.EndHorizontal();
+            }
+            int detached = s.Context.Sources.All.Count(x => !x.IsStarted);
+            if (detached > 0)
+            {
+                EditorGUILayout.HelpBox($"{detached} source(s) restored without connecting: nothing was read and no credential used. Check where they point, then connect.", MessageType.Info);
+                using (new EditorGUI.DisabledScope(Running?.IsRunning == true))
+                    if (GUILayout.Button("Connect sources", GUILayout.Width(130))) StartConnectAll(s);
             }
             Gui.Header("New connection");
             _name = EditorGUILayout.TextField("Source name", _name);
@@ -200,7 +214,9 @@ namespace AroAro.DataCore.Editor.Studio
                 _extra[i] = (k, v);
                 if (GUILayout.Button("−", GUILayout.Width(22))) { _extra.RemoveAt(i); i--; }
                 EditorGUILayout.EndHorizontal();
-                if (Fields.Count > 0 && !string.IsNullOrWhiteSpace(k) && Fields.All(f => f.Key != k))
+                if (ConnectionDefinition.LooksLikeSecretName(k))
+                    EditorGUILayout.HelpBox($"'{k}' looks like a secret and is not used: options are saved with projects. Put the secret in Secret and name it with Credential key.", MessageType.Error);
+                else if (Fields.Count > 0 && !string.IsNullOrWhiteSpace(k) && Fields.All(f => f.Key != k))
                     EditorGUILayout.HelpBox($"'{_connector}' does not describe an option '{k}'; it may be ignored.", MessageType.Warning);
             }
             if (GUILayout.Button("+ other option", GUILayout.Width(110))) _extra.Add(("", ""));
@@ -277,15 +293,39 @@ namespace AroAro.DataCore.Editor.Studio
         {
             var o = new ConnectionOptions { CredentialKey = string.IsNullOrWhiteSpace(_credentialKey) ? null : _credentialKey };
             foreach (var kv in _values) o[kv.Key] = kv.Value;
-            foreach (var (k, v) in _extra) if (!string.IsNullOrWhiteSpace(k) && !string.IsNullOrEmpty(v)) o[k] = v;
+            foreach (var (k, v) in _extra) if (!string.IsNullOrWhiteSpace(k) && !string.IsNullOrEmpty(v) && !ConnectionDefinition.LooksLikeSecretName(k)) o[k] = v;
             return o;
         }
 
         private void StoreSecret(StudioState s)
         {
             if (string.IsNullOrEmpty(_secret) || string.IsNullOrWhiteSpace(_credentialKey)) return;
-            (s.Context.Platform.Credentials ?? throw new InvalidOperationException("The platform has no credential store.")).Set(_credentialKey, _secret);
+            var store = s.Context.Platform.Credentials ?? throw new InvalidOperationException("The platform has no credential store.");
+            store.Set(_credentialKey, _secret);
+            if (store is PlayModeCredentialStore play) play.Persistent.Set(_credentialKey, _secret);   // typed in the Studio: keep it after Play mode
             _secret = "";
+        }
+
+        /// <summary>The "other option" keys the form refuses because they look like secrets.</summary>
+        internal IEnumerable<string> RefusedOptions => _extra.Select(x => x.Key).Where(ConnectionDefinition.LooksLikeSecretName);
+        internal void AddOtherOption(string key, string value) => _extra.Add((key, value));
+        internal ConnectionOptions BuildOptions() => Options();
+
+        internal EditorOperation StartConnect(StudioState s, DataSource src)
+        {
+            Run(s, $"Connecting '{src.Name}'", ct => src.StartAsync(ct), _ => s.Info($"Connected '{src.Name}'."));
+            return Running;
+        }
+
+        internal EditorOperation StartConnectAll(StudioState s)
+        {
+            var ctx = s.Context;
+            Run(s, "Connecting sources", ct => ctx.Sources.ConnectAllAsync(ct), t =>
+            {
+                var problems = ((Task<IReadOnlyList<string>>)t).Result;
+                if (problems.Count == 0) s.Info("Sources connected."); else s.Warn(string.Join("\n", problems));
+            });
+            return Running;
         }
     }
 

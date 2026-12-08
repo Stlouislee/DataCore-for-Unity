@@ -204,8 +204,12 @@ public class EditorProjectTests : IDisposable
         int before = net.Requests.Count;
         using var back = DataProject.Open("app.dcproject", _fs, new DataContextOptions { Platform = platform }, out var problems);
         Assert.Empty(problems);
-        Assert.All(net.Requests.Skip(before), r => Assert.Equal("https://api.example.com/cities", r.Url));   // only the view over 'cities' read (imports are not read again)
+        Assert.Equal(before, net.Requests.Count);                                         // opening connects nothing (review P10)
+        Assert.All(back.Sources.All, s => Assert.False(s.IsStarted));
         Assert.Equal(new[] { "cities", "orders", "orders_live" }, back.Sources.All.Select(s => s.Name));
+        Assert.Throws<SourceNotConnectedException>(() => back.Queries.Execute(Query.From("cities").Plan));
+        Assert.False(back.Views.TryGet("city_names", out _));                               // waits for its source
+        Assert.Empty(back.Sources.ConnectAllAsync().GetAwaiter().GetResult());              // the explicit step
         Assert.Equal(SourceMode.Import, back.Sources["orders"].Mode);
         Assert.Equal(new[] { "id" }, back.Sources["orders"].Options.Key);
         Assert.Equal(TimeSpan.FromSeconds(12), back.Sources["cities"].Options.Connection.Timeout);
@@ -247,6 +251,7 @@ public class EditorProjectTests : IDisposable
         using var found = DataProject.Open("c2.dcproject", _fs, null, out var none, name => name == "custom" ? new CustomConnector() : null);
         Assert.Empty(none);
         Assert.Equal("fast", found.Sources["feed"].Options.Connection["mode"]);
+        Assert.Empty(found.Sources.ConnectAllAsync().GetAwaiter().GetResult());
         Assert.Equal(1, found.Queries.Execute(Query.From("feed").Plan).Count);
     }
 

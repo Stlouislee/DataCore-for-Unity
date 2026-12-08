@@ -321,14 +321,19 @@ byte[] archive = ProjectExchange.Pack(dc);           // one zip, e.g. to send to
 using var elsewhere = ProjectExchange.Unpack(archive);
 ```
 
-Projects keep their sources: connector, options, mode and credential key (never the secret). Opening a
-project registers them again; data an import already brought in is not read again. A source that cannot
-be registered (no such connector here, e.g. `sql` without code registration) is reported, not thrown, and
-kept for the next save:
+Projects keep their sources: connector, options, mode and credential key (never a secret: URL user info and
+token-like options are left out and reported). **Opening a project never connects**: sources are registered
+with their settings but do not read anything or use a credential until you connect them — a project you
+received decides where a stored credential would be sent, so check it first. Data the project holds (imports)
+is there right away; views over unconnected sources are defined once they connect. What cannot be restored
+(no such connector here, e.g. `sql` without code registration) is reported and kept for the next save; the
+overload without `problems` throws `ProjectRestoreException` instead:
 
 ```csharp
 using var city = DataProject.Open("City.dcproject", fs, options, out var problems);
 foreach (var p in problems) Console.WriteLine(p);    // e.g. "connection 'orders': connector 'sql': … needs a connection factory"
+foreach (var s in city.Sources.All) Console.WriteLine($"{s.Name} → {s.Options.Connection["url"] ?? s.Options.Dataset}");
+await city.Sources.ConnectAllAsync();                // explicit: connects, reads, uses credentials
 
 // Version control and shipping: same content → same bytes; only what you choose.
 DataProject.Save(dc, "City.dcproject", fileSystem: fs, options: new ProjectSaveOptions { Deterministic = true });
@@ -562,8 +567,10 @@ connections (sources with their credential keys; secrets never). Tick *Determini
 `DataDefinitions.Parse(json).Apply(context)`.
 
 **Connections** lists every connector type registered in the context (`context.Connectors`) and builds the
-form from its option descriptors. Test, Discover, Preview and Register run in the background with progress
-and Cancel; the editor never waits on the network. A secret typed there goes to the platform's credential
-store — in the editor `EditorCredentialStore` (this user's EditorPrefs, per project), so it survives reloads
-and never lands in `Assets/` or `ProjectSettings/`. In CI or on a server, `new EnvironmentCredentialStore()`
+form from its option descriptors. Test, Discover, Preview, Register, Refresh and Connect run in the background
+with progress and Cancel; the editor never waits on the network. Opened projects and reloaded contexts never
+connect by themselves: **Connect sources** does it when you choose. A secret typed there goes to the platform's credential
+store — in the editor `EditorCredentialStore` (this user's EditorPrefs, per project, not encrypted), so it
+survives reloads and never lands in `Assets/` or `ProjectSettings/`. In Play mode, what the running app sets
+stays in memory. In CI or on a server, `new EnvironmentCredentialStore()`
 reads key `orders-api` from `DATACORE_SECRET_ORDERS_API`.

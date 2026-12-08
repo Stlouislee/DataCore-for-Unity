@@ -34,10 +34,24 @@ namespace AroAro.DataCore.Editor.Studio
             try { op._task = work(op._cts.Token) ?? Task.CompletedTask; }
             catch (Exception ex) { op._task = Task.FromException(ex); }
             EditorApplication.update += op.Poll;
+            lock (Running) Running.Add(op);
             return op;
         }
 
-        public void Cancel() { if (IsRunning) _cts.Cancel(); }
+        private static readonly System.Collections.Generic.HashSet<EditorOperation> Running = new System.Collections.Generic.HashSet<EditorOperation>();
+
+        /// <summary>The operations still running.</summary>
+        internal static int RunningCount { get { lock (Running) return Running.Count; } }
+
+        /// <summary>Cancels every running operation (before a domain reload disposes the contexts they work on). Does not wait.</summary>
+        internal static void CancelAll()
+        {
+            EditorOperation[] all;
+            lock (Running) all = new System.Collections.Generic.List<EditorOperation>(Running).ToArray();
+            foreach (var op in all) op.Cancel();
+        }
+
+        public void Cancel() { if (IsRunning) try { _cts.Cancel(); } catch (ObjectDisposedException) { } }
 
         private int _ticks;
 
@@ -49,6 +63,7 @@ namespace AroAro.DataCore.Editor.Studio
                 return;
             }
             EditorApplication.update -= Poll;
+            lock (Running) Running.Remove(this);
             IsRunning = false;
             _clock.Stop();
             Cancelled = _task.IsCanceled;

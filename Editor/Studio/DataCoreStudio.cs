@@ -26,8 +26,10 @@ namespace AroAro.DataCore.Editor.Studio
         /// <summary>Asks the window to redraw (operations finishing in the background).</summary>
         public Action Repaint;
 
-        public void Info(string message) { Status = message; StatusIsError = false; }
-        public void Fail(Exception ex) { Status = ex.Message; StatusIsError = true; }
+        public bool StatusIsWarning;
+        public void Info(string message) { Status = message; StatusIsError = false; StatusIsWarning = false; }
+        public void Warn(string message) { Status = message; StatusIsError = false; StatusIsWarning = true; }
+        public void Fail(Exception ex) { Status = ex.Message; StatusIsError = true; StatusIsWarning = false; }
 
         /// <summary>Runs an action; errors go to the status line instead of breaking the editor (SPEC §16-19 异常安全).</summary>
         public void Try(Action action, string done = null)
@@ -151,7 +153,7 @@ namespace AroAro.DataCore.Editor.Studio
             }
             EditorGUILayout.EndScrollView();
             if (!string.IsNullOrEmpty(_state.Status))
-                EditorGUILayout.HelpBox(_state.Status, _state.StatusIsError ? MessageType.Error : MessageType.Info);
+                EditorGUILayout.HelpBox(_state.Status, _state.StatusIsError ? MessageType.Error : _state.StatusIsWarning ? MessageType.Warning : MessageType.Info);
         }
 
         private void DrawContextBar()

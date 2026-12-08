@@ -57,13 +57,74 @@ namespace AroAro.DataCore.Editor
             }
         }
 
-        /// <summary>Makes the editor platform use this store (idempotent; runs on every domain reload).</summary>
+        /// <summary>
+        /// Makes the editor platform use this store (idempotent; runs on every domain reload). In Play mode the
+        /// platform gets a <see cref="PlayModeCredentialStore"/> over it instead: the running app reads the editor's
+        /// secrets, but what it sets stays in memory and is gone when Play mode ends.
+        /// </summary>
         [InitializeOnLoadMethod]
-        public static void Install()
+        public static void Install() => Install(EditorApplication.isPlayingOrWillChangePlaymode);
+
+        internal static void Install(bool playing)
         {
-            if (UnityHostBootstrap.Credentials is EditorCredentialStore) return;
-            UnityHostBootstrap.Credentials = new EditorCredentialStore();
+            if (!_watching)
+            {
+                _watching = true;
+                EditorApplication.playModeStateChanged += s =>
+                {
+                    if (s == PlayModeStateChange.ExitingEditMode || s == PlayModeStateChange.EnteredPlayMode) Install(true);
+                    else if (s == PlayModeStateChange.EnteredEditMode) Install(false);
+                };
+            }
+            var current = UnityHostBootstrap.Credentials;
+            if (playing ? current is PlayModeCredentialStore : current is EditorCredentialStore) return;
+            var editor = current is PlayModeCredentialStore p ? p.Persistent : new EditorCredentialStore();
+            UnityHostBootstrap.Credentials = playing ? new PlayModeCredentialStore(editor) : (ICredentialStore)editor;
             UnityHostBootstrap.InstallHost();
+        }
+
+        private static bool _watching;
+    }
+
+    /// <summary>
+    /// The credential store of Play mode in the editor: reads fall through to the editor's secrets
+    /// (<see cref="EditorCredentialStore"/>); what the running app sets or removes stays in memory and is
+    /// discarded when Play mode ends, so runtime code never writes EditorPrefs.
+    /// </summary>
+    public sealed class PlayModeCredentialStore : ICredentialStore
+    {
+        private readonly System.Collections.Generic.Dictionary<string, string> _set = new System.Collections.Generic.Dictionary<string, string>(StringComparer.Ordinal);
+        private readonly System.Collections.Generic.HashSet<string> _removed = new System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
+
+        public PlayModeCredentialStore(ICredentialStore persistent) { Persistent = persistent ?? throw new ArgumentNullException(nameof(persistent)); }
+
+        /// <summary>The editor's store (the Studio writes secrets typed in Play mode here explicitly).</summary>
+        public ICredentialStore Persistent { get; }
+
+        public bool TryGet(string key, out string secret)
+        {
+            secret = null;
+            if (string.IsNullOrEmpty(key)) return false;
+            lock (_set)
+            {
+                if (_set.TryGetValue(key, out secret)) return true;
+                if (_removed.Contains(key)) return false;
+            }
+            return Persistent.TryGet(key, out secret);
+        }
+
+        public void Set(string key, string secret)
+        {
+            if (string.IsNullOrEmpty(key)) throw new ArgumentException("A credential key is required.", nameof(key));
+            lock (_set) { _set[key] = secret; _removed.Remove(key); }
+        }
+
+        public bool Remove(string key)
+        {
+            if (string.IsNullOrEmpty(key)) return false;
+            bool had = TryGet(key, out _);
+            lock (_set) { _set.Remove(key); _removed.Add(key); }
+            return had;
         }
     }
 }

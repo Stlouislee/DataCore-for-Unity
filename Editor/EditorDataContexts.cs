@@ -85,13 +85,20 @@ namespace AroAro.DataCore.Editor
         }
 
         /// <summary>Opens a DataProject folder (or returns it if open). Changes stay in the editor until saved with the Project tool or <c>DataProject.Save</c>.</summary>
-        public static DataContext OpenProject(string folder)
+        public static DataContext OpenProject(string folder) => OpenProject(folder, out _);
+
+        /// <summary>
+        /// Opens a DataProject folder, returning what could not be restored. Its sources are registered without
+        /// connecting (connect them with <c>context.Sources.ConnectAllAsync()</c> or the Studio's "Connect sources").
+        /// </summary>
+        public static DataContext OpenProject(string folder, out IReadOnlyList<string> problems)
         {
+            problems = Array.Empty<string>();
             var full = System.IO.Path.GetFullPath(folder);
             var e = _entries.FirstOrDefault(x => x.Kind == EditorContextKind.Project && Same(x.Path, full) && x.Context != null);
             if (e != null) return e.Context;
             var name = "editor:" + System.IO.Path.GetFileName(full);
-            var ctx = DataProject.Open(System.IO.Path.GetFileName(full), new ManagedFileSystem(System.IO.Path.GetDirectoryName(full)), new DataContextOptions { Name = name }, out var problems);
+            var ctx = DataProject.Open(System.IO.Path.GetFileName(full), new ManagedFileSystem(System.IO.Path.GetDirectoryName(full)), new DataContextOptions { Name = name }, out problems);
             foreach (var p in problems) Debug.LogWarning($"[DataCore] {name}: {p}");
             return Add(EditorContextKind.Project, name, full, ctx);
         }
@@ -121,7 +128,11 @@ namespace AroAro.DataCore.Editor
         /// <summary>Writes the snapshots now (also done before every reload and when the editor quits).</summary>
         public static void Save()
         {
-            foreach (var e in _entries.Where(x => x.Context != null)) Snapshot(e);
+            foreach (var e in _entries.Where(x => x.Context != null))
+            {
+                try { Snapshot(e); }
+                catch (Exception ex) { Debug.LogWarning($"[DataCore] editor context '{e.Name}' not snapshotted (the previous snapshot is kept): {ex.Message}"); }
+            }
             WriteIndex();
         }
 
@@ -145,8 +156,9 @@ namespace AroAro.DataCore.Editor
 
         // ── Reload ─────────────────────────────────────────────────
 
-        private static void Persist()
+        internal static void Persist()
         {
+            Studio.EditorOperation.CancelAll();                    // operations still running would touch disposed contexts
             try { Save(); }
             catch (Exception ex) { Debug.LogException(ex); }
             foreach (var e in _entries)
@@ -157,14 +169,28 @@ namespace AroAro.DataCore.Editor
             }
         }
 
+        /// <summary>Writes the snapshot next to the old one and swaps it in only when complete, so a failed save keeps the previous snapshot.</summary>
         private static void Snapshot(EditorContextInfo e)
         {
-            DeleteSnapshot(e.Key);
             Directory.CreateDirectory(SnapshotDir);
             if (e.Kind == EditorContextKind.Storage)
-                File.WriteAllText(System.IO.Path.Combine(SnapshotDir, e.Key + ".definitions.json"), DataDefinitions.Capture(e.Context).ToJson(e.Context.Types).ToJson(true));
-            else
-                DataProject.Save(e.Context, e.Key + ".dcproject", e.Name, new ManagedFileSystem(SnapshotDir), new ProjectSaveOptions { Deterministic = true });
+            {
+                var defs = DataDefinitions.Capture(e.Context);
+                foreach (var w in defs.Warnings) Debug.LogWarning($"[DataCore] {e.Name}: not kept: {w}");
+                var file = System.IO.Path.Combine(SnapshotDir, e.Key + ".definitions.json");
+                File.WriteAllText(file + ".tmp", defs.ToJson(e.Context.Types).ToJson(true));
+                if (File.Exists(file)) File.Delete(file);
+                File.Move(file + ".tmp", file);
+                return;
+            }
+            var tmp = e.Key + ".dcproject.tmp";
+            var tmpDir = System.IO.Path.Combine(SnapshotDir, tmp);
+            if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+            foreach (var w in DataProject.Save(e.Context, tmp, e.Name, new ManagedFileSystem(SnapshotDir), new ProjectSaveOptions { Deterministic = true }))
+                Debug.LogWarning($"[DataCore] {e.Name}: not kept: {w}");
+            var dir = System.IO.Path.Combine(SnapshotDir, e.Key + ".dcproject");
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+            Directory.Move(tmpDir, dir);
         }
 
         private static void DeleteSnapshot(string key)
@@ -182,7 +208,7 @@ namespace AroAro.DataCore.Editor
             File.WriteAllText(IndexFile, list.ToJson(true));
         }
 
-        private static void Restore()
+        internal static void Restore()
         {
             _entries.Clear();
             if (!File.Exists(IndexFile)) return;
@@ -193,30 +219,46 @@ namespace AroAro.DataCore.Editor
             {
                 var e = new EditorContextInfo(n.Required("key").AsString(), (EditorContextKind)Enum.Parse(typeof(EditorContextKind), n.Required("kind").AsString()),
                     n.Required("name").AsString(), n.GetString("path"));
-                _entries.Add(e);
-                try { e.Context = Reopen(e); }
-                catch (Exception ex) { Debug.LogWarning($"[DataCore] editor context '{e.Name}' not reopened: {ex.Message}"); }
+                try { e.Context = Reopen(e); _entries.Add(e); }
+                catch (Exception ex)
+                {
+                    // Reported once: the entry is dropped (its snapshot stays in Library/DataCore/contexts for recovery).
+                    Debug.LogWarning($"[DataCore] editor context '{e.Name}' could not be reopened and was closed: {ex.Message}");
+                }
             }
+            WriteIndex();
         }
 
         private static DataContext Reopen(EditorContextInfo e)
         {
+            // Never connects a source (no network, files or credentials on a reload); "Connect sources" in the Studio does.
             if (e.Kind == EditorContextKind.Storage)
             {
                 var ctx = CreateStorageContext(e.Name, e.Path);
-                var defs = System.IO.Path.Combine(SnapshotDir, e.Key + ".definitions.json");
-                if (File.Exists(defs))
-                    foreach (var p in DataDefinitions.Parse(File.ReadAllText(defs), ctx.Types).Apply(ctx)) Debug.LogWarning($"[DataCore] {e.Name}: {p}");
-                return ctx;
+                try
+                {
+                    var defs = System.IO.Path.Combine(SnapshotDir, e.Key + ".definitions.json");
+                    if (File.Exists(defs))
+                    {
+                        var apply = DataDefinitions.Parse(File.ReadAllText(defs), ctx.Types).ApplyAsync(ctx, connectSources: false);
+                        // Detached: no source connects, so this completes synchronously (nothing awaits the network).
+                        if (!apply.IsCompleted) throw new InvalidOperationException("restoring definitions did not complete synchronously.");
+                        foreach (var p in apply.Result) Debug.LogWarning($"[DataCore] {e.Name}: {p}");
+                    }
+                    return ctx;
+                }
+                catch { ctx.Dispose(); throw; }
             }
             var snapshot = System.IO.Path.Combine(SnapshotDir, e.Key + ".dcproject");
+            IReadOnlyList<string> problems;
+            DataContext back;
             if (!Directory.Exists(snapshot))
             {
                 if (e.Kind == EditorContextKind.Project && e.Path != null && Directory.Exists(e.Path))
-                    return DataProject.Open(System.IO.Path.GetFileName(e.Path), new ManagedFileSystem(System.IO.Path.GetDirectoryName(e.Path)), new DataContextOptions { Name = e.Name });
-                return DataContext.Create(new DataContextOptions { Name = e.Name });
+                    back = DataProject.Open(System.IO.Path.GetFileName(e.Path), new ManagedFileSystem(System.IO.Path.GetDirectoryName(e.Path)), new DataContextOptions { Name = e.Name }, out problems);
+                else return DataContext.Create(new DataContextOptions { Name = e.Name });
             }
-            var back = DataProject.Open(e.Key + ".dcproject", new ManagedFileSystem(SnapshotDir), new DataContextOptions { Name = e.Name }, out var problems);
+            else back = DataProject.Open(e.Key + ".dcproject", new ManagedFileSystem(SnapshotDir), new DataContextOptions { Name = e.Name }, out problems);
             foreach (var p in problems) Debug.LogWarning($"[DataCore] {e.Name}: {p}");
             return back;
         }

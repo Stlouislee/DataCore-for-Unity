@@ -33,6 +33,15 @@ namespace AroAro.DataCore.Tooling
         /// <summary>Retry policy; null: the default.</summary>
         public RetryPolicy Retry { get; set; }
 
+        /// <summary><see cref="SourceOptions.Fallback"/>: a snapshot file served when the source is unreachable.</summary>
+        public string Fallback { get; set; }
+
+        /// <summary><see cref="SourceOptions.PersistentCache"/>.</summary>
+        public string PersistentCache { get; set; }
+
+        /// <summary>What <see cref="FromSource"/> left out because it looked like a secret (not serialized).</summary>
+        public IReadOnlyList<string> Stripped { get; private set; } = Array.Empty<string>();
+
         public ConnectionOptions ToOptions()
         {
             var o = new ConnectionOptions { CredentialKey = CredentialKey, Timeout = Timeout };
@@ -44,12 +53,14 @@ namespace AroAro.DataCore.Tooling
         public SourceOptions ToSourceOptions() => new SourceOptions
         {
             Mode = Mode, Dataset = Dataset, Target = Target, Key = Key, IfExists = IfExists, CacheTtl = CacheTtl, RefreshInterval = RefreshInterval,
-            AllowWrite = AllowWrite, RemoteExecution = RemoteExecution, Connection = ToOptions()
+            AllowWrite = AllowWrite, RemoteExecution = RemoteExecution, Fallback = Fallback, PersistentCache = PersistentCache, Connection = ToOptions()
         };
 
         /// <summary>
-        /// The configuration of a registered source. Options the connector marks <see cref="ConnectorOptionDescriptor.Secret"/>
-        /// are left out: secrets live in the credential store only.
+        /// The configuration of a registered source, safe to save. Secrets live in the credential store only, so these
+        /// are left out and listed in <see cref="Stripped"/>: options the connector marks <see cref="ConnectorOptionDescriptor.Secret"/>,
+        /// options whose name looks like a secret (<see cref="LooksLikeSecretName"/>), user info in URLs
+        /// (<c>https://user:pass@host</c>) and URL query parameters named like secrets (<c>api_key</c>, <c>token</c> …).
         /// </summary>
         public static ConnectionDefinition FromSource(DataSource source)
         {
@@ -58,12 +69,63 @@ namespace AroAro.DataCore.Tooling
             {
                 Connector = source.Descriptor.Name, CredentialKey = o.Connection?.CredentialKey, Mode = o.Mode, Dataset = o.Dataset, Target = o.Target,
                 Key = o.Key, IfExists = o.IfExists, CacheTtl = o.CacheTtl, RefreshInterval = o.RefreshInterval, AllowWrite = o.AllowWrite,
-                RemoteExecution = o.RemoteExecution, Timeout = o.Connection?.Timeout, Retry = IsDefault(o.Connection?.Retry) ? null : o.Connection.Retry
+                RemoteExecution = o.RemoteExecution, Timeout = o.Connection?.Timeout, Retry = IsDefault(o.Connection?.Retry) ? null : o.Connection.Retry,
+                Fallback = o.Fallback, PersistentCache = o.PersistentCache
             };
             var secret = new HashSet<string>((source.Descriptor.Options ?? Array.Empty<ConnectorOptionDescriptor>()).Where(x => x.Secret).Select(x => x.Key), StringComparer.Ordinal);
+            var stripped = new List<string>();
             foreach (var kv in (o.Connection?.Properties ?? new Dictionary<string, string>()).OrderBy(k => k.Key, StringComparer.Ordinal))
-                if (!secret.Contains(kv.Key)) c.Options[kv.Key] = kv.Value;
+            {
+                if (secret.Contains(kv.Key) || LooksLikeSecretName(kv.Key)) { stripped.Add($"source '{source.Name}': option '{kv.Key}' (a secret; use a credential key)"); continue; }
+                c.Options[kv.Key] = StripUrlSecrets(kv.Value, what => stripped.Add($"source '{source.Name}': {what} in option '{kv.Key}'"));
+            }
+            c.Stripped = stripped;
             return c;
+        }
+
+        private static readonly string[] SecretNameParts = { "password", "passwd", "pwd", "secret", "token", "api_key", "apikey", "access_key", "private_key", "sig", "signature", "key" };
+
+        /// <summary>
+        /// Whether a property or query-parameter name looks like it holds a secret (<c>password</c>, <c>token</c>,
+        /// <c>api_key</c>, <c>key</c>, <c>sig</c> …). Names that only mention a key's <em>name</em> are allowed:
+        /// <c>credential</c>, <c>credential_key</c>, <c>*_header</c>, <c>*_field</c>, <c>cursor_*</c>.
+        /// </summary>
+        public static bool LooksLikeSecretName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            var n = name.ToLowerInvariant().Replace('-', '_');
+            if (n == "credential" || n == "credential_key" || n.EndsWith("_header", StringComparison.Ordinal) || n.EndsWith("_field", StringComparison.Ordinal)
+                || n.StartsWith("cursor", StringComparison.Ordinal)) return false;
+            var words = n.Split('_', '.', ' ');
+            return SecretNameParts.Any(p => n == p || (p.Contains('_') ? n.Contains(p) : words.Contains(p)));
+        }
+
+        /// <summary>The value with URL user info and secret-named query parameters removed (other values unchanged).</summary>
+        internal static string StripUrlSecrets(string value, Action<string> report = null)
+        {
+            if (string.IsNullOrEmpty(value) || value.IndexOf("://", StringComparison.Ordinal) < 0) return value;
+            if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)) return value;
+            var result = value;
+            if (!string.IsNullOrEmpty(uri.UserInfo))
+            {
+                int at = result.IndexOf(uri.UserInfo + "@", StringComparison.Ordinal);
+                if (at >= 0) { result = result.Remove(at, uri.UserInfo.Length + 1); report?.Invoke("URL user info"); }
+            }
+            int q = result.IndexOf('?');
+            if (q >= 0)
+            {
+                int hash = result.IndexOf('#', q);
+                string query = hash < 0 ? result.Substring(q + 1) : result.Substring(q + 1, hash - q - 1);
+                var kept = new List<string>();
+                foreach (var part in query.Split('&'))
+                {
+                    var name = Uri.UnescapeDataString(part.Split('=')[0]);
+                    if (LooksLikeSecretName(name)) report?.Invoke($"URL query parameter '{name}'");
+                    else if (part.Length > 0) kept.Add(part);
+                }
+                result = result.Substring(0, q) + (kept.Count > 0 ? "?" + string.Join("&", kept) : "") + (hash < 0 ? "" : result.Substring(hash));
+            }
+            return result;
         }
 
         private static bool IsDefault(RetryPolicy r)
@@ -86,14 +148,34 @@ namespace AroAro.DataCore.Tooling
             if (AllowWrite) n.Set("allow_write", true);
             if (!RemoteExecution) n.Set("remote_execution", false);
             if (Timeout.HasValue) n.Set("timeout_ms", (long)Timeout.Value.TotalMilliseconds);
+            n.SetIf("fallback", Fallback).SetIf("persistent_cache", PersistentCache);
             if (Retry != null)
                 n.Set("retry", JsonNode.Object().Set("max_attempts", (long)Retry.MaxAttempts).Set("initial_delay_ms", (long)Retry.InitialDelay.TotalMilliseconds)
                     .Set("multiplier", JsonNode.From(Retry.Multiplier)).Set("max_delay_ms", (long)Retry.MaxDelay.TotalMilliseconds));
             return n;
         }
 
+        /// <summary>Reads a connection; malformed entries (wrong types, out-of-range numbers) throw <see cref="FormatException"/>.</summary>
         public static ConnectionDefinition FromJson(JsonNode n)
         {
+            try { return Read(n); }
+            catch (Exception ex) when (ex is OverflowException || ex is InvalidCastException || ex is InvalidOperationException || ex is ArgumentException
+                || ex is FormatException || ex is KeyNotFoundException || ex is NullReferenceException || ex is DataCoreException)
+            {
+                throw new FormatException("malformed connection entry: " + ex.Message, ex);
+            }
+        }
+
+        private static TimeSpan Millis(JsonNode n, string name, long max)
+        {
+            long v = n.GetInt64(name);
+            if (v < 0 || v > max) throw new FormatException($"'{name}' is out of range ({v}).");
+            return TimeSpan.FromMilliseconds(v);
+        }
+
+        private static ConnectionDefinition Read(JsonNode n)
+        {
+            if (n == null || n.Kind != JsonKind.Object) throw new FormatException("a connection is a JSON object.");
             var c = new ConnectionDefinition
             {
                 Connector = n.Required("connector").AsString(), CredentialKey = n.GetString("credential_key"),
@@ -102,17 +184,28 @@ namespace AroAro.DataCore.Tooling
                 IfExists = Enum.TryParse<ImportConflict>(n.GetString("if_exists") ?? "Fail", out var ie) ? ie : ImportConflict.Fail,
                 AllowWrite = n.GetBoolean("allow_write"), RemoteExecution = n.GetBoolean("remote_execution", true)
             };
-            if (n["key"] is JsonNode k && k.Kind == JsonKind.Array) c.Key = k.Items.Select(x => x.AsString()).ToList();
-            if (n.Has("cache_ttl_ms")) c.CacheTtl = TimeSpan.FromMilliseconds(n.GetInt64("cache_ttl_ms"));
-            if (n.Has("refresh_interval_ms")) c.RefreshInterval = TimeSpan.FromMilliseconds(n.GetInt64("refresh_interval_ms"));
-            if (n.Has("timeout_ms")) c.Timeout = TimeSpan.FromMilliseconds(n.GetInt64("timeout_ms"));
+            const long Day = 24L * 3600 * 1000, MaxTimer = int.MaxValue;
+            string Text(JsonNode v, string what) => v != null && v.Kind == JsonKind.String ? v.AsString() : throw new FormatException($"'{what}' must be a string.");
+            if (n["key"] is JsonNode k) c.Key = k.Kind == JsonKind.Array ? k.Items.Select(x => Text(x, "key")).ToList() : throw new FormatException("'key' must be an array of strings.");
+            if (n.Has("cache_ttl_ms")) c.CacheTtl = Millis(n, "cache_ttl_ms", 365 * Day);
+            if (n.Has("refresh_interval_ms")) c.RefreshInterval = Millis(n, "refresh_interval_ms", MaxTimer);
+            if (n.Has("timeout_ms")) c.Timeout = Millis(n, "timeout_ms", MaxTimer);
             if (n["retry"] is JsonNode r && r.Kind == JsonKind.Object)
+            {
+                long attempts = r.GetInt64("max_attempts", 4);
+                if (attempts < 1 || attempts > 1000) throw new FormatException($"'max_attempts' is out of range ({attempts}).");
+                double mul = r["multiplier"] is JsonNode m ? m.AsDouble() : 2;
+                if (!(mul >= 1 && mul <= 100)) throw new FormatException($"'multiplier' is out of range ({mul}).");
                 c.Retry = new RetryPolicy
                 {
-                    MaxAttempts = (int)r.GetInt64("max_attempts", 4), InitialDelay = TimeSpan.FromMilliseconds(r.GetInt64("initial_delay_ms", 200)),
-                    Multiplier = r["multiplier"] is JsonNode m ? m.AsDouble() : 2, MaxDelay = TimeSpan.FromMilliseconds(r.GetInt64("max_delay_ms", 30000))
+                    MaxAttempts = (int)attempts, InitialDelay = r.Has("initial_delay_ms") ? Millis(r, "initial_delay_ms", MaxTimer) : TimeSpan.FromMilliseconds(200),
+                    Multiplier = mul, MaxDelay = r.Has("max_delay_ms") ? Millis(r, "max_delay_ms", MaxTimer) : TimeSpan.FromSeconds(30)
                 };
-            foreach (var o in n["options"]?.Members ?? Array.Empty<KeyValuePair<string, JsonNode>>()) c.Options[o.Key] = o.Value.AsString();
+            }
+            c.Fallback = n.GetString("fallback");
+            c.PersistentCache = n.GetString("persistent_cache");
+            if (n["options"] is JsonNode opts && opts.Kind != JsonKind.Object) throw new FormatException("'options' must be an object.");
+            foreach (var o in n["options"]?.Members ?? Array.Empty<KeyValuePair<string, JsonNode>>()) c.Options[o.Key] = Text(o.Value, "options." + o.Key);
             return c;
         }
 
@@ -160,6 +253,9 @@ namespace AroAro.DataCore.Tooling
         public Dictionary<string, PlanNode> Dataflows { get; } = new Dictionary<string, PlanNode>(StringComparer.Ordinal);
         public Dictionary<string, ConnectionDefinition> Connections { get; } = new Dictionary<string, ConnectionDefinition>(StringComparer.Ordinal);
 
+        /// <summary>What <see cref="Capture"/> left out because it looked like a secret (not serialized).</summary>
+        public List<string> Warnings { get; } = new List<string>();
+
         /// <summary>The definitions of a context (structure only, no data): its schemas, named queries, views and sources.</summary>
         public static DataDefinitions Capture(DataContext context)
         {
@@ -171,7 +267,17 @@ namespace AroAro.DataCore.Tooling
             }
             foreach (var kv in context.Queries.NamedQueries) d.Queries[kv.Key] = kv.Value;
             foreach (var v in context.Views.All.Where(v => !v.Name.StartsWith("binding:", StringComparison.Ordinal))) d.Dataflows[v.Name] = v.Definition;
-            foreach (var s in context.Sources.All) d.Connections[s.Name] = ConnectionDefinition.FromSource(s);
+            foreach (var s in context.Sources.All)
+            {
+                var c = ConnectionDefinition.FromSource(s);
+                d.Connections[s.Name] = c;
+                d.Warnings.AddRange(c.Stripped);
+            }
+            // Views and queries still waiting for a source to connect are part of the definitions too.
+            foreach (var kv in context.UnrestoredViews)
+                if (!d.Dataflows.ContainsKey(kv.Key) && kv.Value["plan"] is JsonNode vp) d.Dataflows[kv.Key] = PlanNode.FromJson(vp);
+            foreach (var kv in context.UnrestoredQueries)
+                if (!d.Queries.ContainsKey(kv.Key) && kv.Value["plan"] is JsonNode qp) d.Queries[kv.Key] = PlanNode.FromJson(qp);
             return d;
         }
 
@@ -223,39 +329,32 @@ namespace AroAro.DataCore.Tooling
 
         /// <summary>
         /// <see cref="Apply"/> without blocking: sources connect (and import) asynchronously, so editor tools and
-        /// platforms without threads stay responsive.
+        /// platforms without threads stay responsive. A source whose target dataset already exists keeps that data
+        /// (it is not imported again). With <paramref name="connectSources"/> false, sources are registered without
+        /// connecting (no network or file access, no credential used); views and queries over them wait until they
+        /// are connected (<c>context.Sources.ConnectAllAsync()</c>). Failures are returned, never thrown.
         /// </summary>
-        public async System.Threading.Tasks.Task<IReadOnlyList<string>> ApplyAsync(DataContext context, Func<string, IDataConnector> connectors = null, CancellationToken ct = default)
+        public async System.Threading.Tasks.Task<IReadOnlyList<string>> ApplyAsync(DataContext context, Func<string, IDataConnector> connectors = null, CancellationToken ct = default,
+            bool connectSources = true)
         {
             var problems = new List<string>();
             foreach (var kv in Tables) if (!context.Datasets.Contains(kv.Key)) context.Datasets.CreateTable(kv.Key, kv.Value);
             foreach (var kv in Graphs) if (!context.Datasets.Contains(kv.Key)) context.Datasets.CreateGraph(kv.Key, kv.Value.Nodes, EdgeProperties(kv.Value.Edges));
-            foreach (var kv in Queries) context.Queries.SaveNamed(kv.Key, kv.Value);
             foreach (var kv in Connections)
             {
-                if (context.Sources.All.Any(s => s.Name == kv.Key)) continue;
+                if (context.Sources.TryGet(kv.Key, out _)) continue;
                 var connector = kv.Value.CreateConnector(context, connectors, out var problem);
                 if (connector == null) { problems.Add($"connection '{kv.Key}': {problem}"); continue; }
                 try
                 {
-                    await context.Sources.RegisterAsync(kv.Key, connector, kv.Value.ToSourceOptions(), ct).ConfigureAwait(false);
+                    if (connectSources) await context.Sources.RegisterAsync(kv.Key, connector, kv.Value.ToSourceOptions(), restore: true, ct).ConfigureAwait(false);
+                    else context.Sources.RegisterDetached(kv.Key, connector, kv.Value.ToSourceOptions());
                 }
-                catch (Exception ex) when (ex is DataCoreException || ex is AggregateException || ex is System.IO.IOException) { problems.Add($"connection '{kv.Key}': {ex.Message}"); }
+                catch (Exception ex) when (!(ex is OperationCanceledException) && !(ex is OutOfMemoryException)) { problems.Add($"connection '{kv.Key}': {ex.Message}"); }
             }
-            // Views may read other views: define what can be defined until nothing more can.
-            var pending = Dataflows.Where(kv => !context.Views.TryGet(kv.Key, out _)).ToList();
-            while (pending.Count > 0)
-            {
-                var failed = new List<KeyValuePair<string, PlanNode>>();
-                string last = null;
-                foreach (var kv in pending)
-                {
-                    try { context.Views.Define(kv.Key, kv.Value); }
-                    catch (QueryValidationException ex) { failed.Add(kv); last = ex.Message; }
-                }
-                if (failed.Count == pending.Count) { problems.AddRange(failed.Select(f => $"dataflow '{f.Key}': {last}")); break; }
-                pending = failed;
-            }
+            var items = Queries.Select(kv => (Kind: "query", kv.Key, Plan: kv.Value)).Where(x => !context.Queries.NamedQueries.ContainsKey(x.Key))
+                .Concat(Dataflows.Where(kv => !context.Views.TryGet(kv.Key, out _)).Select(kv => (Kind: "dataflow", kv.Key, Plan: kv.Value))).ToList();
+            problems.AddRange(Workspaces.DataProject.DefinePlans(context, items.Select(i => (i.Kind, i.Key, i.Plan, JsonNode.Object().Set("name", i.Key).Set("plan", i.Plan.ToJson()))).ToList()));
             return problems;
         }
 

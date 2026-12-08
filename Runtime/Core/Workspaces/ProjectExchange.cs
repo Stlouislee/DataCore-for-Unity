@@ -86,6 +86,7 @@ namespace AroAro.DataCore.Workspaces
         public static Task SaveAsync(DataContext context, string path, string name = null, IFileSystem fileSystem = null, CancellationToken ct = default)
             => context.Platform.Scheduler.Run(() => { DataProject.Save(context, path, name, fileSystem); return true; }, ct);
 
+        /// <summary>Opens a project off the calling thread; like <see cref="DataProject.Open(string, IFileSystem, DataContextOptions)"/> it throws <see cref="ProjectRestoreException"/> if parts cannot be restored, and connects no source.</summary>
         public static Task<DataContext> OpenAsync(string path, IFileSystem fileSystem = null, DataContextOptions options = null, CancellationToken ct = default)
             => (options?.Platform?.Scheduler ?? DefaultScheduler.Instance).Run(() => DataProject.Open(path, fileSystem, options), ct);
 
@@ -119,11 +120,24 @@ namespace AroAro.DataCore.Workspaces
             }
         }
 
-        /// <summary>Opens a packed project into a new context on this device (any platform: no disk needed).</summary>
         /// <summary>Largest total size an archive may expand to (protects against zip bombs). Default 2 GB.</summary>
         public static long MaxUnpackedBytes { get; set; } = 2L * 1024 * 1024 * 1024;
 
+        /// <summary>
+        /// Opens a packed project into a new context. Its sources are registered without connecting (see
+        /// <see cref="DataProject.Open(string, IFileSystem, DataContextOptions, out IReadOnlyList{string}, Func{string, Connectivity.IDataConnector})"/>);
+        /// throws <see cref="ProjectRestoreException"/> if parts cannot be restored — use the overload with <c>problems</c> to open it anyway.
+        /// </summary>
         public static DataContext Unpack(byte[] archive, DataContextOptions options = null)
+        {
+            var ctx = Unpack(archive, options, out var problems);
+            if (problems.Count == 0) return ctx;
+            ctx.Dispose();
+            throw new ProjectRestoreException("archive", problems);
+        }
+
+        /// <summary>Opens a packed project, reporting what could not be restored instead of throwing.</summary>
+        public static DataContext Unpack(byte[] archive, DataContextOptions options, out IReadOnlyList<string> problems)
         {
             var fs = new InMemoryFileSystem();
             long total = 0;
@@ -142,7 +156,7 @@ namespace AroAro.DataCore.Workspaces
                         }
                     }
                 }
-            return DataProject.Open("project", fs, options);
+            return DataProject.Open("project", fs, options, out problems);
         }
     }
 }
