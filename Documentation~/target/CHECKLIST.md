@@ -24,6 +24,7 @@
 | P7 | 更多数据模型、Profiling、Validation | 时间序列、空间数据与跨模型实体关联可用 |
 | P8 | 同步、安全、完整 Editor 工具、平台加固 | §24 全部 16 项验收通过 |
 | P9 | 收尾：列式执行、真实数据库、MQTT/OPC UA、WebGL 重计算、ECS | 下方「P9 收尾」各条目通过；18-02、18-03 重新勾选 |
+| P10 | 开发体验：随包数据、种子、内容校验与编辑器补全 | 下方「P10」各条目通过；16-17、11.1-03 重新勾选 |
 
 ---
 
@@ -300,7 +301,7 @@
 
 - [x] **11.1-01** Session（运行期）、Workspace（可持久化）、DataProject（长期保存与交换）三者分离。— P5 (#174)
 - [x] **11.1-02** 一个 Session 可打开多个 Workspace；Workspace 可在不同 Session 中重开。— P5 (#174)
-- [x] **11.1-03** 职责落实：Session 持有用户状态、活动任务、临时变量、运行资源，结束时释放；Workspace 持有数据副本、派生数据、分析场景、操作历史；DataProject 持有数据引用、计算定义、Workspace、应用数据配置。— P5 (#174)
+- [ ] **11.1-03** 职责落实：Session 持有用户状态、活动任务、临时变量、运行资源，结束时释放；Workspace 持有数据副本、派生数据、分析场景、操作历史；DataProject 持有数据引用、计算定义、Workspace、应用数据配置。— P5 (#174)。重新打开：项目不保存也不恢复连接（DataProject.cs:102-103），依赖 10A-04
 - [x] **11.2-01** Workspace：创建、修改、复制、导入、删除 Dataset。— P5 (#174)
 - [x] **11.2-02** 快照、Checkpoint。— P5 (#174)
 - [x] **11.2-03** 分支、版本对比、回滚。— P5 (#174)
@@ -369,7 +370,7 @@
 - [x] **14.2-01** 数据字段映射到 Unity 属性：Transform、Material Property、颜色/视觉状态、Scale、实体引用、可见性。— P4 (#173)
 - [x] **14.2-02** 反向映射：场景中选中 GameObject → 取得数据实体 → 触发 Selection 变化。— P4 (#173)
 - [x] **14.2-03** 只提供身份与绑定，不接管渲染。— P4 (#173)
-- [x] **14.3-01** `DataContextBehaviour` — P4 (#173)
+- [x] **14.3-01** `DataContextBehaviour` — P4 (#173)。WebGL 上无法在组件中选择持久化存储，10D-02 补全
 - [x] **14.3-02** `DataSourceComponent` — P6 (#175)
 - [x] **14.3-03** `DataViewComponent` — P4 (#173)
 - [x] **14.3-04** `DataEntityBinding` — P4 (#173)
@@ -407,7 +408,7 @@
 ## 16. Editor 与开发体验
 
 - [x] **16-01** Data Explorer：浏览、搜索、创建、编辑 Dataset（名称唯一性校验）。— P8〔旧 #27〕 (#177)
-- [x] **16-02** Connection Manager：配置连接器、测试连接、预览远程 Schema。— P8 (#177)
+- [x] **16-02** Connection Manager：配置连接器、测试连接、预览远程 Schema。— P8 (#177)。部分：只有 file/http/gateway，HTTP 测试可能阻塞编辑器；10A-01..03 补全
 - [x] **16-03** Schema Designer：定义类型、主键、关系、约束。— P8 (#177)
 - [x] **16-04** Data Inspector：分页、排序、搜索（同一数据集不重复开窗）。— P8〔旧 #19〕 (#177)
 - [x] **16-05** Graph Inspector：查看节点、边、属性、邻接关系。— P8 (#177)
@@ -420,9 +421,9 @@
 - [x] **16-12** Workspace Manager：创建分支、快照、比较、回滚。— P8 (#177)
 - [x] **16-13** Binding Inspector：配置 Unity Component 与数据的映射。— P8 (#177)
 - [x] **16-14** Runtime Monitor：订阅、任务、数据更新、资源消耗。— P8 (#177)
-- [x] **16-15** Platform Validator：检测连接器、算子、后端的平台兼容性。— P8 (#177)
+- [x] **16-15** Platform Validator：检测连接器、算子、后端的平台兼容性。— P8 (#177)。不检查数据位置与内容，见 10F-01/10F-02
 - [x] **16-16** Project Manager：保存、导入、导出 DataProject。— P8 (#177)
-- [x] **16-17** Editor 产出的 Query、Dataflow、Schema、连接配置可直接被 Runtime 加载。— P8 (#177)
+- [ ] **16-17** Editor 产出的 Query、Dataflow、Schema、连接配置可直接被 Runtime 加载。— P8 (#177)。重新打开：只有 definitions JSON 成立；项目不含连接，Android/WebGL 无随包读取路径，Apply 不认 sql/messages；依赖 10A-01、10A-04、10B
 - [x] **16-18** 所有 Editor 功能都有对应的程序化 API。— 每阶段核对（每个工具的程序化 API：DataBrowser、DataDefinitions、SchemaDesign、PlatformValidator、Diagnose、Snapshot、Sources.TestAsync…） (#177)
 - [x] **16-19** Editor 自测与测试组件不混入用户场景（异常安全、HideFlags）。— P8〔旧 #24、#33〕（自测隐藏对象、异常安全；StudioTests） (#177)
 
@@ -432,7 +433,7 @@
 - [x] **17.1-01** `IDataPlatform`：Capabilities、Scheduler、Storage、Network、Compute、Credentials。— P1 接口 (#170)
 - [x] **17.1-02** 文件系统访问与平台检测经平台抽象封装；Core 不直接使用 `System.IO` 文件 API、线程或 Socket（CI 静态检查）。— P0/P1 (#170)
 - [x] **17.2-01** Desktop：§17.2 表中所有能力。— P8 (#177)
-- [x] **17.2-02** Mobile / Native XR：§17.2 表中所有能力。— P8 (#177)
+- [x] **17.2-02** Mobile / Native XR：§17.2 表中所有能力。— P8 (#177)。未在真机验证；APK 内随包内容见 10B-05
 - [x] **17.2-03** WebGL：基础数据模型、基础查询、Reactive DataView 在本地运行；异步任务用协作式调度或远程执行；浏览器持久化；HTTP 受浏览器策略约束，原始协议经 Gateway；重型算法用 WASM、分帧或远程；GPU 取决于 Web 图形能力。— P8（无线程协作调度、浏览器存储、UnityWebRequest、经网关；WASM 经执行器接入） (#177)
 - [x] **17.2-04** 执行选择考虑平台、算法能力、资源预算（`MemoryBudgetMB`）、远程执行许可（`AllowRemoteExecution`）。— P4 (#173)
 - [x] **17.2-06** `ExecutionOptions` 支持 `PreferredBackend`（含 Auto）、`MemoryBudgetMB`、`AllowRemoteExecution`，§17.2 示例可运行。— P4 (#173)
@@ -621,6 +622,87 @@ OPC UA 协议栈过大（安全策略、证书、二进制编码），不自写�
 - [x] **9F-01** 清理已过时的"部分"标注：逐条核对，已补全的删去，仍不完整的改回 `- [ ]` 并归入 P9。 (#185)
 
 
+## P10 开发体验（随包数据与运行时数据）
+
+设计与推导见 `DX.md`（开发故事 → UI/UX → 能力 K1–K14）。原则：重点是能力，不规定工作流程；每个编辑器界面都只是能力的一个调用方。负责人已按 DX.md §7 的建议确定 D1–D10。
+顺序：A 先行；B → C → D；E、F 依赖 B；G、H 可独立进行。
+
+### A. 编辑器与项目格式修复（E2–E7、E10、E11）
+
+- [ ] **10A-01** `DataDefinitions.Apply` 先查 `context.Connectors`，再查静态工厂；Connection Manager 列出 `context.Connectors.Names`。
+  验收：无头测试，带 `messages` 连接的 definitions 不传工厂即可 Apply；EditMode 测试，表单列出所有已注册连接器。
+- [ ] **10A-02** `ConnectorDescriptor.Options`（`ConnectorOptionDescriptor`）覆盖所有内置连接器；Connections 表单按描述生成，去掉 `path` 预填。
+  验收：无头一致性测试，描述的键集合等于连接器源码中实际读取的 `Options["…"]` 键集合。
+- [ ] **10A-03** Studio 中所有连接操作改为异步并显示进度，主线程上不再出现 `GetResult()`。
+  验收：EditMode `[UnityTest]`：在只能于主线程完成的假传输上执行 Test，10 秒内完成，编辑器不阻塞。
+- [ ] **10A-04** DataProject 保存并恢复连接（格式 v2 + v1 迁移）；`Open(..., out problems)`。
+  验收：无头测试，带 http 和 file 源的项目往返后能查询，文件中不含密钥，v1 夹具能打开。
+- [ ] **10A-05** `ProjectSaveOptions`（Deterministic、子集、可选的 lineage/workspaces）；`Pack(context, name, options)`。
+  验收：同一上下文确定性保存两次，所有文件逐字节相同；打开后再保存也不产生 diff。
+- [ ] **10A-06** `EditorDataContexts`：scratch、项目、存储文件三类上下文在域重载后恢复。
+  验收：EditMode `[UnityTest]`，`RequestScriptReload` 之后，上下文的数据集和视图都在。
+- [ ] **10A-07** `EditorCredentialStore`（EditorPrefs + 项目哈希）、`EnvironmentCredentialStore`。
+  验收：重载后能取回密钥；扫描 `Assets/` 和 `ProjectSettings/`，不含测试密钥。
+- [ ] **10A-08** 示例 CSV 移到 `Samples~`，`CaliforniaHousingDataset` 改为按需加载。
+  验收：空工程 Standalone 构建的 `BuildReport` 中不出现该文件。
+
+### B. 挂载与随包读取（K1–K3）
+
+- [ ] **10B-01** `MountedFileSystem`、`ReadOnlyFileSystem`、`DataLocation`；`FileConnector` 支持 `root: shipped:/…`，`Requires` 按 root 计算。
+  验收：无头测试，读取挂载内容、只读、`..` 和绝对路径逃逸被拒；WebGL 能力下 file 源读 `shipped:` 时 Validator 不报错。
+- [ ] **10B-02** `ContentManifest`（Build/Verify/JSON）。验收：无头测试，篡改一个字节后 `Verify` 报告该文件。
+- [ ] **10B-03** `ShippedContent.MountAsync`，支持 Direct/Memory/PersistentCache 和编辑器内模拟。
+  验收：PlayMode 测试，在模拟的 Android 和 WebGL 路径下读取随包 Parquet 并执行查询；PersistentCache 第二次启动不再复制（按哈希判断）。
+- [ ] **10B-04** `UnityHostBootstrap` 安装 `MountedFileSystem`；`TextAssetFileSystem`。验收：PlayMode 测试。
+- [ ] **10B-05** 实测：WebGL 冒烟读取随包内容；Android 冒烟脚本 `Tools~/android-smoke.sh`（真机手动运行，PR 附输出）。
+
+### C. 种子（K4）
+
+- [ ] **10C-01** `ContentSource`、`DataSeed.ApplyAsync`，支持 IfMissing 和 Replace；种子记录保存在 `_datacore_seed`。
+  验收：无头测试，LiteDB 上下文“重启”后指纹不变则不重复写入。
+- [ ] **10C-02** `UpgradeMerge`：以上一版种子为基线做三方字段级合并，复用 `MergeOptions`。
+  验收：无头测试，同一记录上用户改 A 字段、新种子改 B 字段，自动合并；双方都改同一字段时按 `ConflictPolicy` 处理并报告。
+- [ ] **10C-03** 种子之间的 schema 变化经 `SchemaDesign.MigrationTo` 迁移，迁移结果写入报告。
+  验收：无头测试，新增和转换字段后数据保留。
+
+### D. 组件与内容计划（K7）
+
+- [ ] **10D-01** `DataContentPlan`（JSON、RunAsync）。验收：无头测试，计划往返；执行顺序为 definitions → 种子。
+- [ ] **10D-02** `DataContextBehaviour`：`storage` Auto、`content`、`Ready`/`onReady`、`ReloadContentAsync`。
+  验收：PlayMode 测试，组件内容就绪后绑定显示数据；模拟 WebGL 能力时 Auto 选中 Browser 存储；Reload 后视图刷新。
+- [ ] **10D-03** `DataContextBehaviour` 自定义 Inspector（内容状态、当前目标的校验结果、Open in Studio）。
+  验收：EditMode 测试，Inspector 绘制无异常；Open in Studio 后 Studio 中的数据集与计划一致。
+
+### E. 导入器与数据资产（K5、K6）
+
+- [ ] **10E-01** `DataFileProbe`。验收：无头测试，每种内置格式的夹具都返回正确的 schema 和样本。
+- [ ] **10E-02** `DataFileImporter` + `DataAsset`（主扩展名 + 可选覆盖 csv/tsv/json/xlsx）。
+  验收：EditMode 测试，导入夹具后 schema 和设置正确；开关覆盖不影响其他 `.csv`；重新导入后设置保留。
+- [ ] **10E-03** Data Inspector 的编辑支持 Undo，并可写回来源 `DataAsset` 的文件。
+  验收：EditMode 测试，编辑 → 写回 → 重新导入后值一致；Undo 恢复原值。
+
+### F. 校验与构建（K8、K9）
+
+- [ ] **10F-01** `ContentValidator`（位置、预算、格式、连接器、密钥、敏感字段、schema 兼容）。
+  验收：无头测试，每条规则各有一份正例和反例。
+- [ ] **10F-02** Studio Platform 标签页与组件 Inspector 合并显示上下文问题和内容问题。验收：EditMode 测试。
+- [ ] **10F-03** `DataContentBuild.Prepare/Cleanup`、构建钩子（没有内容时什么都不做）、`DataContentSettings`。
+  验收：EditMode 测试直接调用 Prepare，检查放置的文件和清单；校验级别为 Error 时抛 `BuildFailedException`；空工程构建时间不变（钩子不做事）。
+- [ ] **10F-04** `DataContentCli`（validate、pack、snapshot、prepare）。验收：`Tools~/unity-test.sh` 宿主中 batchmode 运行，返回码正确。
+
+### G. 快照、离线回退与内容更新（K10、K14）
+
+- [ ] **10G-01** `SourceSnapshot.CaptureAsync`。验收：无头测试，快照可以用 FileConnector 读回，结果与源相同。
+- [ ] **10G-02** `SourceOptions.Fallback`、`PersistentCache`，状态 `ServingFallback`。
+  验收：无头测试，用假传输模拟断开、恢复，检查数据时间和状态事件。
+- [ ] **10G-03** `ContentUpdater.CheckAsync/ApplyAsync`。验收：无头测试，哈希不符时拒绝；应用后记录内容版本。
+
+### H. 文档
+
+- [ ] **10H-01** Wiki 新增《随包数据与运行时数据》，写入 §4.x 的两条工作流，并修正 `Usage-Guides.md:532`。
+  验收：`WikiSnippetTests` 编译并运行其中的代码片段。
+
+
 ## 24. 最终验收（§24）
 
 每项在对应阶段出口时验收，以集成测试或演示场景为证据。
@@ -636,7 +718,7 @@ OPC UA 协议栈过大（安全策略、证书、二进制编码），不自写�
 - [x] **24-09** 第三方多输入输出算法在 Dataflow 中组合。— P4 (#173)
 - [x] **24-10** 计算成果能说明其数据版本、参数、计算方法与来源。— P5 (#174)
 - [x] **24-11** 人与 Agent 共享同一数据契约。— P4 (#173)
-- [x] **24-12** DataProject 跨平台保存、恢复、交换。— P8 (#177)
+- [x] **24-12** DataProject 跨平台保存、恢复、交换。— P8 (#177)。连接不往返，依赖 10A-04
 - [x] **24-13** 跨平台 API 一致，不支持的能力有明确诊断。— P8 (#177)
 - [x] **24-14** 写回、远程计算、敏感数据受显式政策约束。— P8 (#177)
 - [x] **24-15** 大型查询、持续流、频繁操作下内存与主线程可控（有基准测试）。— P8（ResourceBenchmarks） (#177)

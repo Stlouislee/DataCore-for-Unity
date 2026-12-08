@@ -655,6 +655,8 @@ var report = await DataSeed.ApplyAsync(app, ContentSource.Archive(shipped, "worl
 
 ## 7. 需要负责人决定的事项
 
+**已决定（2026-12-08）：负责人按下表的建议全部采纳。**
+
 | # | 决策 | 建议 |
 | --- | --- | --- |
 | D1 | 随包内容的默认载体：StreamingAssets + 清单，TextAsset 字节，还是 Addressables？ | StreamingAssets + 清单作为默认（大文件、可随机访问、不占托管内存）；小于约 1 MB 的内容用 TextAsset；Addressables 只做可选适配（`IFileSystem` 实现），**不加包依赖**。 |
