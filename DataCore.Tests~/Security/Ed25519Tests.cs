@@ -92,4 +92,60 @@ public class Ed25519Tests
         var forged = sig.Take(32).Concat(bytes).ToArray();
         Assert.False(Ed25519.Verify(pk, Array.Empty<byte>(), forged));
     }
+
+    /// <summary>The eight small-order points (and non-canonical encodings of them).</summary>
+    private static readonly string[] SmallOrderPoints =
+    {
+        "0100000000000000000000000000000000000000000000000000000000000000",   // identity
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "0000000000000000000000000000000000000000000000000000000000000000",   // all-zero placeholder (order 4)
+        "0000000000000000000000000000000000000000000000000000000000000080",
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+    };
+
+    public static TheoryData<string> SmallOrder
+    {
+        get { var d = new TheoryData<string>(); foreach (var p in SmallOrderPoints) d.Add(p); return d; }
+    }
+
+    [Theory]
+    [MemberData(nameof(SmallOrder))]
+    public void Small_Order_Keys_And_R_Are_Refused(string point)
+    {
+        Assert.False(Ed25519.IsValidPublicKey(H(point)));
+        var msg = System.Text.Encoding.UTF8.GetBytes("any");
+        foreach (var r in SmallOrderPoints)
+            Assert.False(Ed25519.Verify(H(point), msg, H(r).Concat(new byte[32]).ToArray()));
+        var seed = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
+        var sig = Ed25519.Sign(seed, msg);
+        Assert.False(Ed25519.Verify(Ed25519.PublicKeyFromSeed(seed), msg, H(point).Concat(sig.Skip(32)).ToArray()));
+        Assert.True(Ed25519.IsValidPublicKey(Ed25519.PublicKeyFromSeed(seed)));
+    }
+
+    [Fact]
+    public void Identity_Key_Universal_Forgery_Is_Refused()
+    {
+        // With A = identity, R = B, S = 1 satisfies [S]B = R + [h]A for every message.
+        var identity = H("0100000000000000000000000000000000000000000000000000000000000000");
+        var b = new byte[32]; b[0] = 0x58; for (int i = 1; i < 32; i++) b[i] = 0x66;
+        var sig = new byte[64]; Buffer.BlockCopy(b, 0, sig, 0, 32); sig[32] = 1;
+        for (int i = 0; i < 5; i++) Assert.False(Ed25519.Verify(identity, System.Text.Encoding.UTF8.GetBytes("any message " + i), sig));
+    }
+
+    [Fact]
+    public void Non_Canonical_Encodings_Are_Refused()
+    {
+        var seed = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
+        var msg = System.Text.Encoding.UTF8.GetBytes("hello");
+        var sig = Ed25519.Sign(seed, msg);
+        Assert.False(Ed25519.Verify(H("edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"), msg, sig));   // y = p
+        Assert.False(Ed25519.Verify(H("eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"), msg, sig));   // y = p + 1
+        Assert.False(Ed25519.Verify(H("0100000000000000000000000000000000000000000000000000000000000080"), msg, sig));   // x = 0, sign bit set
+        var flipped = (byte[])sig.Clone(); flipped[31] ^= 0x80;
+        Assert.False(Ed25519.Verify(Ed25519.PublicKeyFromSeed(seed), msg, flipped));
+        Assert.False(Ed25519.Verify(Ed25519.PublicKeyFromSeed(seed), msg, sig.Concat(new byte[1]).ToArray()));
+    }
 }

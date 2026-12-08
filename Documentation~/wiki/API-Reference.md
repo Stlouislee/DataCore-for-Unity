@@ -100,7 +100,7 @@ your IDE shows them.
   - `ProjectExchange`: `Pack`, `Unpack` and their async forms;
   - `InMemoryFileSystem`;
   - content updates: `ContentUpdater.CheckAsync`, `ApplyAsync`, `Installed`, `SignManifest`, with
-    `ContentUpdateOptions` (`TrustedKeys`, `AllowUnsigned`, `Root`, `Install` …), `ContentUpdate`,
+    `ContentUpdateOptions` (`TrustedKeys`, `AllowUnsigned` (no protection against tampering when set), `Root`, `Install` …), `ContentUpdate`,
     `ContentApplyResult`, `InstalledContent`, `ContentUpdateException` (`Reason`), and the manifest contract
     `IContentManifestReader` / `ContentManifestJson`, `ContentUpdateManifest`, `ContentUpdateFile`.
 
@@ -116,7 +116,7 @@ your IDE shows them.
 
 - Security (`AroAro.DataCore.Security`): `DataPrincipal`, `IIdentityProvider`, `TokenIdentityProvider`,
   `IPolicyProvider`, `RolePolicy`, `DataAction`, `AccessDeniedException`, `AuditEntry`, `Ed25519`
-  (`Verify`, `Sign`, `PublicKeyFromSeed`; managed, RFC 8032).
+  (`Verify`, `Sign`, `PublicKeyFromSeed`, `IsValidPublicKey`; managed, RFC 8032; small-order keys and R refused).
 - Sync (`AroAro.DataCore.Sync`): `ISyncProvider`, `IArtifactSyncProvider`, `SyncServer`, `HttpSyncProvider`,
   `SyncOptions`, `ConflictPolicy`, `SyncResolution`, `SyncResult`.
 

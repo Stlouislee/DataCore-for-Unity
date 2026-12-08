@@ -82,7 +82,8 @@ namespace AroAro.DataCore.Connectivity
                 var table = context.Datasets[src.Target] as DataTable ?? throw new CapabilityNotSupportedException("snapshot-graph", $"'{src.Target}' is not a table; snapshots hold tables.");
                 schema = table.Schema;
                 rows = table.Records.Select(r => schema.Fields.Select(f => r[f.Name]).ToArray()).ToList();
-                capturedAt = src.LastRefresh ?? capturedAt;
+                // The time of the data, not of the copy: data filled from a fallback keeps the fallback's time.
+                capturedAt = src.DataTime ?? src.LastRefresh ?? capturedAt;
             }
             context.Security.Demand(Security.DataAction.Export, "source", src.Name, audit: true);
             foreach (var f in schema.Fields.Where(f => f.HasRole(FieldRoles.Sensitive)))

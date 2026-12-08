@@ -34,14 +34,22 @@ namespace AroAro.DataCore.Security
         {
             if (publicKey == null || publicKey.Length != PublicKeySize || signature == null || signature.Length != SignatureSize) return false;
             message ??= Array.Empty<byte>();
-            if (!Decompress(publicKey, out var a)) return false;
+            if (!Decompress(publicKey, out var a) || IsSmallOrder(a)) return false;   // weak keys verify forgeries
             var rs = Slice(signature, 0, 32);
-            if (!Decompress(rs, out var r)) return false;
+            if (!Decompress(rs, out var r) || IsSmallOrder(r)) return false;          // as libsodium: no small-order R
             var s = FromLittleEndian(Slice(signature, 32, 32));
             if (s >= L) return false;                                   // malleability: S must be reduced
             var h = HashModL(rs, publicKey, message);
             return Equal(Multiply(s, G), Add(r, Multiply(h, a)));
         }
+
+        /// <summary>
+        /// True for a usable public key: 32 bytes, a canonical encoding of a curve point, and not of small order.
+        /// The identity and the other small-order points (an all-zero placeholder, for instance) are refused:
+        /// with them anyone can produce signatures that verify.
+        /// </summary>
+        public static bool IsValidPublicKey(byte[] publicKey)
+            => publicKey != null && publicKey.Length == PublicKeySize && Decompress(publicKey, out var a) && !IsSmallOrder(a);
 
         /// <summary>The public key of a 32-byte private seed.</summary>
         public static byte[] PublicKeyFromSeed(byte[] seed)
@@ -92,6 +100,15 @@ namespace AroAro.DataCore.Security
                 s >>= 1;
             }
             return q;
+        }
+
+        /// <summary>[8]P is the identity: P is one of the eight small-order points.</summary>
+        private static bool IsSmallOrder(Point p)
+        {
+            var q = Add(p, p);          // [2]P
+            q = Add(q, q);              // [4]P
+            q = Add(q, q);              // [8]P
+            return Mod(q.X).IsZero && Mod(q.Y - q.Z).IsZero;
         }
 
         private static bool Equal(Point p, Point q)

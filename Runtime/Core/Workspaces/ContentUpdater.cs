@@ -77,10 +77,18 @@ namespace AroAro.DataCore.Workspaces
     /// <summary>Settings of <see cref="ContentUpdater"/>. Keys are public keys; secrets never go here or in files.</summary>
     public sealed class ContentUpdateOptions
     {
-        /// <summary>Ed25519 public keys (32 bytes) built into the app. A manifest must be signed by one of them (DX D7).</summary>
+        /// <summary>
+        /// Ed25519 public keys (32 bytes) built into the app. A manifest must be signed by one of them (DX D7).
+        /// Weak keys (the identity and other small-order points, e.g. an all-zero placeholder) are refused with
+        /// <see cref="ContentUpdateException"/> reason <c>bad_key</c>: anyone could sign for them.
+        /// </summary>
         public IReadOnlyList<byte[]> TrustedKeys { get; set; } = Array.Empty<byte[]>();
 
-        /// <summary>Accept manifests without a signature. Off by default: hashes guard against corruption, not tampering.</summary>
+        /// <summary>
+        /// Accept manifests without a signature. Off by default. With it on there is NO protection against
+        /// tampering: whoever can change the response can simply serve an unsigned manifest (hashes then only
+        /// guard against corruption). Use it only for trusted transports during development.
+        /// </summary>
         public bool AllowUnsigned { get; set; }
 
         /// <summary>Accept an older content version than the installed one (rollback). Off by default.</summary>
@@ -200,6 +208,7 @@ namespace AroAro.DataCore.Workspaces
             if (context == null) throw new ArgumentNullException(nameof(context));
             if (string.IsNullOrEmpty(manifestUrl)) throw new ArgumentException("A manifest URL is required.", nameof(manifestUrl));
             options ??= new ContentUpdateOptions();
+            CheckKeys(options.TrustedKeys ?? Array.Empty<byte[]>());   // a weak key is a configuration error, reported before any download
             var doc = await Download(context, options, manifestUrl, ct).ConfigureAwait(false);
             var payload = Unwrap(doc, options, out int signedBy);
             ContentUpdateManifest manifest;
@@ -254,8 +263,8 @@ namespace AroAro.DataCore.Workspaces
                 result.Downloaded++;
                 result.BytesDownloaded += body.Length;
             }
-            Write(fs, dir + "/manifest.json", update.Payload);
-            Write(fs, dir + "/manifest.document.json", update.Document);
+            Write(fs, dir + "/" + ManifestFile, update.Payload);
+            Write(fs, dir + "/" + DocumentFile, update.Document);
 
             var installed = new InstalledContent
             {
@@ -271,10 +280,26 @@ namespace AroAro.DataCore.Workspaces
             context.Diagnostics.Record("content", $"content {installed.Version} applied ({result.Downloaded} downloaded, {result.Reused} reused)", installed.Version);
 
             if (previous != null && !options.KeepPrevious && previous.Directory != dir)
-                foreach (var f in previous.Files.Concat(new[] { "manifest.json", "manifest.document.json" }))
-                    try { fs.Delete(previous.Directory + "/" + f); } catch (IOException) { }
+                DeletePrevious(context, fs, Root(options), previous);
             result.Installed = installed;
             return result;
+        }
+
+        /// <summary>
+        /// Deletes the files of the version that was replaced. <c>installed.json</c> is local state that could have
+        /// been altered, so only plain relative paths inside a version directory directly under Root are deleted.
+        /// </summary>
+        private static void DeletePrevious(DataContext context, IFileSystem fs, string root, InstalledContent previous)
+        {
+            var d = previous.Directory ?? "";
+            var version = d.StartsWith(root + "/", StringComparison.Ordinal) ? d.Substring(root.Length + 1) : null;
+            bool dirOk = version != null && IsPlainPath(version) && !version.Contains("/") && version == previous.Version;
+            if (!dirOk) { context.Diagnostics.Record("content", $"previous content directory '{d}' is not under '{root}'; nothing deleted", previous.Version); return; }
+            foreach (var f in previous.Files.Concat(Reserved))
+            {
+                if (!IsPlainPath(f)) { context.Diagnostics.Record("content", $"previous content file '{f}' is not a plain relative path; not deleted", previous.Version); continue; }
+                try { fs.Delete(d + "/" + f); } catch (IOException) { }
+            }
         }
 
         /// <summary>The content version recorded by the last apply, or <c>null</c> when none was applied.</summary>
@@ -332,6 +357,7 @@ namespace AroAro.DataCore.Workspaces
                 throw new ContentUpdateException("bad_signature", "The signed manifest is malformed: " + ex.Message, ex);
             }
             var keys = options.TrustedKeys ?? Array.Empty<byte[]>();
+            CheckKeys(keys);
             for (int i = 0; i < keys.Count; i++)
                 if (Ed25519.Verify(keys[i], payload, signature)) { signedBy = i; return payload; }
             throw new ContentUpdateException("bad_signature", keys.Count == 0
@@ -379,19 +405,37 @@ namespace AroAro.DataCore.Workspaces
             return slash >= 0 ? u.Substring(0, slash + 1) : "";
         }
 
-        /// <summary>Manifest paths stay inside the version directory.</summary>
+        /// <summary>Names the updater writes into a version directory itself; content may not use them.</summary>
+        private static readonly string[] Reserved = { ManifestFile, DocumentFile };
+        private const string ManifestFile = "manifest.json", DocumentFile = "manifest.document.json";
+
+        /// <summary>Manifest paths stay inside the version directory and do not overwrite the updater's own files.</summary>
         private static string CheckPath(string path)
         {
-            if (string.IsNullOrEmpty(path) || path.StartsWith("/", StringComparison.Ordinal) || path.Contains("\\") || path.Contains(":")
-                || path.Split('/').Any(p => p.Length == 0 || p == "." || p == ".."))
+            if (!IsPlainPath(path))
                 throw new ContentUpdateException("unsafe_path", $"The manifest path '{path}' is not a plain relative path. Refused.");
+            if (Reserved.Contains(path, StringComparer.OrdinalIgnoreCase))
+                throw new ContentUpdateException("unsafe_path", $"The manifest path '{path}' is reserved for the updater's own records. Refused.");
             return path;
+        }
+
+        private static bool IsPlainPath(string path)
+            => !string.IsNullOrEmpty(path) && !path.StartsWith("/", StringComparison.Ordinal) && !path.Contains("\\") && !path.Contains(":")
+               && !path.Split('/').Any(p => p.Length == 0 || p == "." || p == "..");
+
+        private static void CheckKeys(IReadOnlyList<byte[]> keys)
+        {
+            for (int i = 0; i < keys.Count; i++)
+                if (!Ed25519.IsValidPublicKey(keys[i]))
+                    throw new ContentUpdateException("bad_key", $"TrustedKeys[{i}] is not a usable Ed25519 public key (wrong length, not a curve point, or a small-order/identity point such as an all-zero placeholder). Refused: anyone could sign for it.");
         }
 
         private static void CheckVersionName(string version)
         {
             if (string.IsNullOrEmpty(version) || version.Any(c => !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_' || c == '+')) || version.Trim('.').Length == 0 || version.Contains(".."))
                 throw new ContentUpdateException("bad_manifest", $"Content version '{version}' must use letters, digits and . - _ + only.");
+            if (string.Equals(version, StateFile, StringComparison.OrdinalIgnoreCase))
+                throw new ContentUpdateException("bad_manifest", $"Content version '{version}' is reserved.");
         }
 
         /// <summary>Orders dotted numeric versions (2026.12 &lt; 2026.12.1); others are not ordered (0).</summary>

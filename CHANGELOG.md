@@ -12,10 +12,20 @@
   successful read returns it to `Connected`. `StatusChanged` now fires for these transitions in every mode.
   CachedReference fills and refreshes write the persistent cache (skipped, with a diagnostic, when
   exporting the source is not allowed). An Import/ScheduledRefresh that fails keeps local data and only
-  fills an empty target from the fallback. Local write errors are never hidden by a fallback.
+  fills an empty target from the fallback. Local write errors and server refusals (`AccessDeniedException`)
+  are never answered from a cache or fallback.
+- Data served from a snapshot or cache is delivered in the schema queries planned against, matched by
+  field name (never by position): a field the data lacks is null, an extra one is dropped, and a different
+  type converts only without loss, otherwise a `DataTypeMismatchException` names the source and field. After
+  recovering from a fallback-derived schema, the next query plans against the live schema.
 - `ContentUpdater.CheckAsync` / `ApplyAsync` update content from a manifest URL the app supplies, through
   the platform network transport. Manifests must be Ed25519-signed by a key in
   `ContentUpdateOptions.TrustedKeys`; unsigned manifests are refused unless `AllowUnsigned` is set (DX D7).
+  `AllowUnsigned` gives no protection against tampering (anyone who can alter the response can serve an
+  unsigned manifest); use it only over trusted transports in development. Weak trusted keys (identity and
+  other small-order points, e.g. an all-zero placeholder) are refused with reason `bad_key`, and signatures
+  with a small-order R are rejected. The names `manifest.json` and `manifest.document.json` are reserved,
+  and cleaning up the previous version only deletes plain relative paths inside its directory under `Root`.
   Every file's size and SHA-256 must match the signed manifest, paths must be plain relative paths, and
   older dotted-numeric versions are refused unless `AllowDowngrade`. Files are staged under
   `ContentUpdateOptions.Root`/version; an interrupted apply resumes with the verified files; the optional
