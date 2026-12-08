@@ -104,6 +104,81 @@ public class ContentManifestTests
         Assert.Equal(m.Files.Select(f => (f.Path, f.Sha256, f.Bytes)), read.Files.Select(f => (f.Path, f.Sha256, f.Bytes)));
     }
 
+    // ── review of PR #191 ──
+
+    private const string Hash = "47bfc5b402d02e3c3fa980db88cc1ff4cd2b3251ae72b71170c884957cf82d8f";
+
+    [Theory]
+    [InlineData("./C:/Windows/evil.dll")]
+    [InlineData("x/../C:/Windows/evil.dll")]
+    [InlineData("../evil.dll")]
+    [InlineData("\\\\\\\\?\\\\C:\\\\evil.dll")]
+    [InlineData("//server/share/evil.dll")]
+    [InlineData("a/b:stream")]
+    public void Parse_Refuses_Entry_Paths_Outside_The_Root(string path)                 // a server-controlled manifest cannot aim the cache elsewhere
+    {
+        var json = $"{{\"contentVersion\":\"1\",\"files\":[{{\"path\":\"{path}\",\"bytes\":1,\"sha256\":\"{Hash}\"}}]}}";
+        Assert.Throws<FormatException>(() => ContentManifest.Parse(json));
+    }
+
+    [Fact]
+    public void Parse_Refuses_Entries_Without_A_Valid_Hash_Or_Size()
+    {
+        Assert.Throws<FormatException>(() => ContentManifest.Parse("{\"contentVersion\":\"1\",\"files\":[{\"path\":\"a.csv\",\"bytes\":1}]}"));
+        Assert.Throws<FormatException>(() => ContentManifest.Parse("{\"contentVersion\":\"1\",\"files\":[{\"path\":\"a.csv\",\"bytes\":1,\"sha256\":\"xyz\"}]}"));
+        Assert.Throws<FormatException>(() => ContentManifest.Parse($"{{\"contentVersion\":\"1\",\"files\":[{{\"path\":\"a.csv\",\"sha256\":\"{Hash}\"}}]}}"));
+        Assert.Throws<FormatException>(() => ContentManifest.Parse(
+            $"{{\"contentVersion\":\"1\",\"files\":[{{\"path\":\"A.csv\",\"bytes\":1,\"sha256\":\"{Hash}\"}},{{\"path\":\"a.csv\",\"bytes\":1,\"sha256\":\"{Hash}\"}}]}}"));
+    }
+
+    [Fact]
+    public void Every_Written_Manifest_Has_A_Version_The_Updater_Reads()
+    {
+        var m = ContentManifest.Build(Content(), "DataCore", null);
+        Assert.StartsWith("sha256:", m.ContentVersion);
+        Assert.Equal(m.ContentVersion, ContentManifest.Build(Content(), "DataCore", null).ContentVersion);    // stable
+        var read = ContentManifestJson.Instance.Read(Encoding.UTF8.GetBytes(m.ToString()));
+        Assert.Equal(m.ContentVersion, read.ContentVersion);
+        Assert.All(read.Files, f => Assert.Equal(64, f.Sha256.Length));
+        var empty = new ContentManifest();                                                    // even one built by hand
+        Assert.NotNull(ContentManifestJson.Instance.Read(Encoding.UTF8.GetBytes(empty.ToString())).ContentVersion);
+    }
+
+    [Fact]
+    public void Build_Skips_The_Manifest_In_Any_Case_And_Refuses_Case_Only_Differences()
+    {
+        var fs = Content();
+        fs.Write("DataCore/MANIFEST.JSON", Encoding.UTF8.GetBytes("{}"));
+        Assert.DoesNotContain(ContentManifest.Build(fs, "DataCore", "1").Files, f => f.Path.Equals("manifest.json", StringComparison.OrdinalIgnoreCase));
+        fs.Write("DataCore/Cities.csv", Encoding.UTF8.GetBytes("x"));
+        var e = Assert.Throws<ArgumentException>(() => ContentManifest.Build(fs, "DataCore", "1"));
+        Assert.Contains("only in case", e.Message);
+    }
+
+    [Fact]
+    public void Build_Does_Not_Follow_Directory_Links()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "dc-manifest-link-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(dir, "DataCore", "real"));
+            File.WriteAllText(Path.Combine(dir, "DataCore", "real", "a.csv"), "x\n1\n");
+            try { Directory.CreateSymbolicLink(Path.Combine(dir, "DataCore", "loop"), Path.Combine(dir, "DataCore")); }
+            catch (Exception ex) when (ex is UnauthorizedAccessException || ex is IOException) { return; }   // no symlink rights (Windows without developer mode)
+            var m = ContentManifest.Build(new ManagedFileSystem(dir), "DataCore", "1");
+            Assert.Equal(new[] { "real/a.csv" }, m.Files.Select(f => f.Path).ToArray());
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void Build_Stops_At_The_Depth_Guard()
+    {
+        var fs = new InMemoryFileSystem();
+        fs.Write("r/" + string.Join("/", Enumerable.Repeat("d", ContentManifest.MaxDepth + 2)) + "/f.txt", new byte[] { 1 });
+        Assert.Throws<InvalidOperationException>(() => ContentManifest.Build(fs, "r", "1"));
+    }
+
     [Fact]
     public void Entries_Match_Bytes_By_Size_And_Hash()
     {

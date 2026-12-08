@@ -72,6 +72,13 @@ namespace AroAro.DataCore.Workspaces
 
         public void Write(string path, byte[] content) { using (var s = OpenWrite(path)) s.Write(content, 0, content.Length); }
 
+        /// <summary>Stores <paramref name="content"/> as the file without copying it; the caller must not change the array afterwards.</summary>
+        internal void Adopt(string path, byte[] content)
+        {
+            var key = Resolve(path);
+            lock (_files) _files[key] = content ?? throw new ArgumentNullException(nameof(content));
+        }
+
         private sealed class Writer : MemoryStream
         {
             private readonly InMemoryFileSystem _fs; private readonly string _key; private bool _done;

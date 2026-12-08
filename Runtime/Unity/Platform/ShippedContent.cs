@@ -135,7 +135,7 @@ namespace AroAro.DataCore.UnityIntegration
                 if (!Directory.Exists(source)) throw new DirectoryNotFoundException($"No shipped content at '{source}'. Put it under Assets/StreamingAssets/{options.Root}/.");
                 var manifestPath = Path.Combine(source, ContentManifest.DefaultFileName);
                 var manifest = File.Exists(manifestPath) ? ContentManifest.Parse(File.ReadAllText(manifestPath)) : null;
-                fs = new ShippedFileSystem(new ReadOnlyFileSystem(new ManagedFileSystem(source)), manifest, Materialize.Direct, source, options.MountName, platform, listFromManifest: false);
+                fs = new ShippedFileSystem(new ReadOnlyFileSystem(new ManagedFileSystem(source, confined: true)), manifest, Materialize.Direct, source, options.MountName, platform, listFromManifest: false);
             }
             else
             {
@@ -148,7 +148,9 @@ namespace AroAro.DataCore.UnityIntegration
                         + "Android and WebGL cannot list StreamingAssets; write one with ContentManifest.Build.", e);
                 }
                 var entries = manifest.Files.Where(f => ForPlatform(f, platform)).ToList();
-                long total = entries.Sum(f => f.Bytes);
+                var preloadPaths = options.Preload?.Select(p => DataLocation.NormalizeRelative(p)).ToList();
+                var preload = entries.Where(e => preloadPaths == null || preloadPaths.Any(p => e.Path == p || e.Path.StartsWith(p + "/", StringComparison.Ordinal))).ToList();
+                long total = preload.Sum(f => f.Bytes);                            // what Memory mode would hold now
                 if (mode == Materialize.Auto)
                     mode = platform == "android" && total > options.MemoryLimitBytes ? Materialize.PersistentCache : Materialize.Memory;
                 if (mode == Materialize.PersistentCache && platform == "webgl")
@@ -161,16 +163,13 @@ namespace AroAro.DataCore.UnityIntegration
                     var memory = new InMemoryFileSystem();
                     fs = new ShippedFileSystem(new ReadOnlyFileSystem(memory), manifest, Materialize.Memory, baseUrl, options.MountName, platform, listFromManifest: true)
                     { Memory = memory, Entries = entries, VerifyHashes = options.VerifyHashes };
-                    var preload = options.Preload?.Select(p => DataLocation.NormalizeRelative(p)).ToList();
-                    foreach (var e in entries)
-                        if (preload == null || preload.Any(p => e.Path == p || e.Path.StartsWith(p + "/", StringComparison.Ordinal)))
-                            await fs.LoadAsync(e.Path, ct);
+                    foreach (var e in preload) await fs.LoadAsync(e.Path, ct);
                 }
                 else
                 {
-                    var cache = options.CachePath ?? Path.Combine(Application.persistentDataPath, "DataCore", "shipped", Safe(options.Root));
+                    var cache = Path.GetFullPath(options.CachePath ?? Path.Combine(Application.persistentDataPath, "DataCore", "shipped", Safe(options.Root)));
                     int copied = await PersistentCache.SyncAsync(baseUrl, manifest, entries, cache, options.VerifyHashes, ct);
-                    fs = new ShippedFileSystem(new ReadOnlyFileSystem(new ManagedFileSystem(cache)), manifest, Materialize.PersistentCache, baseUrl, options.MountName, platform, listFromManifest: true)
+                    fs = new ShippedFileSystem(new ReadOnlyFileSystem(new ManagedFileSystem(cache, confined: true)), manifest, Materialize.PersistentCache, baseUrl, options.MountName, platform, listFromManifest: true)
                     { Entries = entries, CopiedFiles = copied, CachePath = cache };
                 }
             }
@@ -195,6 +194,8 @@ namespace AroAro.DataCore.UnityIntegration
             // A host that installed a plain file system: wrap it so plain paths keep working and shipped: resolves too.
             mounted = new MountedFileSystem(platform.FileSystem).Mount(fs.MountName, fs);
             DataPlatform.Current = new DataPlatform(platform.Capabilities, platform.Scheduler, mounted, platform.Network, platform.Compute, platform.Credentials);
+            DataCoreLog.Warning($"DataCore: the platform's file system was not a MountedFileSystem, so DataPlatform.Current was replaced to mount '{fs.MountName}:'. "
+                + $"Contexts created before this keep the old platform and cannot read '{fs.MountName}:/…'; mount shipped content before creating contexts, or install a MountedFileSystem in the host.");
         }
 
         internal static bool ForPlatform(ContentEntry e, string platform)
@@ -215,7 +216,26 @@ namespace AroAro.DataCore.UnityIntegration
         {
             public const string IndexFile = ".datacore-cache.json";
 
+            private static readonly Dictionary<string, SemaphoreSlim> Gates = new Dictionary<string, SemaphoreSlim>(StringComparer.OrdinalIgnoreCase);
+
+            /// <summary>The full path of a manifest path under <paramref name="dir"/>; refuses anything that resolves outside it.</summary>
+            internal static string Inside(string dir, string relative)
+            {
+                var root = new ManagedFileSystem(dir, confined: true);
+                return root.Resolve(DataLocation.NormalizeRelative(relative));   // both checks: segment rules, then the resolved full path
+            }
+
+            /// <summary>One sync per cache directory at a time (two MountAsync calls would otherwise race on the same files).</summary>
             public static async Task<int> SyncAsync(string baseUrl, ContentManifest manifest, IReadOnlyList<ContentEntry> entries, string dir, bool verify, CancellationToken ct)
+            {
+                SemaphoreSlim gate;
+                lock (Gates) if (!Gates.TryGetValue(dir, out gate)) Gates[dir] = gate = new SemaphoreSlim(1, 1);
+                await gate.WaitAsync(ct);
+                try { return await SyncLockedAsync(baseUrl, manifest, entries, dir, verify, ct); }
+                finally { gate.Release(); }
+            }
+
+            private static async Task<int> SyncLockedAsync(string baseUrl, ContentManifest manifest, IReadOnlyList<ContentEntry> entries, string dir, bool verify, CancellationToken ct)
             {
                 Directory.CreateDirectory(dir);
                 var indexPath = Path.Combine(dir, IndexFile);
@@ -226,7 +246,7 @@ namespace AroAro.DataCore.UnityIntegration
                 foreach (var e in entries)
                 {
                     ct.ThrowIfCancellationRequested();
-                    var target = Path.Combine(dir, e.Path.Replace('/', Path.DirectorySeparatorChar));
+                    var target = Inside(dir, e.Path);
                     var known = index.Find(e.Path);
                     if (known != null && string.Equals(known.Sha256, e.Sha256, StringComparison.OrdinalIgnoreCase) && File.Exists(target) && new FileInfo(target).Length == e.Bytes)
                         continue;
@@ -247,7 +267,9 @@ namespace AroAro.DataCore.UnityIntegration
                 }
                 foreach (var stale in index.Files.Where(f => entries.All(e => e.Path != f.Path)).ToList())
                 {
-                    var p = Path.Combine(dir, stale.Path.Replace('/', Path.DirectorySeparatorChar));
+                    string p;
+                    try { p = Inside(dir, stale.Path); }
+                    catch (AccessDeniedException) { index.Remove(stale.Path); continue; }   // never delete outside the cache
                     if (File.Exists(p)) File.Delete(p);
                     index.Remove(stale.Path);
                 }
@@ -273,9 +295,11 @@ namespace AroAro.DataCore.UnityIntegration
                 {
                     if (ct.IsCancellationRequested) { tcs.TrySetCanceled(ct); return; }
                     var www = new UnityWebRequest(url, "GET") { downloadHandler = handler() };
-                    var reg = ct.Register(() => DataCoreMainThread.Post(() => { if (!www.isDone) www.Abort(); }));
+                    bool finished = false;                                           // both callbacks run on the main thread
+                    var reg = ct.Register(() => DataCoreMainThread.Post(() => { if (!finished && !www.isDone) www.Abort(); }));
                     www.SendWebRequest().completed += _ =>
                     {
+                        finished = true;                                             // a cancel posted earlier must not touch the disposed request
                         reg.Dispose();
                         try
                         {
@@ -350,7 +374,7 @@ namespace AroAro.DataCore.UnityIntegration
                 var bytes = await ShippedContent.Fetch.BytesAsync(ShippedContent.Url(Source, e.Path), ct);
                 bool ok = bytes.LongLength == e.Bytes && (!VerifyHashes || await DataCoreScheduler.Run(() => ContentManifest.Matches(e, bytes), ct));
                 if (!ok) throw new InvalidDataException($"Shipped content '{e.Path}' does not match its manifest (got {bytes.LongLength} bytes, expected {e.Bytes}{(VerifyHashes ? " with sha256 " + e.Sha256 : "")}).");
-                Memory.Write(e.Path, bytes);
+                Memory.Adopt(e.Path, bytes);                                       // no second copy of the download
             }
         }
 

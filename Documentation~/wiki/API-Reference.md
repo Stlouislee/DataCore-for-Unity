@@ -103,7 +103,7 @@ your IDE shows them.
     `ContentUpdateOptions` (`TrustedKeys`, `AllowUnsigned` (no protection against tampering when set), `Root`, `Install` …), `ContentUpdate`,
     `ContentApplyResult`, `InstalledContent`, `ContentUpdateException` (`Reason`), and the manifest contract
     `IContentManifestReader` / `ContentManifestJson`, `ContentUpdateManifest`, `ContentUpdateFile`.
-  - `ContentManifest` (`Build`, `Verify`, `Find`, `Matches`, `ToJson`/`FromJson`/`Parse`, `DefaultFileName`
+  - `ContentManifest` (`Build`, `Verify`, `Find`, `Matches`, `Fingerprint`, `MaxDepth`, `ToJson`/`FromJson`/`Parse`, `DefaultFileName`
     `manifest.json`) and `ContentEntry` (`Path`, `Bytes`, `Sha256`, `Kind`, `Platforms`): the files of shipped
     content with sizes and SHA-256.
 
@@ -131,10 +131,10 @@ your IDE shows them.
   - compute: `IComputeProvider`, `IOperatorExecutor`;
   - `IPlatformRequirements`;
   - mounts: `DataLocation` (`mount:/path` locations: `Persistent`, `Shipped`, `Memory`; `Parse`, `Format`,
-    `Combine`, `NeedsFileSystem`), `MountedFileSystem` (`Mount`, `Unmount`, `TryGetMount`, `Mounts`, `Default`),
+    `Combine`, `NeedsFileSystem`, `IsContentMount`, `RegisterContentMount`, `IsReachable`, `RequireResolvable`), `MountedFileSystem` (`Mount`, `Unmount`, `TryGetMount`, `Mounts`, `Default`),
     `ReadOnlyFileSystem`, `IDirectoryListing`. `FileConnector`'s `root` accepts a location (`shipped:/data`).
 - Platform implementations:
-  - `ManagedFileSystem` and `HttpClientTransport` (Runtime assembly);
+  - `ManagedFileSystem` (`confined: true` keeps every path inside `Root`; `IsInside`) and `HttpClientTransport` (Runtime assembly);
   - `UnityWebRequestTransport` and `UnityHostBootstrap` (Unity assembly; installs a `MountedFileSystem` over
     `persistentDataPath`);
   - shipped content (Unity assembly): `ShippedContent` (`MountAsync`, `IsMounted`, `Current`, `Unmount`),

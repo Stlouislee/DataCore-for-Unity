@@ -191,6 +191,74 @@ namespace AroAro.DataCore.Tests
             Assert.IsInstanceOf<CapabilityNotSupportedException>(direct.Exception?.GetBaseException());
         }
 
+        // ── review of PR #191 ──────────────────────────────────────
+
+        [UnityTest]
+        public IEnumerator A_Manifest_Cannot_Send_The_Cache_Outside_Its_Directory()
+        {
+            var outside = Path.Combine(_root, "evil.txt");
+            var hash = ContentManifest.Sha256Hex(System.Text.Encoding.UTF8.GetBytes("x"));
+            foreach (var path in new[] { "../evil.txt", "./C:/evil.txt", "x/../../evil.txt", (_root + "/evil.txt").Replace('\\', '/') })
+            {
+                File.WriteAllText(Path.Combine(_content, ContentManifest.DefaultFileName),
+                    "{\"contentVersion\":\"1\",\"files\":[{\"path\":\"" + path.Replace("\\", "\\\\") + "\",\"bytes\":1,\"sha256\":\"" + hash + "\"}]}");
+                var t = ShippedContent.MountAsync(new ShippedContentOptions { Source = _content, SimulatePlatform = "android", Materialize = Materialize.PersistentCache, CachePath = _cache, Install = false });
+                yield return Await(t);
+                Assert.IsTrue(t.IsFaulted, path);
+                Assert.IsInstanceOf<FormatException>(t.Exception.InnerException, path + ": " + t.Exception.InnerException);   // refused while reading the manifest
+                Assert.IsFalse(File.Exists(outside), path);
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator Concurrent_Mounts_Share_One_Cache_Without_Racing()
+        {
+            var options = new ShippedContentOptions { Source = _content, SimulatePlatform = "android", Materialize = Materialize.PersistentCache, CachePath = _cache, Install = false };
+            var a = ShippedContent.MountAsync(options);
+            var b = ShippedContent.MountAsync(options);
+            yield return Await(Task.WhenAll(a, b));
+            Assert.IsNull(a.Exception, a.Exception?.ToString());
+            Assert.IsNull(b.Exception, b.Exception?.ToString());
+            Assert.AreEqual(2, ((ShippedFileSystem)a.Result).CopiedFiles + ((ShippedFileSystem)b.Result).CopiedFiles);   // copied once, not twice
+        }
+
+        [UnityTest]
+        public IEnumerator The_Memory_Limit_Counts_Only_What_Is_Preloaded()
+        {
+            long notes = new FileInfo(Path.Combine(_content, "tables", "notes.csv")).Length;
+            var t = ShippedContent.MountAsync(new ShippedContentOptions { Source = _content, SimulatePlatform = "android", MemoryLimitBytes = notes, Preload = new[] { "tables" }, Install = false });
+            yield return Await(t);
+            Assert.IsNull(t.Exception, t.Exception?.ToString());
+            Assert.AreEqual(Materialize.Memory, ((ShippedFileSystem)t.Result).Mode);           // the Parquet file is not loaded, so it does not count
+        }
+
+        [UnityTest]
+        public IEnumerator Cancelling_A_Mount_Aborts_Cleanly()
+        {
+            var cts = new System.Threading.CancellationTokenSource();
+            var t = ShippedContent.MountAsync(new ShippedContentOptions { Source = _content, SimulatePlatform = "webgl", Install = false }, cts.Token);
+            cts.Cancel();
+            yield return Await(t);
+            Assert.IsTrue(t.IsCanceled, t.Status + " " + t.Exception);
+            for (int i = 0; i < 10; i++) yield return null;                                 // a late abort must not touch a disposed request (no error logged)
+        }
+
+        [UnityTest]
+        public IEnumerator Replacing_A_Platform_Without_Mounts_Is_Reported()
+        {
+            var before = DataPlatform.Current;
+            try
+            {
+                DataPlatform.Current = new DataPlatform(before.Capabilities, fileSystem: new ManagedFileSystem(_root), network: before.Network);
+                LogAssert.Expect(LogType.Warning, new System.Text.RegularExpressions.Regex("Contexts created before this"));
+                var t = ShippedContent.MountAsync(new ShippedContentOptions { Source = _content });
+                yield return Await(t);
+                Assert.IsNull(t.Exception, t.Exception?.ToString());
+                Assert.IsInstanceOf<MountedFileSystem>(DataPlatform.Current.FileSystem);
+            }
+            finally { ShippedContent.Unmount(); DataPlatform.Current = before; }
+        }
+
         // ── 10B-04 ─────────────────────────────────────────────────
 
         [Test]

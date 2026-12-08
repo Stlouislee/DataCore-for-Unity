@@ -60,11 +60,18 @@ namespace AroAro.DataCore.Workspaces
 
         public long TotalBytes => _files.Sum(f => f.Bytes);
 
-        /// <summary>Adds or replaces the entry for a path; keeps the list in path order.</summary>
+        /// <summary>
+        /// Adds or replaces the entry for a path; keeps the list in path order. The path must stay inside the
+        /// content root (see <see cref="DataLocation.NormalizeRelative"/>: no <c>..</c> escapes, drive letters or
+        /// <c>:</c>), and may not differ from another entry's only in case (Android, WebGL and Windows would mix them up).
+        /// </summary>
         public void Add(ContentEntry entry)
         {
             if (entry == null) throw new ArgumentNullException(nameof(entry));
             entry.Path = DataLocation.NormalizeRelative(entry.Path ?? throw new ArgumentException("An entry needs a path.", nameof(entry)));
+            if (entry.Path.Length == 0) throw new ArgumentException("An entry needs a file path, not the root.", nameof(entry));
+            var clash = _files.FirstOrDefault(f => f.Path != entry.Path && string.Equals(f.Path, entry.Path, StringComparison.OrdinalIgnoreCase));
+            if (clash != null) throw new ArgumentException($"'{entry.Path}' and '{clash.Path}' differ only in case; shipped content must not rely on case.", nameof(entry));
             _files.RemoveAll(f => f.Path == entry.Path);
             int at = _files.FindIndex(f => string.CompareOrdinal(f.Path, entry.Path) > 0);
             _files.Insert(at < 0 ? _files.Count : at, entry);
@@ -87,9 +94,26 @@ namespace AroAro.DataCore.Workspaces
         }
 
         /// <summary>
+        /// A content version derived from the files (paths and hashes): <c>sha256:</c> and 16 hex digits. Used
+        /// when no version is given, so every written manifest has one.
+        /// </summary>
+        public string Fingerprint
+        {
+            get
+            {
+                var text = string.Join("\n", _files.Select(f => f.Path + " " + f.Sha256));
+                return "sha256:" + Sha256Hex(System.Text.Encoding.UTF8.GetBytes(text)).Substring(0, 16);
+            }
+        }
+
+        /// <summary>Directory depth <see cref="Build"/> refuses to go beyond (a guard against link cycles).</summary>
+        public const int MaxDepth = 64;
+
+        /// <summary>
         /// Lists every file under <paramref name="root"/> on <paramref name="fs"/> (subdirectories too when the
         /// file system implements <see cref="IDirectoryListing"/>), hashing each one. Skips the manifest itself
-        /// and Unity <c>.meta</c> files.
+        /// (any case) and Unity <c>.meta</c> files. Without <paramref name="contentVersion"/> the version is the
+        /// <see cref="Fingerprint"/>. Throws when two files differ only in case, or deeper than <see cref="MaxDepth"/>.
         /// </summary>
         /// <param name="root">A directory on <paramref name="fs"/>: a relative path, an absolute one, a location such as <c>shipped:/</c>, or empty for the root.</param>
         /// <param name="platforms">Optional: platforms for a path, or <c>null</c>/empty for all.</param>
@@ -97,13 +121,14 @@ namespace AroAro.DataCore.Workspaces
         {
             if (fs == null) throw new ArgumentNullException(nameof(fs));
             var manifest = new ContentManifest(contentVersion);
-            void Walk(string dir, string rel)
+            void Walk(string dir, string rel, int depth)
             {
+                if (depth > MaxDepth) throw new InvalidOperationException($"'{rel}' is more than {MaxDepth} directories deep; is there a link cycle?");
                 foreach (var f in fs.List(Dir(dir)))
                 {
                     var name = System.IO.Path.GetFileName(f);
                     if (name.EndsWith(".meta", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (rel.Length == 0 && name == DefaultFileName) continue;
+                    if (rel.Length == 0 && string.Equals(name, DefaultFileName, StringComparison.OrdinalIgnoreCase)) continue;
                     var path = rel.Length == 0 ? name : rel + "/" + name;
                     long bytes; string sha;
                     using (var s = fs.OpenRead(Join(dir, name))) (sha, bytes) = Hash(s);
@@ -111,9 +136,10 @@ namespace AroAro.DataCore.Workspaces
                 }
                 if (fs is IDirectoryListing d)
                     foreach (var sub in d.ListDirectories(Dir(dir)).OrderBy(x => x, StringComparer.Ordinal))
-                        Walk(Join(dir, sub), rel.Length == 0 ? sub : rel + "/" + sub);
+                        Walk(Join(dir, sub), rel.Length == 0 ? sub : rel + "/" + sub, depth + 1);
             }
-            Walk(root ?? "", "");
+            Walk(root ?? "", "", 0);
+            if (string.IsNullOrEmpty(manifest.ContentVersion)) manifest.ContentVersion = manifest.Fingerprint;
             return manifest;
         }
 
@@ -174,9 +200,16 @@ namespace AroAro.DataCore.Workspaces
                 if (f.Platforms != null && f.Platforms.Count > 0) o.Set("platforms", JsonNode.Array(f.Platforms.Select(x => JsonNode.From(x))));
                 files.Add(o);
             }
-            return JsonNode.Object().Set("format", FormatVersion).SetIf("contentVersion", ContentVersion).Set("files", files);
+            // Always a version (the fingerprint when none was set), so the content updater (K14) reads it too.
+            var version = string.IsNullOrEmpty(ContentVersion) ? Fingerprint : ContentVersion;
+            return JsonNode.Object().Set("format", FormatVersion).Set("contentVersion", version).Set("files", files);
         }
 
+        /// <summary>
+        /// Reads a manifest. Every entry needs a <c>path</c> inside the root, a <c>bytes</c> size and a 64-digit hex
+        /// <c>sha256</c>; anything else (an escaping or drive path, a missing hash, paths differing only in case)
+        /// is a <see cref="FormatException"/>, so a manifest from a server cannot point outside the content root.
+        /// </summary>
         public static ContentManifest FromJson(JsonNode node)
         {
             if (node == null || node.Kind != JsonKind.Object) throw new FormatException("A content manifest is a JSON object.");
@@ -186,14 +219,25 @@ namespace AroAro.DataCore.Workspaces
             var files = node["files"];
             if (files != null && !files.IsNull)
                 foreach (var f in files.Items)
-                    m.Add(new ContentEntry
+                {
+                    var path = f.GetString("path") ?? throw new FormatException("A manifest entry has no 'path'.");
+                    var sha = f.GetString("sha256");
+                    if (sha == null || sha.Length != 64 || !sha.All(Uri.IsHexDigit)) throw new FormatException($"Manifest entry '{path}' has no valid 'sha256'.");
+                    if (f["bytes"] == null || f.GetInt64("bytes") < 0) throw new FormatException($"Manifest entry '{path}' has no valid 'bytes'.");
+                    try
                     {
-                        Path = f.GetString("path") ?? throw new FormatException("A manifest entry has no 'path'."),
-                        Bytes = f.GetInt64("bytes"),
-                        Sha256 = f.GetString("sha256"),
-                        Kind = f.GetString("kind"),
-                        Platforms = f["platforms"] is JsonNode p && !p.IsNull ? p.Items.Select(x => x.AsString()).ToList() : (IReadOnlyList<string>)Array.Empty<string>()
-                    });
+                        m.Add(new ContentEntry
+                        {
+                            Path = path, Bytes = f.GetInt64("bytes"), Sha256 = sha.ToLowerInvariant(), Kind = f.GetString("kind"),
+                            Platforms = f["platforms"] is JsonNode p && !p.IsNull ? p.Items.Select(x => x.AsString()).ToList() : (IReadOnlyList<string>)Array.Empty<string>()
+                        });
+                    }
+                    catch (Exception e) when (e is Security.AccessDeniedException || e is ArgumentException)
+                    {
+                        throw new FormatException($"Manifest entry '{path}' is not allowed: {e.Message}", e);
+                    }
+                }
+            if (string.IsNullOrEmpty(m.ContentVersion)) m.ContentVersion = m.Fingerprint;
             return m;
         }
 

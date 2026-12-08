@@ -306,7 +306,8 @@ namespace AroAro.DataCore.Workspaces
         public static InstalledContent Installed(DataContext context, ContentUpdateOptions options = null)
         {
             options ??= new ContentUpdateOptions();
-            var fs = options.FileSystem ?? context.Platform.FileSystem;
+            // An optional read: without a usable file system (WebGL: a MountedFileSystem with no persistent mount) nothing is installed.
+            var fs = options.FileSystem ?? (DataLocation.IsReachable(context.Platform, Root(options)) ? context.Platform.FileSystem : null);
             var path = Root(options) + "/" + StateFile;
             if (fs == null || !fs.Exists(path)) return null;
             JsonNode n;
@@ -340,7 +341,7 @@ namespace AroAro.DataCore.Workspaces
             signedBy = -1;
             JsonNode n = null;
             try { n = JsonNode.Parse(Encoding.UTF8.GetString(doc)); } catch (FormatException) { }
-            bool envelope = n != null && n.Kind == JsonKind.Object && n.GetString("format") == SignedFormat;
+            bool envelope = n != null && n.Kind == JsonKind.Object && n["format"] is JsonNode f && f.Kind == JsonKind.String && f.AsString() == SignedFormat;   // a content manifest has a numeric "format"
             if (!envelope)
             {
                 if (!options.AllowUnsigned) throw new ContentUpdateException("unsigned", "The manifest is not signed; unsigned remote content is refused (set AllowUnsigned to accept it).");

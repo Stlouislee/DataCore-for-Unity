@@ -68,7 +68,7 @@ namespace AroAro.DataCore.Connectivity
             new ConnectorOptionDescriptor("sheet", "Worksheet to read (Excel)")
         };
 
-        private IFileSystem Fs => DataPlatform.RequireFileSystem(Platform ?? DataPlatform.Current);
+        private IFileSystem Fs => DataLocation.RequireResolvable(DataPlatform.RequireFileSystem(Platform ?? DataPlatform.Current), Options["root"]);
         private string Path(DatasetRef d) => Options["root"] == null ? d.Path : Options["root"].TrimEnd('/', '\\') + "/" + d.Path;
 
         internal FormatOptions FormatOptions() => new FormatOptions

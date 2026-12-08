@@ -190,7 +190,7 @@ namespace AroAro.DataCore.Connectivity
             if (Options.PersistentCache == null || schema == null) return;
             try
             {
-                var fs = Context.Platform.FileSystem;
+                var fs = DataLocation.IsReachable(Context.Platform, Options.PersistentCache) ? Context.Platform.FileSystem : null;
                 if (fs == null) { Context.Diagnostics.Record("source", "no file system: persistent cache not written", Name); return; }
                 // A cache is data at rest: it follows the same rules as an export.
                 if (!Context.Security.Allows(Security.DataAction.Export, "source", Name)
@@ -226,7 +226,7 @@ namespace AroAro.DataCore.Connectivity
                 var fs = Context.Platform.FileSystem;
                 foreach (var path in new[] { Options.PersistentCache, Options.Fallback })
                 {
-                    if (path == null || fs == null) continue;
+                    if (path == null || !DataLocation.IsReachable(Context.Platform, path)) continue;   // e.g. a plain path on WebGL; shipped:/… still works
                     try
                     {
                         if (!fs.Exists(path)) continue;

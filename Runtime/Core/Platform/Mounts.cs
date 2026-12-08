@@ -72,8 +72,50 @@ namespace AroAro.DataCore.Platform
         public static bool NeedsFileSystem(string location)
         {
             var mount = MountOf(location);
-            return mount == null || string.Equals(mount, Persistent, StringComparison.OrdinalIgnoreCase);
+            return mount == null || mount == Persistent || !IsContentMount(mount);
         }
+
+        private static volatile HashSet<string> _contentMounts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { Shipped, Memory };
+
+        /// <summary>
+        /// Whether a mount name is known as a content mount: <c>shipped</c>, <c>memory</c>, or a name passed to
+        /// <see cref="RegisterContentMount"/> (every <see cref="MountedFileSystem.Mount"/> registers its name).
+        /// Unknown prefixes are treated as plain paths, so the validator flags them where there is no file system.
+        /// </summary>
+        public static bool IsContentMount(string name) => name != null && !string.Equals(name, Persistent, StringComparison.OrdinalIgnoreCase) && _contentMounts.Contains(name);
+
+        /// <summary>Declares an app mount name (e.g. <c>assets</c>) as content readable on every platform, before it is mounted.</summary>
+        public static void RegisterContentMount(string name)
+        {
+            if (!IsValidMountName(name)) throw new ArgumentException($"'{name}' is not a valid mount name.", nameof(name));
+            if (string.Equals(name, Persistent, StringComparison.OrdinalIgnoreCase) || _contentMounts.Contains(name)) return;
+            lock (_contentMounts) _contentMounts = new HashSet<string>(_contentMounts, StringComparer.OrdinalIgnoreCase) { name };
+        }
+
+        /// <summary>
+        /// Returns <paramref name="fs"/>, or throws a clear error when <paramref name="location"/> names a known mount
+        /// (<c>persistent:</c>, <c>shipped:</c>, <c>memory:</c>, registered names) but <paramref name="fs"/> is not a
+        /// <see cref="MountedFileSystem"/>, which would otherwise read a literal <c>shipped:</c> directory or report
+        /// a missing file with no hint.
+        /// </summary>
+        public static IFileSystem RequireResolvable(IFileSystem fs, string location)
+        {
+            if (fs is MountedFileSystem) return fs;
+            var mount = MountOf(location);
+            if (mount != null && (mount == Persistent || IsContentMount(mount)))
+                throw new CapabilityNotSupportedException("mount:" + mount, $"'{location}' is on the '{mount}' mount, but this platform's file system has no mounts. "
+                    + (mount == Shipped ? "In Unity call await ShippedContent.MountAsync(); elsewhere install a MountedFileSystem and Mount(\"shipped\", …)."
+                                        : $"Install a MountedFileSystem as the platform's file system and Mount(\"{mount}\", …)."));
+            return fs;
+        }
+
+        /// <summary>
+        /// Whether <paramref name="location"/> can be used on <paramref name="platform"/> right now: it has a file
+        /// system and either the platform has a real one or the location is on a content mount. For optional
+        /// reads (caches, fallbacks, recorded state) that should be skipped, not fail, where there are no files.
+        /// </summary>
+        public static bool IsReachable(IDataPlatform platform, string location)
+            => platform?.FileSystem != null && (platform.Capabilities.FileSystem || !NeedsFileSystem(location));
 
         /// <summary>Mount names: a letter, then letters, digits, <c>_</c>, <c>-</c> or <c>.</c>; at least two characters.</summary>
         public static bool IsValidMountName(string name)
@@ -87,25 +129,35 @@ namespace AroAro.DataCore.Platform
         /// <summary>
         /// Normalises a path relative to a root: <c>\</c> becomes <c>/</c>, empty and <c>.</c> segments go,
         /// <c>..</c> pops a segment. Leading <c>/</c> is the root itself. Refuses (with
-        /// <see cref="AccessDeniedException"/>) <c>..</c> above the root and drive or UNC paths.
+        /// <see cref="AccessDeniedException"/>) <c>..</c> above the root, UNC and device paths (<c>\\server</c>,
+        /// <c>\\?\C:\</c>), and any segment containing <c>:</c> (drive letters such as <c>./C:/x</c> or
+        /// <c>x/../C:/x</c>, NTFS streams) or made only of dots, checked on the normalised result.
         /// </summary>
         public static string NormalizeRelative(string path, string original = null)
         {
             path ??= "";
             var p = path.Replace('\\', '/');
-            if (p.StartsWith("//", StringComparison.Ordinal) || (p.Length >= 2 && p[1] == ':' && char.IsLetter(p[0])))
-                throw new AccessDeniedException($"'{original ?? path}' is an absolute path; a mount only serves paths inside its root.");
+            string Shown() => original ?? path;
+            if (p.StartsWith("//", StringComparison.Ordinal) || p.IndexOf('\0') >= 0)
+                throw new AccessDeniedException($"'{Shown()}' is an absolute or device path; a mount only serves paths inside its root.");
             var parts = new List<string>();
             foreach (var s in p.Split('/'))
             {
                 if (s.Length == 0 || s == ".") continue;
                 if (s == "..")
                 {
-                    if (parts.Count == 0) throw new AccessDeniedException($"'{original ?? path}' leaves the mount's root.");
+                    if (parts.Count == 0) throw new AccessDeniedException($"'{Shown()}' leaves the mount's root.");
                     parts.RemoveAt(parts.Count - 1);
                     continue;
                 }
                 parts.Add(s);
+            }
+            foreach (var s in parts)
+            {
+                if (s.IndexOf(':') >= 0)
+                    throw new AccessDeniedException($"'{Shown()}' has a segment with ':' ('{s}'), which could name a drive or stream; a mount only serves paths inside its root.");
+                if (s.Trim('.').Length == 0)
+                    throw new AccessDeniedException($"'{Shown()}' has a segment made only of dots ('{s}').");
             }
             return string.Join("/", parts);
         }
@@ -119,8 +171,10 @@ namespace AroAro.DataCore.Platform
             var name = location.Substring(0, colon);
             if (!IsValidMountName(name)) return false;
             rest = location.Substring(colon + 1);
-            if (rest.StartsWith("//", StringComparison.Ordinal)) { rest = null; return false; } // a URL
             mount = name.ToLowerInvariant();
+            // name:// is a URL (http://, file://) unless the name is a known mount: shipped://server is then a
+            // UNC-style path on that mount, which NormalizeRelative refuses, rather than a way around the mount.
+            if (rest.StartsWith("//", StringComparison.Ordinal) && mount != Persistent && !IsContentMount(mount)) { mount = rest = null; return false; }
             return true;
         }
     }
@@ -198,6 +252,7 @@ namespace AroAro.DataCore.Platform
                 throw new ArgumentException("'persistent' is the default mount; pass it to the MountedFileSystem constructor.", nameof(name));
             if (fs == null) throw new ArgumentNullException(nameof(fs));
             if (readOnly && !(fs is ReadOnlyFileSystem)) fs = new ReadOnlyFileSystem(fs);
+            DataLocation.RegisterContentMount(name);
             lock (_gate) _mounts = new Dictionary<string, IFileSystem>(_mounts, StringComparer.OrdinalIgnoreCase) { [name] = fs };
             return this;
         }
