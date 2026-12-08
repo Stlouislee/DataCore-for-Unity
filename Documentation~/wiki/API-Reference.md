@@ -106,6 +106,12 @@ your IDE shows them.
   - `ContentManifest` (`Build`, `Verify`, `Find`, `Matches`, `Fingerprint`, `MaxDepth`, `ToJson`/`FromJson`/`Parse`, `DefaultFileName`
     `manifest.json`) and `ContentEntry` (`Path`, `Bytes`, `Sha256`, `Kind`, `Platforms`): the files of shipped
     content with sizes and SHA-256.
+  - seeding (DX K4): `DataSeed.ApplyAsync`, `Recorded`, `Records`, `Forget`, `Installer` (a `ContentUpdateOptions.Install`
+    step), `RecordDataset`, `BaselineDataset`; `ContentSource` (`Project`, `Archive`, `Definitions`, `File`, `Detect`,
+    `Named`, `GetFingerprint`) and `ContentKind`; `SeedOptions` (`Policy`, `ContentVersion`, `Merge`, `MigrateSchemas`,
+    `KeepBaseline`, `Force`, `ConnectSources`, `Connectors`), `SeedPolicy` (`IfMissing`, `Replace`, `UpgradeMerge`);
+    `SeedReport` (`Status`, `Datasets`, `Conflicts`, `Migrations`, `Problems`, `Created`/`Updated`/`Skipped`),
+    `SeedDatasetReport`, `SeedAction`, `SeedMigration`, `SeedStatus`, `SeedRecord`, `SeedException`.
 
 ## Models, quality, provenance
 

@@ -156,6 +156,33 @@
 - `context.Sources.TestAsync` gives a `FileConnector` the context's formats, so a following
   `DiscoverAsync` recognises files (it threw before).
 
+### Data seeding (P10 C)
+- `DataSeed.ApplyAsync(context, ContentSource, SeedOptions)` loads content into an **existing** context
+  (first launch, app update, downloaded content). `ContentSource` takes a project folder (`Project`), a
+  `.dcpack` (`Archive`, from a file system, a location such as `shipped:world.dcpack`, or bytes), a
+  definitions document (`Definitions`) or one data file (`File`, with optional key fields); `Detect` picks
+  the kind from the path, `Named` renames it. Content is opened in a scratch context with its sources
+  detached: seeding never connects a source or uses a credential unless `SeedOptions.ConnectSources`.
+- `SeedPolicy.IfMissing` (default, DX D4) creates datasets the context lacks; `Replace` replaces them;
+  `UpgradeMerge` (explicit) is a field-level three-way merge with the seed applied last time as base, the
+  context as target and the new seed as source, reusing `MergeOptions`/`ConflictPolicy`/`MergeConflict`.
+  Conflicts default to `PreferTarget` (the user's data wins); `Fail` applies and records nothing.
+- Idempotent across restarts: each source's SHA-256 fingerprint and policy are recorded in the internal
+  dataset `_datacore_seed` (`DataSeed.Recorded`, `Records`, `Forget`); an unchanged seed writes nothing.
+  The merge base is a copy of the seeded values in `_datacore_seed/{source}/{dataset}` (one copy per
+  dataset, replaced on each apply; `SeedOptions.KeepBaseline = false` stores none).
+- Schema changes between seeds migrate the context's table first (`SchemaDesign.MigrationTo`: fields added,
+  dropped, converted; data kept), reported in `SeedReport.Migrations`. A value that cannot convert, a
+  changed key or a changed graph schema blocks the seed with a problem and nothing is written.
+- `SeedReport`: per dataset (`SeedDatasetReport`) the action and rows inserted, updated, deleted, kept and
+  conflicted; conflicts, migrations, problems, fingerprints and `Status` (`Applied`, `Unchanged`, `Blocked`).
+- Seeding is a write under the security policy (it needs `Write` on `_datacore_seed`, `Create`/`Write` on
+  the datasets it touches) and is audited (kind `seed`). Sensitive values masked for the acting principal
+  are never overwritten with nothing (`SeedDatasetReport.MaskedKept`).
+- `DataSeed.Installer(context, "world.dcpack", options)` is a ready-made `ContentUpdateOptions.Install`
+  step: it seeds the downloaded content with its version, and a blocked seed throws `SeedException` so the
+  update is not recorded as installed.
+
 ### Columnar execution (P9 A)
 - The query engine runs on column chunks of 4,096 rows: typed vectors (`long`, `double`, `decimal`, `bool`,
   timestamps; boxed for other types) with a selection vector. Scans, filters, projections, distinct,
